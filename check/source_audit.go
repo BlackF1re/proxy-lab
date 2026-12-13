@@ -51,7 +51,7 @@ type sourceAudit struct {
 	ctx context.Context
 	baseline map[string]any
 	qualityComplete bool
-	timing [5]stageTiming
+	timing [9]stageTiming
 	sourceBodyBytes atomic.Uint64
 }
 

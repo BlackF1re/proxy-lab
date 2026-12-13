@@ -1,6 +1,7 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
@@ -16,7 +17,13 @@ fs.writeFileSync(path.join(dir,"config.yaml"),[
   'alive-test-url: "https://cp.cloudflare.com/generate_204"','output-dir: "./output"',
   'speed-test-url: ""','sub-urls: []','sub-urls-remote: []','dns:','  enable: false'
 ].join("\n")+"\n");
-fs.writeFileSync(path.join(dir,"input.yaml"),"proxies:\n  - name: invalid\n    type: no-such-protocol\n    server: example.com\n    port: 443\n");
+const falseProxy = net.createServer(socket => {
+  socket.on("error", () => {});
+  socket.once("data", () => {
+    socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
+    socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nportal"));
+  });
+});
 const env={...process.env,SUB_CHECK_AUDIT_DIR:path.join(dir,"reports"),SUB_CHECK_LOCAL_INPUT:path.join(dir,"input.yaml"),SUB_CHECK_CONTROL_FILE:path.join(dir,"lab-control.json")};
 delete env.SUB_CHECK_QUALITY_FILE; delete env.SUB_CHECK_HISTORY_DIR;
 const child=spawn(exe,["-f",path.join(dir,"config.yaml")],{cwd:dir,env,stdio:["ignore","pipe","pipe"]});
@@ -27,6 +34,14 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
 (async()=>{
  let browser;
  try{
+  await new Promise((resolve, reject) => falseProxy.once("error", reject).listen(0, "127.0.0.1", resolve));
+  fs.writeFileSync(path.join(dir,"input.yaml"), [
+    "proxies:",
+    "  - {name: invalid, type: no-such-protocol, server: example.com, port: 443}",
+    "  - {name: direct, type: direct, server: example.net, port: 443}",
+    `  - {name: false-connect, type: http, server: 127.0.0.1, port: ${falseProxy.address().port}}`,
+    ""
+  ].join("\n"));
   await waitFor(async()=>(await fetch(base+"/admin")).ok);
   await waitFor(()=>log.includes(base+"/admin"));
   assert.ok(!log.includes(key),"API key leaked to redirected console output");
@@ -107,12 +122,14 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await waitFor(async()=>{const x=await api("lab/stats");return !x.checking&&x.runs.length>0},30000);
   const live=(await api("lab/stats")).live;
   assert.equal(live.source_total,1);assert.equal(live.source_done,1);assert.equal(live.queue_ready,1);assert.equal(live.outcome,1);
+  assert.equal(live.scheduled,3);
+  assert.equal(live.alive_done,3);assert.equal(live.alive_pass,0);assert.equal(live.exported,0);
   await page.locator("#stages .flow-step").first().waitFor();
   const run=(await api("lab/stats")).runs[0];
   const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
   assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0,2).toString(),"PK");
   const unauthorized=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id));assert.equal(unauthorized.status,401);
-  const db=await api("lab/database");assert.equal(db.known,1);assert.equal(db.observations,1);
+  const db=await api("lab/database");assert.equal(db.known,3);assert.equal(db.observations,3);
   await page.locator('[data-tab="nodes"]').click();
   await page.locator("#nodeFilter").selectOption("all");
   await page.locator("#nodeLoad").click();
@@ -149,5 +166,5 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(await page.locator("#metrics").isVisible(),true);
   assert.deepEqual(errors,[]);
   console.log("Browser smoke: login, source save, manual run, durable database, nodes, mobile viewport OK");
- }finally{if(browser)await browser.close();child.kill();await delay(300);try{fs.rmSync(dir,{recursive:true,force:true})}catch{}}
+ }finally{if(browser)await browser.close();child.kill();falseProxy.close();await delay(300);try{fs.rmSync(dir,{recursive:true,force:true})}catch{}}
 })().catch(e=>{console.error(e);console.error(log);process.exitCode=1});

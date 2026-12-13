@@ -23,7 +23,7 @@ type networkLimitedReader struct {
 }
 
 func (r *networkLimitedReader) Read(p []byte) (n int, err error) {
-	if r.limit > 0 {
+	if r.limit > 0 && r.bytesCounter != nil {
 		currentBytes := atomic.LoadUint64(r.bytesCounter)
 		networkRead := currentBytes - r.startBytes
 
@@ -61,11 +61,12 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 		return 0, 0, err
 	}
 	req.Header.Set("User-Agent", convert.RandUserAgent())
+	req.Header.Set("Accept-Encoding", "identity")
 
 	// 记录测速前的网络传输字节数
 	var startBytes uint64
 	if bytesCounter != nil {
-		startBytes = *bytesCounter
+		startBytes = atomic.LoadUint64(bytesCounter)
 	}
 	startTime := time.Now()
 
@@ -75,6 +76,12 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 		return 0, 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, fmt.Errorf("unexpected speed HTTP status: %d", resp.StatusCode)
+	}
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
+		return 0, 0, fmt.Errorf("unexpected speed content encoding: %s", encoding)
+	}
 
 	// 计算网络层的大小限制
 	var limitSize uint64
@@ -95,9 +102,12 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 	// 读取所有数据
 	totalBytes, err := io.Copy(io.Discard, limitedReader)
 	// io.EOF 是正常的（达到限制），其他错误才需要关注
-	if err != nil && err != io.EOF && totalBytes == 0 {
+	if err != nil {
 		slog.Debug(fmt.Sprintf("totalBytes: %d, 读取数据时发生错误: %v", totalBytes, err))
 		return 0, 0, err
+	}
+	if totalBytes == 0 {
+		return 0, 0, fmt.Errorf("empty speed payload")
 	}
 
 	// 计算下载时间（毫秒）
@@ -107,12 +117,9 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 	}
 
 	// 计算实际网络传输的字节数（压缩数据）
-	var actualBytes int64
+	actualBytes := totalBytes
 	if bytesCounter != nil {
-		actualBytes = int64(*bytesCounter - startBytes)
-	} else {
-		// 如果没有字节计数器，无法获取准确数据
-		actualBytes = 0
+		actualBytes = int64(atomic.LoadUint64(bytesCounter) - startBytes)
 	}
 
 	// 计算速度（KB/s），使用实际网络传输的字节数

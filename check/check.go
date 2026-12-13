@@ -54,12 +54,14 @@ type Result struct {
 	ExportEligible bool
 	LabName string
 	Latency       time.Duration
+	qualityProbeURL string
 }
 
 // aliveResult 存活检测通过的中间结果
 type aliveResult struct {
 	Proxy   map[string]any
 	Latency time.Duration
+	qualityProbeURL string
 }
 
 // ProxyChecker 处理代理检测的主要结构体
@@ -220,6 +222,11 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	defer cancel()
 	defer installPhaseCancel(cancel)()
 	if audit!=nil {audit.ctx=ctx;ctx=proxyutils.WithLabSourceBytes(ctx,func(n int){audit.sourceBodyBytes.Add(uint64(n))})}
+	if audit != nil {
+		ctx = proxyutils.WithLabSourceTiming(ctx, func(phase proxyutils.SourcePhase, start time.Time) {
+			audit.timing[5+int(phase)].record(start)
+		})
+	}
 	spool, err := newCandidateSpool()
 	if err != nil {
 		return nil, fmt.Errorf("не удалось создать очередь проверки: %w", err)
@@ -687,12 +694,15 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
-	if pc.stats!=nil && pc.stats.audit!=nil && !isRemoteLabProxy(proxy) {pc.stats.recordProbe(proxy,"non_proxy_type");return nil}
+	if !isRemoteLabProxy(proxy) {
+		pc.stats.recordProbe(proxy, "non_proxy_type")
+		return nil
+	}
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return &aliveResult{Proxy: proxy}
 	}
 
-	httpClient := CreateClient(proxy)
+	httpClient := createClient(proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		pc.stats.recordProbe(proxy, "invalid_config")
 		return nil
@@ -705,14 +715,23 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	started := time.Now()
 	var alive bool
 	var err error
-	if pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil {
-		err = quality204(httpClient.Client, config.GlobalConfig.AliveTestUrl, pc.stats.audit.ctx)
+	var qualityProbeURL string
+	var latency time.Duration
+	var probeCtx context.Context
+	if pc.stats != nil && pc.stats.audit != nil {
+		probeCtx = pc.stats.audit.ctx
+	}
+	if qualityModeFor(pc) || config.GlobalConfig.AliveTestUrl == config.DefaultAliveTestURL {
+		qualityProbeURL, latency, err = qualityAvailability(probeCtx, httpClient.Client, config.GlobalConfig.AliveTestUrl, "")
 		alive = err == nil
 	} else {
 		alive, err = platform.CheckAlive(httpClient.Client)
+		latency = time.Since(started)
 	}
 	if err != nil {
-		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
+		if probeCtx != nil && probeCtx.Err() != nil {
+			return nil
+		}
 		reason := probeFailure(err)
 		pc.stats.recordProbe(proxy, reason)
 		slog.Debug("Не пройдена проверка доступности", "reason", reason)
@@ -723,12 +742,11 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return nil
 	}
 
-	latency := time.Since(started)
 	pc.stats.recordProbe(proxy, "")
 	if pc.stats != nil && pc.stats.audit != nil {
 		pc.stats.audit.latency(proxy, latency)
 	}
-	return &aliveResult{Proxy: proxy, Latency: latency}
+	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL}
 }
 
 // checkSpeed attaches a measurement when the speed test succeeds.
@@ -742,7 +760,7 @@ func (pc *ProxyChecker) checkSpeed(r *Result, speedTestURL string) {
 		return
 	}
 
-	httpClient := CreateClient(r.Proxy)
+	httpClient := createClient(r.Proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		return
 	}
@@ -769,13 +787,13 @@ func (pc *ProxyChecker) checkSpeed(r *Result, speedTestURL string) {
 // 不会丢弃节点,不会修改 proxy["name"];检测结果写入 Result 的结构化字段。
 // Counter updates are owned by the caller (media pipeline worker).
 func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
-	res := &Result{Proxy: a.Proxy, Latency: a.Latency}
+	res := &Result{Proxy: a.Proxy, Latency: a.Latency, qualityProbeURL: a.qualityProbeURL}
 
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return res
 	}
 
-	httpClient := CreateClient(a.Proxy)
+	httpClient := createClient(a.Proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		return res
 	}
@@ -1010,6 +1028,8 @@ func probeFailure(err error) string {
 	switch {
 	case strings.Contains(detail, "unexpected HTTP status:"):
 		return "http_status"
+	case strings.Contains(detail, "REALITY authentication failed"):
+		return "reality_authentication"
 	case strings.Contains(detail, "tls:") || strings.Contains(detail, "x509:"):
 		return "tls"
 	default:
@@ -1051,7 +1071,17 @@ type ProxyClient struct {
 }
 
 func CreateClient(mapping map[string]any) *ProxyClient {
-	proxy, err := adapter.ParseProxy(mapping)
+	return createClient(mapping, false)
+}
+
+func createClient(mapping map[string]any, managed bool) *ProxyClient {
+	var options []adapter.ProxyOption
+	if managed && !proxyutils.LabTrustedNetwork() {
+		options = append(options, adapter.WithDialerForAPI(proxyutils.LabPublicDialer{
+			MihomoDNS: true, Timeout: time.Duration(config.GlobalConfig.Timeout) * time.Millisecond,
+		}))
+	}
+	proxy, err := adapter.ParseProxy(mapping, options...)
 	if err != nil {
 		reason := "invalid_configuration"
 		switch {

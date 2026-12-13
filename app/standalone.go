@@ -69,4 +69,4 @@ func validateStandaloneListen(s string) error {
 	return nil
 }
 
-const defaultQuality = `{"targets":[{"url":"https://example.com/","marker":"Example Domain","min_bytes":200},{"url":"https://www.wikipedia.org/","marker":"Wikipedia","min_bytes":10000},{"url":"https://www.rfc-editor.org/rfc/rfc9110.txt","marker":"RFC 9110","min_bytes":100000}],"small_url":"https://speed.cloudflare.com/__down?bytes=1048576","large_url":"https://speed.cloudflare.com/__down?bytes=5242880","min_mbps":20,"timeout_seconds":15,"repeat_count":2}`
+const defaultQuality = `{"min_content_passes":2,"targets":[{"url":"https://example.com/","marker":"Example Domain","min_bytes":200},{"url":"https://www.wikipedia.org/","marker":"Wikipedia","min_bytes":10000},{"url":"https://www.rfc-editor.org/rfc/rfc9110.txt","marker":"RFC 9110","min_bytes":100000}],"small_url":"https://speed.cloudflare.com/__down?bytes=1048576","large_url":"https://speed.cloudflare.com/__down?bytes=5242880","min_mbps":20,"timeout_seconds":15,"repeat_count":2}`

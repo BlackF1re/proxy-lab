@@ -2,6 +2,9 @@ package config
 
 import _ "embed"
 
+const DefaultAliveTestURL = "https://cp.cloudflare.com/generate_204"
+const DefaultSubscriptionUserAgent = "clash.meta (https://github.com/BlackF1re/proxy-lab)"
+
 type Config struct {
 	PrintProgress        bool      `yaml:"print-progress"`
 	IPv6                 bool      `yaml:"ipv6"`
@@ -90,8 +93,8 @@ var GlobalConfig = &Config{
 	MediaCheckTimeout:  10,
 	Platforms:          []string{"openai", "youtube", "netflix", "disney", "gemini", "iprisk"},
 	DownloadMB:         20,
-	AliveTestUrl:       "https://cp.cloudflare.com/generate_204",
-	SubUrlsGetUA:       "clash.meta (https://github.com/BlackF1re/proxy-lab)",
+	AliveTestUrl:       DefaultAliveTestURL,
+	SubUrlsGetUA:       DefaultSubscriptionUserAgent,
 	SubUrlsReTry:       3,
 	SubUrlsConcurrent:  2,
 }

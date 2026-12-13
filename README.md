@@ -16,8 +16,13 @@ For an OpenWrt device, use the [BlackF1re APK feed](https://github.com/BlackF1re
 - Exact configuration deduplication, bounded fetches, concurrent availability/content/speed checks.
 - Persistent SQLite observations, failure backoff, priorities, source attribution and per-node history.
 - Configurable quality targets, naming templates, country/protocol filters and subscription profiles.
+- For VLESS TCP with REALITY, the checker can recover missing encryption settings from a share-link variant when the same subscription identifies the node unambiguously.
 - English/Russian console with selectable report charts, throughput percentiles, searchable sources and node diagnostics.
 - Local exports and explicit compatible Global/Preferred publication to a remote publisher.
+
+New quality settings require two of the three default content targets to pass. Set the minimum to `0` to require every configured target. The standard HTTPS 204 availability probe has a fallback endpoint.
+
+Quality checks download a fixed-size payload through each proxy from the Cloudflare Speed Test endpoint by default. The Mbps threshold uses the time spent receiving the complete response bodies. When confirmation is enabled and the initial download takes under two seconds, the larger measurement determines the primary rate. Cloudflare measurements above 10 MiB use multiple requests within the same timeout. The report distinguishes an unavailable node, a failed download and a measured rate below the threshold.
 
 ## Build
 

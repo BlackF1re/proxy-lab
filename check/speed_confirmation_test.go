@@ -1,0 +1,130 @@
+package check
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+)
+
+type speedBody struct{}
+
+func (speedBody) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestCloudflareSpeedLimitsIndividualRequests(t *testing.T) {
+	for _, truncate := range []bool{false, true} {
+		var sizes []int64
+		client := &http.Client{Transport: qualityProbeTransport(func(r *http.Request) (*http.Response, error) {
+			n, err := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			sizes = append(sizes, n)
+			length := n
+			if truncate && len(sizes) == 3 {
+				length--
+			}
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: n,
+				Body:          io.NopCloser(io.LimitReader(speedBody{}, length)),
+			}, nil
+		})}
+		m, err := qualitySpeedDetailed(client, "https://speed.cloudflare.com/__down?bytes=16777216", 16<<20, time.Second)
+		if !slices.Equal(sizes, []int64{10 << 20, 5 << 20, 1 << 20}) {
+			t.Fatalf("unexpected request sizes %v", sizes)
+		}
+		if truncate && (err == nil || m.BodyMbps != 0 || m.Bytes != 16<<20-1) {
+			t.Fatalf("truncated download got %+v, %v", m, err)
+		}
+		if !truncate && (err != nil || m.BodyMbps <= 0 || m.Bytes != 16<<20) {
+			t.Fatalf("complete download got %+v, %v", m, err)
+		}
+	}
+}
+
+func TestPrimarySpeedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		initialMbps, confirmMbps float64
+		initialMS                int64
+		wantConfirmation         bool
+		failConfirmation         bool
+	}{
+		{"short below threshold recovers", 19, 35, 1900, true, false},
+		{"short burst drops below threshold", 75, 12, 550, true, false},
+		{"long transfer alone", 13, 0, 3100, false, false},
+		{"incomplete confirmation", 35, 0, 1200, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const endpoint = "https://speed.cloudflare.com/__down"
+			q := qualitySettings{LargeURL: sizedQualityURL(endpoint, 5), LargeMiB: 5, ConfirmMiB: 16, MinMbps: 20}
+			var calls int
+			initial, confirmation, err := q.primarySpeed(func(target string, n int64) (speedDetails, error) {
+				calls++
+				switch calls {
+				case 1:
+					if target != endpoint+"?bytes=5242880" || n != 5<<20 {
+						t.Fatalf("unexpected initial download: %s, %d", target, n)
+					}
+					return speedDetails{BodyMbps: tc.initialMbps, BodyMS: tc.initialMS, Bytes: n}, nil
+				case 2:
+					if target != endpoint+"?bytes=16777216" || n != 16<<20 {
+						t.Fatalf("unexpected confirmation: %s, %d", target, n)
+					}
+					if tc.failConfirmation {
+						return speedDetails{Bytes: n / 2}, errors.New("incomplete payload")
+					}
+					return speedDetails{BodyMbps: tc.confirmMbps, Bytes: n}, nil
+				default:
+					t.Fatal("unexpected download")
+					return speedDetails{}, nil
+				}
+			})
+			if initial.BodyMbps != tc.initialMbps || (confirmation != nil) != tc.wantConfirmation || (err != nil) != tc.failConfirmation {
+				t.Fatalf("initial %+v, confirmation %+v, error %v", initial, confirmation, err)
+			}
+			if confirmation != nil && confirmation.BodyMbps != tc.confirmMbps {
+				t.Fatalf("confirmation rate: %g, want %g", confirmation.BodyMbps, tc.confirmMbps)
+			}
+		})
+	}
+}
+
+func TestSpeedBodyThroughputOnPacedConnection(t *testing.T) {
+	const chunk = 32 << 10
+	const chunks = 12
+	const interval = 25 * time.Millisecond
+	const payload = chunk * chunks
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(payload))
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		data := make([]byte, chunk)
+		for range chunks {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-tick.C:
+			}
+			if _, err := w.Write(data); err != nil {
+				return
+			}
+		}
+	}))
+	defer origin.Close()
+	m, err := qualitySpeedDetailed(origin.Client(), origin.URL, payload, 3*time.Second, t.Context())
+	want := float64(chunk*8) / interval.Seconds() / 1e6
+	if err != nil || m.Bytes != payload || m.BodyMbps < want*0.75 || m.BodyMbps > want*1.25 {
+		t.Fatalf("expected approximately %.2f Mbps, measured %+v, error %v", want, m, err)
+	}
+}

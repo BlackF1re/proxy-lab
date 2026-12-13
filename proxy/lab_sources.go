@@ -1,6 +1,27 @@
 package proxies
 
-import ("context";"errors";"net/http";"net/url")
+import ("context";"errors";"net/http";"net/url";"time")
+
+type SourcePhase int
+
+const (
+	SourceCacheLookup SourcePhase = iota
+	SourceDownload
+	SourceDecode
+	SourceCacheWrite
+)
+
+type labSourceTimingKey struct{}
+
+func WithLabSourceTiming(ctx context.Context, record func(SourcePhase, time.Time)) context.Context {
+	return context.WithValue(ctx, labSourceTimingKey{}, record)
+}
+
+func recordSourceTiming(ctx context.Context, phase SourcePhase, start time.Time) {
+	if record, ok := ctx.Value(labSourceTimingKey{}).(func(SourcePhase, time.Time)); ok {
+		record(phase, start)
+	}
+}
 
 type labSourcesKey struct{}
 type labSourcesValue struct {

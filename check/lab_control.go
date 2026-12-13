@@ -45,6 +45,7 @@ type labProfile struct {
 	Protocols    []string `json:"protocols"`
 	MinMbps      float64  `json:"min_mbps"`
 	MaxLatencyMS int64    `json:"max_latency_ms"`
+	Top          int      `json:"top,omitempty"`
 }
 
 func containsString(values []string, v string) bool {
@@ -72,7 +73,7 @@ func validProfiles(ps []labProfile) bool {
 	}
 	seen := map[string]bool{"global": true, "preferred": true}
 	for _, p := range ps {
-		if !profileName.MatchString(p.Name) || seen[p.Name] || !validCountries(p.Countries) || p.MinMbps < 0 || p.MinMbps > 1000 || p.MaxLatencyMS < 0 || p.MaxLatencyMS > 120000 {
+		if !profileName.MatchString(p.Name) || seen[p.Name] || !validCountries(p.Countries) || p.MinMbps < 0 || p.MinMbps > 1000 || p.MaxLatencyMS < 0 || p.MaxLatencyMS > 120000 || p.Top < 0 || p.Top > 100000 {
 			return false
 		}
 		seen[p.Name] = true

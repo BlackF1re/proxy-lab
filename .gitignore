@@ -4,8 +4,11 @@
 /config/config.yaml
 /config/quality.json
 /config/lab-control.json
+/config/lab-publisher.json
 /config/reports/
 /lab-control.json
+/lab-publisher.json
+__pycache__/
 /quality.json
 /reports/
 /output/

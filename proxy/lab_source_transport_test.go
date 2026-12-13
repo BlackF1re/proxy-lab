@@ -1,6 +1,7 @@
 package proxies
 import("context";"errors";"net/http";"net/http/httptest";"testing";"github.com/BlackF1re/proxy-lab/config")
 func TestLabHTTPSourceTransport(t *testing.T){
+ t.Setenv("SUB_CHECK_TRUST_PRIVATE_NETWORK","1")
  c:=config.GlobalConfig
  oldRetry,oldDNS:=c.SubUrlsReTry,c.DNS.Enable
  c.SubUrlsReTry,c.DNS.Enable=1,false

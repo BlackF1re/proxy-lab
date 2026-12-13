@@ -59,7 +59,30 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 			return fail(e)
 		}
 	}
+	if e := initSourceCacheUsage(db); e != nil {
+		return fail(e)
+	}
 	return &labStore{db: db, scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
+}
+
+func initSourceCacheUsage(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS source_cache_usage(singleton INTEGER PRIMARY KEY CHECK(singleton=1), bytes INTEGER NOT NULL CHECK(bytes>=0))",
+		"INSERT INTO source_cache_usage(singleton,bytes) SELECT 1,(SELECT coalesce(sum(length(body)),0) FROM source_cache) WHERE NOT EXISTS (SELECT 1 FROM source_cache_usage WHERE singleton=1)",
+		"CREATE TRIGGER IF NOT EXISTS source_cache_insert AFTER INSERT ON source_cache BEGIN UPDATE source_cache_usage SET bytes=bytes+coalesce(length(new.body),0) WHERE singleton=1; END",
+		"CREATE TRIGGER IF NOT EXISTS source_cache_update AFTER UPDATE OF body ON source_cache BEGIN UPDATE source_cache_usage SET bytes=bytes+coalesce(length(new.body),0)-coalesce(length(old.body),0) WHERE singleton=1; END",
+		"CREATE TRIGGER IF NOT EXISTS source_cache_delete AFTER DELETE ON source_cache BEGIN UPDATE source_cache_usage SET bytes=bytes-coalesce(length(old.body),0) WHERE singleton=1; END",
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func labScope(c *LabControl) string {
 	// Quality thresholds are deliberately excluded: only primary failures are deferred.
@@ -319,7 +342,7 @@ func labQualityPolicy(c *LabControl) string {
 	q.QualityMinPasses=0
 	q.DirectBaseline=false
 	raw, _ := json.Marshal(q)
-	h := sha256.Sum256(append([]byte("body-v1:"),raw...))
+	h := sha256.Sum256(append([]byte("body-v2:"),raw...))
 	return hex.EncodeToString(h[:])
 }
 

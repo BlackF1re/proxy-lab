@@ -1,0 +1,25 @@
+services:
+  publisher:
+    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    command: ["python", "-B", "/app/managed.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      PUBLISH_INSTALLATION_ID: ${PUBLISH_INSTALLATION_ID}
+    ports: ["127.0.0.1:${PUBLISH_BIND_PORT}:8080"]
+    volumes:
+      - ./managed.py:/app/managed.py:ro
+      - ./credentials:/credentials:ro
+      - state:/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+volumes:
+  state:

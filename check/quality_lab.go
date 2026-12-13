@@ -32,6 +32,7 @@ type qualityTarget struct {
 }
 type qualitySettings struct {
 	Targets            []qualityTarget `json:"targets"`
+	MinContentPasses   int             `json:"min_content_passes,omitempty"`
 	SmallURL           string          `json:"small_url"`
 	LargeURL           string          `json:"large_url"`
 	SecondaryURL       string          `json:"secondary_url"`
@@ -124,6 +125,9 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 	if len(q.Targets) < 1 || len(q.Targets) > 5 || q.TimeoutSeconds < 3 || q.TimeoutSeconds > 120 || q.MinMbps <= 0 || q.MinMbps > 1000 || !validQualityURL(q.SmallURL) || !validQualityURL(q.LargeURL) || q.SmallURL == q.LargeURL {
 		return nil, fmt.Errorf("invalid quality settings")
 	}
+	if q.MinContentPasses < 0 || q.MinContentPasses > len(q.Targets) {
+		return nil, fmt.Errorf("required content passes must be between 0 and the number of targets")
+	}
 	if q.SecondaryURL != "" {
 		if !validQualityURL(q.SecondaryURL) {
 			return nil, fmt.Errorf("invalid secondary speed URL")
@@ -155,11 +159,21 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 }
 func sizedQualityURL(raw string, mib int) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host != "speed.cloudflare.com" || u.Path != "/__down" { return raw }
+	if err != nil || !isCloudflareSpeedURL(u) {
+		return raw
+	}
+	return cloudflareDownloadURL(*u, int64(mib)<<20)
+}
+
+func cloudflareDownloadURL(u url.URL, size int64) string {
 	query := u.Query()
-	query.Set("bytes", strconv.Itoa(mib << 20))
+	query.Set("bytes", strconv.FormatInt(size, 10))
 	u.RawQuery = query.Encode()
 	return u.String()
+}
+
+func isCloudflareSpeedURL(u *url.URL) bool {
+	return u.Scheme == "https" && u.Host == "speed.cloudflare.com" && u.Path == "/__down"
 }
 func readQualityFile(path string, max int64) ([]byte, error) {
 	f, e := os.Open(path)
@@ -225,6 +239,34 @@ func quality204(c *http.Client, target string, contexts ...context.Context) erro
 	}
 	return nil
 }
+
+const qualityAvailabilityFallback = "https://www.gstatic.com/generate_204"
+
+func qualityAvailability(ctx context.Context, c *http.Client, primary, preferred string) (string, time.Duration, error) {
+	targets := []string{primary}
+	if primary == config.DefaultAliveTestURL {
+		targets = append(targets, qualityAvailabilityFallback)
+		if preferred == qualityAvailabilityFallback {
+			targets[0], targets[1] = targets[1], targets[0]
+		}
+	}
+	var firstError error
+	for _, target := range targets {
+		if ctx != nil && ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		start := time.Now()
+		err := quality204(c, target, ctx)
+		if err == nil {
+			return target, time.Since(start), nil
+		}
+		if firstError == nil {
+			firstError = err
+		}
+	}
+	return "", 0, firstError
+}
+
 func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, contexts ...context.Context) error {
 	r, e := qualityRequest(c, t.URL, timeout, contexts...)
 	if e != nil {
@@ -249,24 +291,8 @@ func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, cont
 	}
 	return nil
 }
-func qualitySpeed(c *http.Client, target string, size int64, timeout time.Duration) (float64, error) {
-	start := time.Now()
-	r, e := qualityRequest(c, target, timeout)
-	if e != nil {
-		return 0, e
-	}
-	defer r.Body.Close()
-	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) {
-		return 0, fmt.Errorf("unexpected speed response")
-	}
-	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
-	if e != nil || n != size {
-		return 0, fmt.Errorf("incomplete speed payload")
-	}
-	return float64(n) * 8 / time.Since(start).Seconds() / 1e6, nil
-}
 func qualityWithClient(r *Result, f func(*http.Client) error) error {
-	c := CreateClient(r.Proxy)
+	c := createClient(r.Proxy, true)
 	if c == nil {
 		return fmt.Errorf("invalid configuration")
 	}
@@ -275,14 +301,43 @@ func qualityWithClient(r *Result, f func(*http.Client) error) error {
 }
 func (a *sourceAudit) recordQuality(id string, o qualityOutcome) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.qualityResults[id] = o
-	if a.ctx!=nil&&a.ctx.Err()!=nil{return}
-	if a.store != nil {
+	if a.store != nil && (a.ctx == nil || a.ctx.Err() == nil) {
 		if e := a.store.quality(id, o); e != nil && a.storeErr == nil {
 			a.storeErr = e
 		}
 	}
-	a.mu.Unlock()
+}
+
+func (q *qualitySettings) requiredContentPasses() int {
+	if q.MinContentPasses == 0 {
+		return len(q.Targets)
+	}
+	return q.MinContentPasses
+}
+
+func checkQualityTargets(ctx context.Context, q *qualitySettings, o *qualityOutcome, probe func(qualityTarget) error) bool {
+	required := q.requiredContentPasses()
+	for i, target := range q.Targets {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		start := time.Now()
+		err := probe(target)
+		result := qualityTargetResult{URL: target.URL, OK: err == nil, MS: time.Since(start).Milliseconds()}
+		if err == nil {
+			o.content++
+		} else {
+			result.Reason = qualityError(err)
+		}
+		o.targets = append(o.targets, result)
+		if o.content+len(q.Targets)-i-1 < required {
+			o.failure = result.Reason
+			return false
+		}
+	}
+	return o.content >= required
 }
 
 // Content and stability execute in the larger media pool, not in the
@@ -302,27 +357,26 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	}
 	labProgress.qualityReady.Add(1)
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
-	for _, t := range q.Targets {
-		start := time.Now()
-		e := qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout, a.ctx) })
-		result := qualityTargetResult{URL: t.URL, OK: e == nil, MS: time.Since(start).Milliseconds()}
-		if e != nil {
-			result.Reason = qualityError(e)
-			o.failure = result.Reason
-		}
-		o.targets = append(o.targets, result)
-		if e != nil {
-			labProgress.contentDone.Add(1)
-			return false
-		}
-		o.content++
-	}
+	contentPassed := checkQualityTargets(a.ctx, q, &o, func(t qualityTarget) error {
+		return qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout, a.ctx) })
+	})
 	labProgress.contentDone.Add(1)
+	if !contentPassed {
+		return false
+	}
 	labProgress.contentPass.Add(1)
 	o.stage = "stability_failed"
+	preferred := r.qualityProbeURL
 	for i := 0; i < q.RepeatCount; i++ {
-		if e := qualityWithClient(r, func(c *http.Client) error { return quality204(c, config.GlobalConfig.AliveTestUrl, a.ctx) }); e != nil {
-			o.failure = qualityError(e)
+		err := qualityWithClient(r, func(c *http.Client) error {
+			target, _, err := qualityAvailability(a.ctx, c, config.GlobalConfig.AliveTestUrl, preferred)
+			if err == nil {
+				preferred = target
+			}
+			return err
+		})
+		if err != nil {
+			o.failure = qualityError(err)
 			labProgress.stableDone.Add(1)
 			return false
 		}
@@ -357,43 +411,36 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	}
 	labProgress.smallPass.Add(1)
 	o.stage = "speed_large_failed"
-	e = qualityWithClient(r, func(c *http.Client) error {
-		m, e := qualitySpeedDetailed(c, q.LargeURL, int64(q.LargeMiB)<<20, timeout, a.ctx)
-		o.large = m.BodyMbps
-		o.totalMbps = m.TotalMbps
-		o.ttfbMS = m.HeaderMS
-		o.bodyMbps = m.BodyMbps
-		o.transferMS=m.BodyMS
-		o.transferBytes=m.Bytes
-		if e != nil {
-			o.failure = qualityError(e)
-		}
-		return e
+	initial, confirmation, e := q.primarySpeed(func(target string, size int64) (speedDetails, error) {
+		var result speedDetails
+		err := qualityWithClient(r, func(c *http.Client) error {
+			var err error
+			result, err = qualitySpeedDetailed(c, target, size, timeout, a.ctx)
+			return err
+		})
+		return result, err
 	})
+	o.large, o.bodyMbps, o.totalMbps = initial.BodyMbps, initial.BodyMbps, initial.TotalMbps
+	o.ttfbMS, o.transferMS, o.transferBytes = initial.HeaderMS, initial.BodyMS, initial.Bytes
 	defer labProgress.largeDone.Add(1)
+	if confirmation != nil {
+		o.stage = "confirmation_failed"
+		o.large, o.confirmMbps, o.confirmTotalMbps = confirmation.BodyMbps, confirmation.BodyMbps, confirmation.TotalMbps
+		o.confirmMS, o.confirmBytes = confirmation.BodyMS, confirmation.Bytes
+	}
 	if e != nil {
+		o.failure = qualityError(e)
 		return
 	}
 	r.SpeedMeasured = true
 	r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
-	o.stage = "slow"
 	o.primary = o.large
 	if o.large < q.MinMbps {
+		o.stage = "slow"
+		if o.confirmBytes > 0 {
+			o.stage = "slow_confirmation"
+		}
 		return
-	}
-	// Confirm short successful transfers using a larger supported payload.
-	if q.ConfirmMiB>q.LargeMiB && o.transferMS<2000 && sizedQualityURL(q.LargeURL,q.ConfirmMiB)!=q.LargeURL {
-		o.stage="confirmation_failed"
-		e=qualityWithClient(r,func(c *http.Client)error{
-			m,e:=qualitySpeedDetailed(c,sizedQualityURL(q.LargeURL,q.ConfirmMiB),int64(q.ConfirmMiB)<<20,timeout,a.ctx)
-			o.confirmMbps=m.BodyMbps;o.confirmTotalMbps=m.TotalMbps;o.confirmMS=m.BodyMS;o.confirmBytes=m.Bytes
-			if e==nil{o.large=min(o.large,m.BodyMbps)}
-			return e
-		})
-		if e!=nil{o.failure=qualityError(e);return}
-		r.Speed=int(math.Round(o.large*1e6/8/1024))
-		o.primary=o.large
-		if o.large<q.MinMbps{o.stage="slow_confirmation";return}
 	}
 	if q.SecondaryURL != "" {
 		o.stage = "secondary_speed_failed"
@@ -422,6 +469,19 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	r.QualityPassed = true
 	labProgress.largePass.Add(1)
 
+}
+
+func (q *qualitySettings) primarySpeed(measure func(string, int64) (speedDetails, error)) (speedDetails, *speedDetails, error) {
+	initial, err := measure(q.LargeURL, int64(q.LargeMiB)<<20)
+	if err != nil || q.ConfirmMiB <= q.LargeMiB || initial.BodyMS >= 2000 {
+		return initial, nil, err
+	}
+	target := sizedQualityURL(q.LargeURL, q.ConfirmMiB)
+	if target == q.LargeURL {
+		return initial, nil, nil
+	}
+	confirmation, err := measure(target, int64(q.ConfirmMiB)<<20)
+	return initial, &confirmation, err
 }
 
 func publicEgress(raw string) bool {
@@ -465,9 +525,15 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 	exclusive := map[string]int{}
 	good := make([]map[string]any, 0)
 	preferred := make([]int, 0)
-	profileNodes := map[string][]map[string]any{}
+	type rankedNode struct {
+		index int
+		speed float64
+		passes, samples int
+		latency time.Duration
+	}
+	profileNodes := map[string][]rankedNode{}
 	for _, p := range a.quality.Profiles {
-		profileNodes[p.Name] = make([]map[string]any, 0)
+		profileNodes[p.Name] = make([]rankedNode, 0)
 	}
 	nameCounts := map[string]int{}
 	usedNames := map[string]bool{}
@@ -563,8 +629,10 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 				egressStates[o.egressState]++
 				for _, profile := range a.quality.Profiles {
-					if profile.matches(*r, o.large) {
-						profileNodes[profile.Name] = append(profileNodes[profile.Name], p)
+					if profile.matches(*r, score.Median) {
+						profileNodes[profile.Name] = append(profileNodes[profile.Name], rankedNode{
+							index: len(good)-1, speed: score.Median, passes: score.Passes, samples: score.Samples, latency: r.Latency,
+						})
 					}
 				}
 				for s := range n.sources {
@@ -614,7 +682,8 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		if e = os.WriteFile(filepath.Join(a.dir, "quality.yaml"), data, 0600); e != nil {
 			return e
 		}
-		manifest, e := yaml.Marshal(map[string]any{"version": 1, "checked-at": time.Now().UTC(), "proxies": good, "preferred": preferred})
+		checkedAt := time.Now().UTC()
+		manifest, e := yaml.Marshal(map[string]any{"version": 1, "checked-at": checkedAt, "proxies": good, "preferred": preferred})
 		if e != nil {
 			return e
 		}
@@ -625,7 +694,34 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		if e = os.MkdirAll(dir, 0700); e != nil {
 			return e
 		}
-		for name, nodes := range profileNodes {
+		global := make([]int, len(good))
+		for i := range global {
+			global[i] = i
+		}
+		indexes := map[string][]int{"global": global, "preferred": preferred}
+		for _, profile := range a.quality.Profiles {
+			name := profile.Name
+			ranks := profileNodes[name]
+			if profile.Top > 0 {
+				sort.SliceStable(ranks, func(i, j int) bool {
+					x, y := ranks[i], ranks[j]
+					if x.speed != y.speed {
+						return x.speed > y.speed
+					}
+					left, right := x.passes*y.samples, y.passes*x.samples
+					if left != right {
+						return left > right
+					}
+					return x.latency < y.latency
+				})
+				ranks = ranks[:min(len(ranks), profile.Top)]
+			}
+			selected := make([]int, len(ranks))
+			nodes := make([]map[string]any, len(ranks))
+			for i, rank := range ranks {
+				selected[i], nodes[i] = rank.index, good[rank.index]
+			}
+			indexes[name] = selected
 			profileCounts[name] = len(nodes)
 			b, e := yaml.Marshal(map[string]any{"proxies": nodes})
 			if e != nil {
@@ -635,8 +731,15 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				return e
 			}
 		}
+		managed, e := json.Marshal(map[string]any{"version": 2, "checked_at": checkedAt.Unix(), "proxies": good, "profiles": indexes})
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(a.dir, "quality-managed.json"), managed, 0600); e != nil {
+			return e
+		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body","secondary_enabled":a.quality.SecondaryURL!="", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "confirmation_mib":a.quality.ConfirmMiB, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body","secondary_enabled":a.quality.SecondaryURL!="", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "confirmation_mib":a.quality.ConfirmMiB, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "min_content_passes": a.quality.requiredContentPasses(), "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}
