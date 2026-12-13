@@ -1,6 +1,6 @@
 package proxies
 
-import "context"
+import ("context";"errors";"net/http";"net/url")
 
 type labSourcesKey struct{}
 type labSourcesValue struct {
@@ -45,3 +45,31 @@ func labSourceCache(ctx context.Context) LabSourceCache {
 type labSourceBytesKey struct{}
 func WithLabSourceBytes(ctx context.Context,record func(int))context.Context{return context.WithValue(ctx,labSourceBytesKey{},record)}
 func recordLabSourceBytes(ctx context.Context,n int){if f,ok:=ctx.Value(labSourceBytesKey{}).(func(int));ok{f(n)}}
+
+type labSourceTransportKey struct{}
+var errHTTPSourceDisabled=errors.New("HTTP subscription disabled")
+var errSourceRedirect=errors.New("subscription redirect blocked")
+
+// The policy is attached to the lab run, including inherited sources.
+func WithLabSourceTransport(ctx context.Context,allowHTTP bool)context.Context{
+ return context.WithValue(ctx,labSourceTransportKey{},allowHTTP)
+}
+func validateSourceTransport(ctx context.Context,raw string)error{
+ allow,managed:=ctx.Value(labSourceTransportKey{}).(bool)
+ if !managed{return nil}
+ u,e:=url.Parse(raw)
+ if e!=nil||u.Hostname()==""||u.User!=nil{return errSourceRedirect}
+ if u.Scheme=="https"{return nil}
+ if u.Scheme=="http"{if allow{return nil};return errHTTPSourceDisabled}
+ return errSourceRedirect
+}
+func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request)error{
+ if _,managed:=ctx.Value(labSourceTransportKey{}).(bool);!managed{return nil}
+ return func(req *http.Request,via []*http.Request)error{
+  if len(via)>=10{return errSourceRedirect}
+  if e:=validateSourceTransport(ctx,req.URL.String());e!=nil{return e}
+  if len(via)>0&&via[len(via)-1].URL.Scheme=="https"&&req.URL.Scheme!="https"{return errSourceRedirect}
+  req.Header.Del("Referer")
+  return nil
+ }
+}

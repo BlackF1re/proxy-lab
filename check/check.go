@@ -228,6 +228,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	spool.audit = audit
 	local := os.Getenv("SUB_CHECK_LOCAL_INPUT")
 	if audit != nil && audit.control != nil {
+		ctx=proxyutils.WithLabSourceTransport(ctx,audit.control.AllowHTTPSource)
 		if audit.control.InputMode == "subscriptions" {
 			local = ""
 		}

@@ -32,6 +32,7 @@ type LabControl struct {
 	FailureRetryMinutes int              `json:"failure_retry_minutes"`
 	FailureMaxMinutes   int              `json:"failure_max_minutes"`
 	ForceFull           bool             `json:"force_full"`
+	AllowHTTPSource bool `json:"allow_http_sources"`
 	SourceRefreshMinutes int `json:"source_refresh_minutes"`
 	SourceRetryMinutes int `json:"source_retry_minutes"`
 	SourceRetryMaxMinutes int `json:"source_retry_max_minutes"`
@@ -119,9 +120,10 @@ func renderLabName(t string, r Result, id string, speed float64, counts map[stri
 	used[name] = true
 	return name
 }
-func validLabSource(raw string) bool {
+func validLabSource(raw string) bool {return validSubscriptionSource(raw,false)}
+func validSubscriptionSource(raw string,allowHTTP bool) bool {
 	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(raw) > 4096 {
+	if e != nil || (u.Scheme != "https" && !(allowHTTP && u.Scheme=="http")) || u.Hostname() == "" || u.User != nil || len(raw) > 4096 {
 		return false
 	}
 	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -192,8 +194,9 @@ func ValidateLabControl(c *LabControl) error {
 		out := make([]string, 0, len(*c.Sources))
 		for i, raw := range *c.Sources {
 			raw = strings.TrimSpace(raw)
-			if !validLabSource(raw) {
-				return fmt.Errorf("invalid public HTTPS source at row %d", i+1)
+			if !validSubscriptionSource(raw,c.AllowHTTPSource) {
+				if strings.HasPrefix(raw,"http://")&&!c.AllowHTTPSource{return fmt.Errorf("HTTP source at row %d requires allow_http_sources",i+1)}
+				return fmt.Errorf("invalid public subscription URL at row %d", i+1)
 			}
 			if !seen[raw] {
 				out = append(out, raw)

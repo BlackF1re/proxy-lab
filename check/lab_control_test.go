@@ -28,3 +28,14 @@ func TestLabControlValidationAndNames(t *testing.T) {
 		t.Fatalf("%q %q", a, b)
 	}
 }
+
+func TestHTTPSourceOptIn(t *testing.T){
+ for _,x:=range []struct{json string;ok bool}{
+ {`{"sources":["http://example.com:2054/sub/test"]}`,false},
+ {`{"allow_http_sources":true,"sources":["http://example.com:2054/sub/test","https://example.net/sub"]}`,true},
+ {`{"allow_http_sources":true,"sources":["http://127.0.0.1/sub"]}`,false},
+ {`{"allow_http_sources":true,"sources":["http://user:password@example.com/sub"]}`,false},
+ {`{"allow_http_sources":true,"sources":["ftp://example.com/sub"]}`,false},
+ {`{"allow_http_sources":true,"publish_url":"http://example.com/aggregate/upload/"}`,false},
+ }{_,e:=ParseLabControl([]byte(x.json));if (e==nil)!=x.ok{t.Fatalf("%s: %v",x.json,e)}}
+}

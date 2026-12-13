@@ -106,6 +106,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 						audit(url, status, rawCount)
 					}
 				}()
+				if e:=validateSourceTransport(ctx,url);e!=nil{status="source_policy_blocked";return}
 				if cache!=nil {
 					data,deferred,err=cache.Lookup(url)
 					if err!=nil {rememberCacheErr(err);status="cache_error";return}
@@ -118,6 +119,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 					if strings.Contains(err.Error(), "HTTP status: 404") {
 						reason = "http_404"
 					}
+					if errors.Is(err,errHTTPSourceDisabled)||errors.Is(err,errSourceRedirect){reason="source_policy_blocked"}
 					if errors.Is(err, errSubscriptionTooLarge) {
 						reason = "size_limit"
 					}
@@ -315,6 +317,7 @@ func GetDateFromSubs(subUrl string) ([]byte, error) {
 }
 
 func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
+	if e:=validateSourceTransport(ctx,subUrl);e!=nil{return nil,e}
 	maxRetries := max(1,config.GlobalConfig.SubUrlsReTry)
 	// 重试间隔
 	retryInterval := config.GlobalConfig.SubUrlsRetryInterval
@@ -349,6 +352,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 	client := &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,
 		Transport: transport,
+		CheckRedirect:sourceRedirectPolicy(ctx),
 	}
 
 	for i := range maxRetries {
@@ -376,6 +380,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if errors.Is(err,errHTTPSourceDisabled)||errors.Is(err,errSourceRedirect){return nil,err}
 			lastErr = err
 			continue
 		}

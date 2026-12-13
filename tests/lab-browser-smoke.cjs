@@ -54,10 +54,14 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   const rowHeights=await page.locator("#sourceRows button").evaluateAll(bs=>bs.map(b=>Math.round(b.getBoundingClientRect().height)));
   assert.ok(rowHeights.every(h=>h===40),JSON.stringify(rowHeights));
   assert.equal(await page.locator("#sourceDraft").inputValue(),"");
+  await page.locator("#sourceDraft").fill("http://example.com:2054/sub/test");
+  assert.equal(await page.locator("#addSourceRow").isDisabled(),true);
+  await page.locator("#allowHTTPSource").check();
+  await page.locator("#addSourceRow").click();
   await page.locator("#save").click();
   await page.locator("#notice").waitFor({state:"visible"});
   await page.locator("#notice").waitFor({state:"hidden",timeout:8000});
-  await waitFor(async()=>{const s=await api("lab/settings");return s.settings.sources?.length===3});
+  await waitFor(async()=>{const s=await api("lab/settings");return s.settings.sources?.length===4&&s.settings.allow_http_sources===true&&s.settings.sources.includes("http://example.com:2054/sub/test")});
   await page.locator('[data-tab="rules"]').click();
   assert.equal(await page.locator("#continuous").isChecked(),false);
   assert.equal(await page.locator("#targets .editor-row.draft").count(),1);
