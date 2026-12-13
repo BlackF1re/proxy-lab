@@ -169,7 +169,7 @@ func TestNewRemoteSaver_UnknownMethod(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unknown save method")
 	}
-	if !contains(err.Error(), "未知的保存方法") {
+	if !contains(err.Error(), "Unknown storage method") {
 		t.Errorf("error should mention unknown method, got: %v", err)
 	}
 }
