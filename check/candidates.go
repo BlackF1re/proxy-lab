@@ -55,6 +55,9 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 		if s.audit != nil {
 			if lowMemoryProfile() && len(s.audit.nodes)>=8192 && s.audit.nodes[proxyutils.ConfigID(node)]==nil{return fmt.Errorf("low-memory candidate budget exceeded (8192 unique candidates); select smaller source groups or use a desktop")}
 			s.audit.add(node)
+			server,_:=node["server"].(string)
+			// Malformed input is counted separately and never enters the queue.
+			if server=="" || proxyutils.ConfigID(node)=="" {continue}
 		}
 		if !s.seen.Add(node) {
 			continue

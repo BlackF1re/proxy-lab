@@ -525,15 +525,15 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 		return err
 	}
 	if a.quality != nil {
-		if err := a.writeQuality(results, roundErr == nil && checked+deferred == len(ids) && a.unidentified==0); err != nil {
+		if err := a.writeQuality(results, roundErr == nil && checked+deferred == len(ids)); err != nil {
 			return err
 		}
 	}
 	state := "complete"
-	if roundErr != nil || checked+deferred != len(ids) || a.unidentified != 0 {
+	if roundErr != nil || checked+deferred != len(ids) {
 		state = "incomplete"
 	}
-	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus}, "", "  ")
 	if err != nil {
 		return err
 	}

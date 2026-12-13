@@ -268,7 +268,7 @@ func (app *App) checkProxies(ctx context.Context,stats *check.RoundStats) (int, 
 	slog.Info("Подготовка к проверке узлов", "progress", config.GlobalConfig.PrintProgress)
 
 	// 加载历史可用节点到待测队列
-	if config.GlobalConfig.KeepDays > 0 {
+	if os.Getenv("SUB_CHECK_AUDIT_DIR")=="" && config.GlobalConfig.KeepDays > 0 {
 		if hp := save.LoadHistoryProxies(); len(hp) > 0 {
 			config.GlobalProxies = append(config.GlobalProxies, hp...)
 		}
@@ -280,6 +280,14 @@ func (app *App) checkProxies(ctx context.Context,stats *check.RoundStats) (int, 
 	}
 	slog.Info("Проверка завершена")
 	if err:=ctx.Err();err!=nil{return 0,err}
+	if stats.QualityDir!="" {
+		// The quality report has already applied all thresholds and history.
+		// Do not overwrite its naming/Preferred policy using the legacy saver.
+		count,err:=save.SaveLabQuality(stats.QualityDir,results)
+		if err!=nil{return 0,err}
+		utils.SendNotify(count)
+		return count,nil
+	}
 	if err := save.SaveConfig(results); err != nil {
 		return 0, err
 	}

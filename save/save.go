@@ -37,6 +37,7 @@ func SaveConfig(results []check.Result) error {
 		if err := saveResultsSnapshot(nil); err != nil {
 			return err
 		}
+		if err:=method.SaveToLocal([]byte("proxies: []\n"),"all.yaml");err!=nil{return err}
 		return savePublication([]byte("proxies: []\n"), nil)
 	}
 

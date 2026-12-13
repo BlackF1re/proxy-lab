@@ -204,8 +204,9 @@ func (app *App) publishLab(c *gin.Context) {
 	status, ok := readLabJSON(filepath.Join(dir, "status.json"))
 	var s struct {
 		Finished time.Time `json:"finished"`
+		State string `json:"state"`
 	}
-	if !ok || json.Unmarshal(status, &s) != nil || s.Finished.IsZero() || time.Since(s.Finished) > 24*time.Hour || s.Finished.After(time.Now().Add(time.Minute)) {
+	if !ok || json.Unmarshal(status, &s) != nil || s.State!="complete" || s.Finished.IsZero() || time.Since(s.Finished) > 24*time.Hour || s.Finished.After(time.Now().Add(time.Minute)) {
 		c.JSON(409, gin.H{"error": uiMessage(c,"Run is outdated or incomplete","Прогон устарел или не завершён")})
 		return
 	}

@@ -13,6 +13,7 @@ type ProtocolCounts struct {
 }
 
 type RoundStats struct {
+	QualityDir string `json:"-"`
 	Parsed    int                       `json:"parsed"`
 	Unique    int                       `json:"unique"`
 	Sources   map[string]SourceCounts   `json:"sources,omitempty"`

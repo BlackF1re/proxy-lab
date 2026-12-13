@@ -50,6 +50,8 @@ type Result struct {
 	Speed         int // KB/s
 	SpeedMeasured bool
 	QualityPassed bool
+	ExportEligible bool
+	LabName string
 	Latency       time.Duration
 }
 
@@ -190,6 +192,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	}
 	if audit != nil {
 		stats.audit = audit
+		if audit.quality!=nil {stats.QualityDir=audit.dir}
 		defer func() {
 			if err := audit.finish(results, retErr); err != nil && retErr == nil {
 				retErr = err
@@ -661,7 +664,7 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
-	if qualityModeFor(pc) && !isRemoteLabProxy(proxy) {pc.stats.recordProbe(proxy,"non_proxy_type");return nil}
+	if pc.stats!=nil && pc.stats.audit!=nil && !isRemoteLabProxy(proxy) {pc.stats.recordProbe(proxy,"non_proxy_type");return nil}
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return &aliveResult{Proxy: proxy}
 	}

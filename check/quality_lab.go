@@ -357,10 +357,10 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	r.SpeedMeasured = true
 	r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
 	o.stage = "slow"
+	o.primary = o.large
 	if o.large < q.MinMbps {
 		return
 	}
-	o.primary = o.large
 	if q.SecondaryURL != "" {
 		o.stage = "secondary_speed_failed"
 		e := qualityWithClient(r, func(c *http.Client) error {
@@ -414,8 +414,9 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	byID := map[string]Result{}
-	for _, r := range results {
+	byID := map[string]*Result{}
+	for i := range results {
+		r:=&results[i]
 		byID[proxyutils.ConfigID(r.Proxy)] = r
 	}
 	alive := 0
@@ -511,13 +512,15 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				eligible=o.stage=="passed" && score.Samples>=a.quality.QualityWindow && score.Passes>=a.quality.QualityMinPasses
 			}
 			if eligible {
+				r.ExportEligible=true
 				p := make(map[string]any, len(r.Proxy))
 				for k, v := range r.Proxy {
 					if k != "sub_url" && k != "sub_tag" {
 						p[k] = v
 					}
 				}
-				p["name"] = renderLabName(a.quality.NameTemplate, r, id, o.large, nameCounts, usedNames)
+				p["name"] = renderLabName(a.quality.NameTemplate, *r, id, o.large, nameCounts, usedNames)
+				r.LabName=p["name"].(string)
 				if containsString(a.quality.PreferredCountries, strings.ToUpper(r.Country)) && publicEgress(r.IP) {
 					preferred = append(preferred, len(good))
 				}
@@ -539,7 +542,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 				egressStates[o.egressState]++
 				for _, profile := range a.quality.Profiles {
-					if profile.matches(r, o.large) {
+					if profile.matches(*r, o.large) {
 						profileNodes[profile.Name] = append(profileNodes[profile.Name], p)
 					}
 				}
@@ -616,7 +619,9 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 	if e != nil {
 		return e
 	}
-	return os.WriteFile(filepath.Join(a.dir, "quality-status.json"), b, 0600)
+	if e=os.WriteFile(filepath.Join(a.dir,"quality-status.json"),b,0600);e!=nil{return e}
+	if roundOK && !complete {return fmt.Errorf("quality report incomplete")}
+	return nil
 }
 
 // summarizeThroughput uses linear interpolation on the same measurements as the histogram.
