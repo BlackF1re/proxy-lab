@@ -34,12 +34,13 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   const page=await browser.newPage({viewport:{width:1440,height:960}});
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));
   await page.goto(base+"/admin");
-  assert.equal(await page.locator("#headerState").getAttribute("data-state"),"disarmed");
+
   assert.match(page.url(),/\/admin\/lab$/);
-  await page.locator("#key").fill(key);
-  await page.locator("#connect").click();
+  // Loopback browser signs in without a key.
   await page.locator("#workspace").waitFor({state:"visible"});
   await page.locator('#headerState[data-state="armed"]').waitFor();
+  await page.reload();await page.locator("#workspace").waitFor({state:"visible"});
+  const toggle=page.locator("#dash>.panel .panel-toggle").first();await toggle.click();assert.equal(await toggle.getAttribute("aria-expanded"),"false");await toggle.click();
   await page.locator("#headerState").hover();
   await page.locator("#runtimeTip").waitFor({state:"visible"});
   await page.locator('[data-tab="sources"]').click();
