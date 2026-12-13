@@ -164,12 +164,12 @@ func (pc *ProxyChecker) formatPipelineOneLine() string {
 	speedOk := SpeedOk.Load()
 
 	if hasSpeed {
-		return fmt.Sprintf("流水线: Availability %d/%d (Alive:%d) | Content %d/%d (Passed:%d) | Speed Passed:%d",
+		return fmt.Sprintf("Pipeline: Availability %d/%d (Alive:%d) | Content %d/%d (Passed:%d) | Speed Passed:%d",
 			aliveDone, aliveTotal, aliveOk,
 			mediaDone, aliveOk, filterPass,
 			speedOk)
 	}
-	return fmt.Sprintf("流水线: Availability %d/%d (Alive:%d) | Content %d/%d (Passed:%d)",
+	return fmt.Sprintf("Pipeline: Availability %d/%d (Alive:%d) | Content %d/%d (Passed:%d)",
 		aliveDone, aliveTotal, aliveOk,
 		mediaDone, aliveOk, filterPass)
 }

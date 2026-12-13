@@ -55,7 +55,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
 	if len(config.GlobalConfig.NodeType) > 0 {
-		slog.Info("只筛选用户设置的协议", "type", config.GlobalConfig.NodeType)
+		slog.Info("Selecting configured protocols", "type", config.GlobalConfig.NodeType)
 	}
 
 	parsed := make([]bool, len(subUrls))
@@ -218,7 +218,7 @@ func resolveSubUrls(ctx context.Context) ([]subEntry, int, int) {
 	entries := make([]subEntry, 0, len(config.GlobalConfig.SubUrls))
 	// 本地配置
 	for _, u := range config.GlobalConfig.SubUrls {
-		entries = append(entries, subEntry{url: u, source: "local配置"})
+		entries = append(entries, subEntry{url: u, source: "local config"})
 	}
 
 	// 远程清单
@@ -370,7 +370,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 		resp.Body.Close()
 		if err != nil {
-			lastErr = fmt.Errorf("读取响应数据错误: %w", err)
+			lastErr = fmt.Errorf("Read response: %w", err)
 			continue
 		}
 		if len(body) > limit {
@@ -379,7 +379,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 		return body, nil
 	}
 
-	return nil, fmt.Errorf("重试%d次后失败: %w", maxRetries, lastErr)
+	return nil, fmt.Errorf("Failed after %d attempts: %w", maxRetries, lastErr)
 }
 
 // newMihomoDialer returns a DialContext that resolves via mihomo's global resolver

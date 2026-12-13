@@ -25,7 +25,7 @@ type LocalSaver struct {
 func NewLocalSaver() (*LocalSaver, error) {
 	basePath := utils.GetExecutablePath()
 	if basePath == "" {
-		return nil, fmt.Errorf("获取可执行文件路径失败")
+		return nil, fmt.Errorf("Unable to determine executable path")
 	}
 
 	var outputPath string
@@ -45,7 +45,7 @@ func NewLocalSaver() (*LocalSaver, error) {
 func SaveToLocal(yamlData []byte, filename string) error {
 	saver, err := NewLocalSaver()
 	if err != nil {
-		return fmt.Errorf("创建local保存器失败: %w", err)
+		return fmt.Errorf("Create local storage: %w", err)
 	}
 
 	return saver.Save(yamlData, filename)
@@ -55,7 +55,7 @@ func SaveToLocal(yamlData []byte, filename string) error {
 func (ls *LocalSaver) Save(yamlData []byte, filename string) error {
 	// 确保输出目录存在
 	if err := ls.ensureOutputDir(); err != nil {
-		return fmt.Errorf("创建输出目录失败: %w", err)
+		return fmt.Errorf("Create output directory: %w", err)
 	}
 
 	// 验证输入参数
@@ -67,9 +67,9 @@ func (ls *LocalSaver) Save(yamlData []byte, filename string) error {
 	filepath := filepath.Join(ls.OutputPath, filename)
 
 	if err := utils.WriteFileAtomic(filepath, yamlData); err != nil {
-		return fmt.Errorf("写入文件失败 [%s]: %w", filename, err)
+		return fmt.Errorf("Write file [%s]: %w", filename, err)
 	}
-	slog.Info("保存local成功", "filepath", filepath)
+	slog.Info("Local save complete", "filepath", filepath)
 
 	return nil
 }
@@ -78,7 +78,7 @@ func (ls *LocalSaver) Save(yamlData []byte, filename string) error {
 func (ls *LocalSaver) ensureOutputDir() error {
 	if _, err := os.Stat(ls.OutputPath); os.IsNotExist(err) {
 		if err := os.MkdirAll(ls.OutputPath, dirMode); err != nil {
-			return fmt.Errorf("创建目录失败 [%s]: %w", ls.OutputPath, err)
+			return fmt.Errorf("Create directory [%s]: %w", ls.OutputPath, err)
 		}
 	}
 	return nil
@@ -87,16 +87,16 @@ func (ls *LocalSaver) ensureOutputDir() error {
 // validateInput 验证输入参数
 func (ls *LocalSaver) validateInput(yamlData []byte, filename string) error {
 	if len(yamlData) == 0 {
-		return fmt.Errorf("yaml数据为空")
+		return fmt.Errorf("Empty YAML data")
 	}
 
 	if filename == "" {
-		return fmt.Errorf("filename不能为空")
+		return fmt.Errorf("Filename cannot be empty")
 	}
 
 	// 检查文件名是否包含非法字符
 	if filepath.Base(filename) != filename {
-		return fmt.Errorf("filename包含非法字符: %s", filename)
+		return fmt.Errorf("Filename contains invalid characters: %s", filename)
 	}
 
 	return nil

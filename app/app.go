@@ -128,7 +128,7 @@ func (app *App) Run() {
 
 	// 仅在cron表达式为空时，首次启动立即执行检测
 	if config.GlobalConfig.CronExpression != "" {
-		slog.Warn("使用cron表达式，首次启动不立即执行检测")
+		slog.Warn("Cron schedule enabled; no immediate startup run")
 	} else {
 		app.triggerCheck()
 	}
@@ -158,13 +158,13 @@ func (app *App) setTimer() {
 
 	// 检查是否设置了cron表达式
 	if config.GlobalConfig.CronExpression != "" {
-		slog.Info(fmt.Sprintf("使用cron表达式: %s", config.GlobalConfig.CronExpression))
+		slog.Info(fmt.Sprintf("Cron expression: %s", config.GlobalConfig.CronExpression))
 		app.cron = cron.New()
 		_, err := app.cron.AddFunc(config.GlobalConfig.CronExpression, func() {
 			app.triggerCheck()
 		})
 		if err != nil {
-			slog.Error(fmt.Sprintf("cron表达式 '%s' 解析失败: %v，将使用Check interval时间",
+			slog.Error(fmt.Sprintf("Invalid cron expression '%s': %v; using check interval",
 				config.GlobalConfig.CronExpression, err))
 			// 使用间隔时间
 			app.useIntervalTimer()

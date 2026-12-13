@@ -20,7 +20,7 @@ func (app *App) initConfigPath() error {
 		configDir := filepath.Join(execPath, "config")
 
 		if err := os.MkdirAll(configDir, 0755); err != nil {
-			return fmt.Errorf("创建配置目录失败: %w", err)
+			return fmt.Errorf("Create config directory: %w", err)
 		}
 
 		app.configPath = filepath.Join(configDir, "config.yaml")
@@ -51,14 +51,14 @@ func (app *App) loadConfig() error {
 
 // createDefaultConfig 创建默认配置文件
 func (app *App) createDefaultConfig() error {
-	slog.Info("配置文件不存在，创建默认配置文件")
+	slog.Info("Creating default configuration")
 
 	if err := os.WriteFile(app.configPath, []byte(config.DefaultConfigTemplate), 0600); err != nil {
-		return fmt.Errorf("写入默认配置文件失败: %w", err)
+		return fmt.Errorf("Write default configuration: %w", err)
 	}
 
-	slog.Info("默认配置文件创建成功")
-	slog.Info(fmt.Sprintf("请编辑配置文件: %s", app.configPath))
+	slog.Info("Default configuration created")
+	slog.Info(fmt.Sprintf("Edit configuration: %s", app.configPath))
 	os.Exit(0)
 	return nil
 }
@@ -67,7 +67,7 @@ func (app *App) createDefaultConfig() error {
 func (app *App) initConfigWatcher() error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return fmt.Errorf("创建文件监听器失败: %w", err)
+		return fmt.Errorf("Create file watcher: %w", err)
 	}
 
 	app.watcher = watcher
@@ -93,12 +93,12 @@ func (app *App) initConfigWatcher() error {
 
 					// 创建新的定时器，延迟100ms执行
 					debounceTimer = time.AfterFunc(100*time.Millisecond, func() {
-						slog.Info("配置文件发生变化，正在重新加载")
+						slog.Info("Configuration changed; reloading")
 						oldCronExpr := config.GlobalConfig.CronExpression
 						oldInterval := app.interval
 
 						if err := app.loadConfig(); err != nil {
-							slog.Error(fmt.Sprintf("重新Cannot load configuration: %v", err))
+							slog.Error(fmt.Sprintf("Reload configuration: %v", err))
 							return
 						}
 
@@ -112,7 +112,7 @@ func (app *App) initConfigWatcher() error {
 								}
 								return config.GlobalConfig.CheckInterval
 							}()
-							slog.Warn("检测设置发生变化，重新配置定时器")
+							slog.Warn("Schedule changed; updating timer")
 
 							// 使用setTimer方法重新设置定时器
 							app.setTimer()
@@ -123,14 +123,14 @@ func (app *App) initConfigWatcher() error {
 				if !ok {
 					return
 				}
-				slog.Error(fmt.Sprintf("配置文件监听错误: %v", err))
+				slog.Error(fmt.Sprintf("Configuration watcher: %v", err))
 			}
 		}
 	}()
 
 	// 开始监听配置文件目录
 	if err := watcher.Add(filepath.Dir(app.configPath)); err != nil {
-		return fmt.Errorf("添加配置文件监听失败: %w", err)
+		return fmt.Errorf("Watch configuration: %w", err)
 	}
 
 	slog.Info("Configuration watcher started")

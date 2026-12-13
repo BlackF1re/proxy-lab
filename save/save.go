@@ -33,7 +33,7 @@ func SaveConfig(results []check.Result) error {
 	// 0 节点是常见的合理结果(如全部超时或全部被 filter 过滤),
 	// 此时所有下游序列化都会失败,统一在入口短路并以 Warn 记录,避免多余的 Error 日志
 	if len(results) == 0 {
-		slog.Warn("本轮没有可保存的节点，跳过保存")
+		slog.Warn("No nodes to save this run")
 		if err := saveResultsSnapshot(nil); err != nil {
 			return err
 		}
@@ -44,7 +44,7 @@ func SaveConfig(results []check.Result) error {
 	if config.GlobalConfig.KeepDays > 0 {
 		historyYamlData, err := marshalProxies(results)
 		if err != nil {
-			slog.Error(fmt.Sprintf("序列化历史快照失败: %v", err))
+			slog.Error(fmt.Sprintf("Encode history snapshot: %v", err))
 		} else {
 			SaveHistory(historyYamlData)
 		}
@@ -108,7 +108,7 @@ func SaveConfig(results []check.Result) error {
 	}
 	remoteSaver, err := newRemoteSaver()
 	if err != nil {
-		slog.Error(fmt.Sprintf("初始化remote保存方法(%s)失败: %v", config.GlobalConfig.SaveMethod, err))
+		slog.Error(fmt.Sprintf("Initialize remote storage (%s): %v", config.GlobalConfig.SaveMethod, err))
 		return nil
 	}
 	saveIfNotEmpty(remoteSaver, allYamlData, "all.yaml")
@@ -124,7 +124,7 @@ func marshalProxies(results []check.Result) ([]byte, error) {
 		proxies = append(proxies, result.Proxy)
 	}
 	if len(proxies) == 0 {
-		return nil, fmt.Errorf("没有可用的代理节点")
+		return nil, fmt.Errorf("No available proxies")
 	}
 	return yaml.Marshal(map[string]any{"proxies": proxies})
 }
@@ -133,18 +133,18 @@ func marshalProxies(results []check.Result) ([]byte, error) {
 func fetchSubStoreData(url, name string) []byte {
 	resp, err := http.Get(url)
 	if err != nil {
-		slog.Error(fmt.Sprintf("获取%s请求失败: %v", name, err))
+		slog.Error(fmt.Sprintf("Request %s failed: %v", name, err))
 		return nil
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		slog.Error(fmt.Sprintf("读取%s失败: %v", name, err))
+		slog.Error(fmt.Sprintf("Read %s failed: %v", name, err))
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		slog.Error(fmt.Sprintf("获取%s失败, 状态码: %d, 错误信息: %s", name, resp.StatusCode, body))
+		slog.Error(fmt.Sprintf("Fetch %s failed: HTTP %d: %s", name, resp.StatusCode, body))
 		return nil
 	}
 	return body
@@ -156,7 +156,7 @@ func saveIfNotEmpty(saver SaveFunc, data []byte, filename string) {
 		return
 	}
 	if err := saver(data, filename); err != nil {
-		slog.Error(fmt.Sprintf("保存%s到%s失败: %v", filename, config.GlobalConfig.SaveMethod, err))
+		slog.Error(fmt.Sprintf("Save %s to %s failed: %v", filename, config.GlobalConfig.SaveMethod, err))
 	}
 }
 
@@ -165,25 +165,25 @@ func newRemoteSaver() (SaveFunc, error) {
 	switch config.GlobalConfig.SaveMethod {
 	case "r2":
 		if err := method.ValiR2Config(); err != nil {
-			return nil, fmt.Errorf("R2配置不完整: %w", err)
+			return nil, fmt.Errorf("Incomplete R2 configuration: %w", err)
 		}
 		return method.UploadToR2Storage, nil
 	case "gist":
 		if err := method.ValiGistConfig(); err != nil {
-			return nil, fmt.Errorf("Gist配置不完整: %w", err)
+			return nil, fmt.Errorf("Incomplete Gist configuration: %w", err)
 		}
 		return method.UploadToGist, nil
 	case "webdav":
 		if err := method.ValiWebDAVConfig(); err != nil {
-			return nil, fmt.Errorf("WebDAV配置不完整: %w", err)
+			return nil, fmt.Errorf("Incomplete WebDAV configuration: %w", err)
 		}
 		return method.UploadToWebDAV, nil
 	case "s3":
 		if err := method.ValiS3Config(); err != nil {
-			return nil, fmt.Errorf("S3配置不完整: %w", err)
+			return nil, fmt.Errorf("Incomplete S3 configuration: %w", err)
 		}
 		return method.UploadToS3, nil
 	default:
-		return nil, fmt.Errorf("未知的保存方法: %s", config.GlobalConfig.SaveMethod)
+		return nil, fmt.Errorf("Unknown storage method: %s", config.GlobalConfig.SaveMethod)
 	}
 }

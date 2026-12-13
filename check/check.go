@@ -327,7 +327,7 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 			speedConcurrency = effectiveConcurrency(c.SpeedWorkers, 2, total)
 		}
 	}
-	slog.Info(fmt.Sprintf("Pipeline started: 输入=%d, 并发(Availability/Content/Speed)=%d/%d/%d", total, aliveConcurrency, mediaConcurrency, speedConcurrency))
+	slog.Info(fmt.Sprintf("Pipeline started: input=%d, workers (Availability/Content/Speed)=%d/%d/%d", total, aliveConcurrency, mediaConcurrency, speedConcurrency))
 
 	// showProgress keeps reading pc.progress / pc.available / pc.proxyCount;
 	// the alive stage owns these counters throughout the pipeline run.
@@ -338,7 +338,7 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 	// Compile filter patterns once; media workers re-use the slice.
 	patterns := CompileFilterPatterns()
 	if len(patterns) > 0 {
-		slog.Info(fmt.Sprintf("应用节点过滤规则，共 %d 个正则表达式", len(patterns)))
+		slog.Info(fmt.Sprintf("Applying %d node filter expressions", len(patterns)))
 	}
 
 	// Channels sized to each stage's concurrency to keep buffering bounded.
@@ -403,13 +403,13 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 	pauseProgress()
 
 	if limitHit {
-		slog.Warn(fmt.Sprintf("达到成功数量限制: %d，已停止流水线", config.GlobalConfig.SuccessLimit))
+		slog.Warn(fmt.Sprintf("Success limit reached: %d; stopping pipeline", config.GlobalConfig.SuccessLimit))
 	} else if ctx.Err() != nil {
 		// External cancel (RequestCancel via SIGHUP / HTTP force-close).
 		// Logged here rather than in RequestCancel because emitting it
 		// while the progress renderer is still drawing would let the
 		// next frame's cursor-up escape overwrite the warn line.
-		slog.Warn("收到取消信号，已停止流水线")
+		slog.Warn("Cancellation requested; pipeline stopped")
 	}
 
 	// Snapshot per-stage results. Totals cascade: alive counts against input,
@@ -443,14 +443,14 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 		return nil, ctx.Err()
 	}
 
-	slog.Info(fmt.Sprintf("Alive节点数量: %d", aliveOk))
+	slog.Info(fmt.Sprintf("Alive nodes: %d", aliveOk))
 	if len(patterns) > 0 {
-		slog.Info(fmt.Sprintf("过滤前节点数量: %d, 过滤后节点数量: %d", mediaDone, filterPassed))
+		slog.Info(fmt.Sprintf("Nodes before filter: %d; after filter: %d", mediaDone, filterPassed))
 	} else if hasSpeedTest {
-		slog.Info(fmt.Sprintf("流Content阶段Passed数量: %d", filterPassed))
+		slog.Info(fmt.Sprintf("Content stage passes: %d", filterPassed))
 	}
-	slog.Info(fmt.Sprintf("可用节点数量: %d", len(pc.results)))
-	slog.Info(fmt.Sprintf("测试总消耗流量: %.3fGB", float64(TotalBytes.Load())/1024/1024/1024))
+	slog.Info(fmt.Sprintf("Available nodes: %d", len(pc.results)))
+	slog.Info(fmt.Sprintf("Total test traffic: %.3f GB", float64(TotalBytes.Load())/1024/1024/1024))
 
 	pc.checkSubscriptionSuccessRate(totals)
 
@@ -931,14 +931,14 @@ func (pc *ProxyChecker) checkSubscriptionSuccessRate(totals map[string]int) {
 			// 如果成功率低于x，发出警告
 			if successRate < config.GlobalConfig.SuccessRate {
 				slog.Warn("Низкая доля рабочих узлов", "source_id", sourceID(subUrl),
-					"总节点数", stats.total,
-					"成功节点数", stats.success,
-					"成功占比", fmt.Sprintf("%.2f%%", successRate*100))
+					"total", stats.total,
+					"passed", stats.success,
+					"pass_ratio", fmt.Sprintf("%.2f%%", successRate*100))
 			} else {
 				slog.Debug("Статистика подписки", "source_id", sourceID(subUrl),
-					"总节点数", stats.total,
-					"成功节点数", stats.success,
-					"成功占比", fmt.Sprintf("%.2f%%", successRate*100))
+					"total", stats.total,
+					"passed", stats.success,
+					"pass_ratio", fmt.Sprintf("%.2f%%", successRate*100))
 			}
 		}
 	}
@@ -1080,7 +1080,7 @@ func (pc *ProxyClient) watchdog(name any, lifetime time.Duration) {
 	case <-timer.C:
 	}
 
-	slog.Warn("节点检测超时仍未结束，强制关闭底层连接", "proxy", name)
+	slog.Warn("Node check timed out; closing connection", "proxy", name)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -1117,7 +1117,7 @@ func (pc *ProxyClient) Close() {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			slog.Debug(fmt.Sprintf("关闭代理连接超时，交由GC回收: %v", proxy))
+			slog.Debug(fmt.Sprintf("Proxy close timed out: %v", proxy))
 		}
 	}
 	pc.Client = nil

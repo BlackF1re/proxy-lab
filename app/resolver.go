@@ -74,7 +74,7 @@ func initResolver() error {
 	resolver.DefaultResolver = rs.Resolver
 	resolver.ProxyServerHostResolver = rs.ProxyResolver
 
-	slog.Info("DNS resolver 使用自定义 DNS",
+	slog.Info("Using custom DNS resolver",
 		"nameserver", len(main),
 		"proxy-server", len(proxySrv),
 		"default", len(def),
@@ -92,13 +92,13 @@ func parseNameservers(servers []string, fieldName string) ([]dns.NameServer, err
 		// Parse one by one so a single bad entry doesn't reject the whole list.
 		ns, err := dns.ParseNameServer([]string{s})
 		if err != nil {
-			slog.Warn(fieldName+" 跳过无效项", "value", s, "reason", err)
+			slog.Warn(fieldName+" skipping invalid entry", "value", s, "reason", err)
 			continue
 		}
 		out = append(out, ns...)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%s 全部无效，至少需要一个有效项", fieldName)
+		return nil, fmt.Errorf("%s requires at least one valid entry", fieldName)
 	}
 	return out, nil
 }
@@ -118,13 +118,13 @@ func validateBootstrapIPs(servers []string) ([]string, error) {
 		// Bare bracketed IPv6 like "[::1]" without port.
 		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 		if net.ParseIP(host) == nil {
-			slog.Warn("default-nameserver 跳过无效 IP", "value", ns)
+			slog.Warn("default-nameserver: skipping invalid IP", "value", ns)
 			continue
 		}
 		valid = append(valid, ns)
 	}
 	if len(valid) == 0 {
-		return nil, fmt.Errorf("default-nameserver 全部无效，至少需要一个有效 IP")
+		return nil, fmt.Errorf("default-nameserver requires at least one valid IP")
 	}
 	return valid, nil
 }
