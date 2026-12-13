@@ -1,7 +1,9 @@
 package app
 
 import (
+	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -51,6 +53,7 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 	api.GET("/lab/settings", app.getLabSettings)
 	api.POST("/lab/settings", app.putLabSettings)
 	api.GET("/lab/stats", app.getLabStats)
+	api.GET("/lab/report",app.downloadLabReport)
 	api.GET("/lab/nodes", app.getLabNodes)
 	api.GET("/lab/node-history", app.getLabNodeHistory)
 	api.GET("/lab/database", app.getLabDatabase)
@@ -149,7 +152,8 @@ func (app *App) getLabStats(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": check.LabProgress(), "runs": runs, "next_run": labNext.Load()})
+		state,detail,next:=app.labState()
+	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": check.LabProgress(), "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load()})
 }
 func safeLabRun(s string) bool {
 	if !strings.HasPrefix(s, "run-") || len(s) > 100 {
@@ -320,32 +324,56 @@ var labNext atomic.Int64
 var labFinished atomic.Int64
 
 // Lab mode has a single scheduler. Do not also start the legacy cron/ticker.
+// Claim the run before returning to HTTP, so two concurrent start requests
+// cannot both be accepted. Stop cancels even during source acquisition.
+func (app *App) startLabCheck(manual bool) bool {
+	app.labMu.Lock()
+	defer app.labMu.Unlock()
+	if (!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
+	if manual {app.labPaused.Store(false)}
+	app.labError.Store(nil)
+	labNext.Store(0)
+	ctx,cancel:=context.WithCancel(context.Background())
+	app.labCancel=cancel
+	go app.runClaimedCheck(ctx)
+	return true
+}
+func (app *App) stopLabCheck() {
+	app.labMu.Lock()
+	defer app.labMu.Unlock()
+	app.labPaused.Store(true)
+	labNext.Store(0)
+	if app.labCancel!=nil {app.labCancel()}
+}
+func (app *App) labState() (string,string,int64) {
+	if app.checking.Load() {if app.labPaused.Load(){return "processing","stopping",0};return "processing","",0}
+	c,e:=check.ReadLabControl()
+	if e!=nil {return "alert",e.Error(),0}
+	next:=int64(0)
+	if c.Continuous && !app.labPaused.Load() {next=labNext.Load();if next==0 {next=time.Now().Unix()}}
+	if msg:=app.labError.Load();msg!=nil {return "alert",*msg,next}
+	if next>0 {return "awaiting","",next}
+	if app.labPaused.Load(){return "armed","paused",0}
+	return "armed","",0
+}
 func (app *App) runLab() {
-	ticker := time.NewTicker(10 * time.Second)
+	ticker:=time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-app.checkChan:
-			go app.triggerCheck()
+			app.startLabCheck(true)
 		case <-ticker.C:
-			c, e := check.ReadLabControl()
-			if e != nil || !c.Continuous {
+			c,e:=check.ReadLabControl()
+			if e!=nil || !c.Continuous || app.labPaused.Load() || app.checking.Load() {
 				labNext.Store(0)
 				continue
 			}
-			if app.checking.Load() {
-				labNext.Store(0)
-				continue
-			}
-			last := labFinished.Load()
-			next := time.Now().Unix()
-			if last > 0 {
-				next = last + int64(c.IntervalMinutes)*60
-			}
+			last:=labFinished.Load()
+			next:=time.Now().Unix()
+			if last>0 {next=last+int64(c.IntervalMinutes)*60}
 			labNext.Store(next)
-			if time.Now().Unix() >= next {
-				go app.triggerCheck()
-			}
+			if time.Now().Unix()>=next {app.startLabCheck(false)}
 		}
 	}
 }
@@ -392,4 +420,32 @@ func (app *App) getLabNodeHistory(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, h)
+}
+
+func (app *App) downloadLabReport(c *gin.Context) {
+	id:=c.Query("run")
+	if !safeLabRun(id) {c.Status(http.StatusBadRequest);return}
+	dir:=filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"),id)
+	if _,ok:=readLabJSON(filepath.Join(dir,"status.json"));!ok {c.Status(http.StatusNotFound);return}
+	names:=[]string{"status.json","quality-status.json","sources.csv","quality-sources.csv","nodes.csv","quality.csv","memberships.csv"}
+	var files []string
+	var total int64
+	for _,name:=range names {
+		info,e:=os.Lstat(filepath.Join(dir,name))
+		if os.IsNotExist(e){continue}
+		if e!=nil || !info.Mode().IsRegular(){c.Status(http.StatusInternalServerError);return}
+		total+=info.Size();files=append(files,name)
+	}
+	if total>128<<20 {c.JSON(413,gin.H{"error":uiMessage(c,"Report too large; copy files locally","Отчёт слишком большой; скопируй файлы с диска")});return}
+	c.Header("Cache-Control","no-store")
+	c.Header("Content-Type","application/zip")
+	c.Header("Content-Disposition","attachment; filename=\""+id+".zip\"")
+	w:=zip.NewWriter(c.Writer)
+	defer w.Close()
+	for _,name:=range files {
+		f,e:=os.Open(filepath.Join(dir,name));if e!=nil{return}
+		entry,e:=w.Create(name)
+		if e==nil {_,e=io.Copy(entry,f)}
+		f.Close();if e!=nil{return}
+	}
 }

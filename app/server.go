@@ -342,14 +342,16 @@ func (app *App) getStatus(c *gin.Context) {
 
 // triggerCheckHandler 手动触发检测
 func (app *App) triggerCheckHandler(c *gin.Context) {
-	app.TriggerCheck()
+	if os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {
+		if !app.startLabCheck(true) {c.JSON(http.StatusConflict,gin.H{"error":uiMessage(c,"A check is already active","Проверка уже выполняется")});return}
+	} else {app.TriggerCheck()}
 	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Check started","Проверка запущена")})
 }
 
 // forceCloseHandler 强制关闭
 func (app *App) forceCloseHandler(c *gin.Context) {
-	check.RequestCancel()
-	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Stop requested","Запрошена остановка проверки")})
+	if os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {app.stopLabCheck()} else {check.RequestCancel()}
+	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Stop requested; automatic cycles paused","Запрошена остановка; автоматические циклы приостановлены")})
 }
 
 // getLogs 获取最近日志

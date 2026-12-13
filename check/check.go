@@ -176,6 +176,8 @@ func effectiveConcurrency(phaseConcurrency, fallback, itemCount int) int {
 }
 
 // Check 执行代理检测的主函数
+var ErrNoCandidatesDue=errors.New("no candidates due for checking")
+
 func Check(stats *RoundStats) ([]Result,error) { return CheckContext(context.Background(),stats) }
 func CheckContext(parent context.Context, stats *RoundStats) (results []Result, retErr error) {
 	if stats == nil {
@@ -261,6 +263,10 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 		}
 	}
 	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
+	if audit!=nil && len(spool.records)==0 {
+		if len(audit.nodes)>0 {return nil,ErrNoCandidatesDue}
+		return nil,fmt.Errorf("no usable candidate configurations")
+	}
 	spool.seen = nil
 	slog.Info("Подготовлена очередь проверки", "parsed", spool.total, "unique", len(spool.records))
 

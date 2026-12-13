@@ -28,6 +28,8 @@ import (
 // Limit the decompressed size before parsing an untrusted subscription or source list.
 const maxSubscriptionBytes = 4 * 1024 * 1024
 
+var ErrSourcesDeferred=errors.New("all sources are awaiting retry")
+
 var errSubscriptionTooLarge = errors.New("размер подписки превышает 4 МиБ")
 
 // The pinned URI converter inserts a random WebSocket User-Agent for these
@@ -59,6 +61,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	}
 
 	parsed := make([]bool, len(subUrls))
+	deferredSources:=make([]bool,len(subUrls))
 	cache := labSourceCache(ctx)
 	var cacheErr error
 	var cacheMu sync.Mutex
@@ -106,7 +109,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				if cache!=nil {
 					data,deferred,err=cache.Lookup(url)
 					if err!=nil {rememberCacheErr(err);status="cache_error";return}
-					if deferred {status="deferred_source_failure";return}
+					if deferred {deferredSources[i]=true;status="deferred_source_failure";return}
 					cached=data!=nil
 				}
 				if !cached {attempted=true;data,err=getSubscription(ctx,url)}
@@ -220,6 +223,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	if len(subUrls) == 0 && len(config.GlobalConfig.SubUrlsRemote) > 0 {
 		return errors.New("удалённые списки не дали ни одного источника")
 	}
+	if len(subUrls)>0 && !slices.Contains(deferredSources,false) {return ErrSourcesDeferred}
 	if len(subUrls) > 0 && !slices.Contains(parsed, true) {
 		return errors.New("ни одна подписка не разобрана")
 	}

@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/BlackF1re/proxy-lab/assets"
 	"github.com/BlackF1re/proxy-lab/check"
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 	"github.com/BlackF1re/proxy-lab/save"
 	"github.com/BlackF1re/proxy-lab/utils"
 	"github.com/fsnotify/fsnotify"
@@ -30,6 +34,10 @@ type App struct {
 	done       chan struct{} // 用于结束ticker goroutine的信号
 	cron       *cron.Cron    // crontab调度器
 	version    string
+	labMu sync.Mutex
+	labCancel context.CancelFunc
+	labPaused atomic.Bool
+	labError atomic.Pointer[string]
 }
 
 // New 创建新的应用实例
@@ -212,19 +220,30 @@ func (app *App) triggerCheck() {
 		slog.Warn("Check already running")
 		return
 	}
-	defer app.checking.Store(false)
-	defer func() {
-		if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" {
-			labFinished.Store(time.Now().Unix())
-		}
-	}()
+	app.runClaimedCheck(context.Background())
+}
 
+func (app *App) runClaimedCheck(ctx context.Context) {
+	defer func() {
+		app.labMu.Lock()
+		defer app.labMu.Unlock()
+		if app.labCancel!=nil {app.labCancel();app.labCancel=nil}
+		if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" {labFinished.Store(time.Now().Unix())}
+		app.checking.Store(false)
+	}()
 	run := save.BeginRun()
 	run.Stats = &check.RoundStats{}
-	nodeCount, err := app.checkProxies(run.Stats)
+	nodeCount, err := app.checkProxies(ctx,run.Stats)
 	run.Finish(nodeCount, err)
 	if err != nil {
-		slog.Error("Проверка завершилась ошибкой", "error", err)
+		if errors.Is(err,context.Canceled) || errors.Is(err,check.ErrNoCandidatesDue) || errors.Is(err,proxyutils.ErrSourcesDeferred) {
+			slog.Info("Check stopped or no work currently due")
+		} else {
+			message:=err.Error()
+			if len(message)>500 {message=message[:500]}
+			app.labError.Store(&message)
+			slog.Error("Проверка завершилась ошибкой", "error", err)
+		}
 	}
 
 	// Проверка завершена后显示下次检查时间
@@ -245,7 +264,7 @@ func (app *App) triggerCheck() {
 }
 
 // checkProxies 执行代理检测
-func (app *App) checkProxies(stats *check.RoundStats) (int, error) {
+func (app *App) checkProxies(ctx context.Context,stats *check.RoundStats) (int, error) {
 	slog.Info("Подготовка к проверке узлов", "progress", config.GlobalConfig.PrintProgress)
 
 	// 加载历史可用节点到待测队列
@@ -255,11 +274,12 @@ func (app *App) checkProxies(stats *check.RoundStats) (int, error) {
 		}
 	}
 
-	results, err := check.Check(stats)
+	results, err := check.CheckContext(ctx,stats)
 	if err != nil {
 		return 0, fmt.Errorf("проверка узлов: %w", err)
 	}
 	slog.Info("Проверка завершена")
+	if err:=ctx.Err();err!=nil{return 0,err}
 	if err := save.SaveConfig(results); err != nil {
 		return 0, err
 	}
