@@ -45,7 +45,8 @@ else
   info="$(gh release view "$tag" --repo "$repo" --json databaseId,isDraft,isPrerelease)"
 fi
 id="$(jq -er .databaseId <<<"$info")"
-draft="$(jq -er .isDraft <<<"$info")"
+draft="$(jq -r .isDraft <<<"$info")"
+[[ "$draft" == true || "$draft" == false ]] || fail "Invalid release draft state"
 verify_assets(){
   local remote expected name digest
   remote="$(gh api "repos/$repo/releases/$id/assets?per_page=100")"
