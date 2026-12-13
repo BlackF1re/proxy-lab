@@ -12,6 +12,7 @@ import (
 )
 
 func TestGetProxiesRecoversEncryptedRealityFromShareLinks(t *testing.T) {
+	t.Setenv("SUB_CHECK_TRUST_PRIVATE_NETWORK", "1")
 	const enc = "mlkem768x25519plus.native.0rtt.test-key"
 	const userID = "38ac7573-3d83-451a-8bbe-1910d7175f33"
 	const link = "vless://" + userID + "@relay.example:443?encryption=" + enc +

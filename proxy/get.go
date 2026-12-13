@@ -120,7 +120,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			if strings.Contains(err.Error(), "HTTP status: 404") {
 				reason = "http_404"
 			}
-			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) {
+			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) || errors.Is(err, errLabPrivate) {
 				reason = "source_policy_blocked"
 			}
 			if errors.Is(err, errSubscriptionTooLarge) {
@@ -427,7 +427,10 @@ func newSubscriptionClient(ctx context.Context) *http.Client {
 	}
 	// Route DNS through the configured mihomo resolver so subscription domains aren't leaked to system DNS.
 	// Only when user enabled custom DNS — keeps default behavior unchanged for existing users.
-	if config.GlobalConfig.DNS.Enable {
+	if _, managed := ctx.Value(labSourceTransportKey{}).(bool); managed && !LabTrustedNetwork() {
+		transport.Proxy = nil
+		transport.DialContext = (LabPublicDialer{Timeout: time.Duration(timeout) * time.Second, MihomoDNS: config.GlobalConfig.DNS.Enable}).DialContext
+	} else if config.GlobalConfig.DNS.Enable {
 		transport.DialContext = newMihomoDialer(time.Duration(timeout) * time.Second)
 	}
 	return &http.Client{
@@ -474,7 +477,7 @@ func downloadSubscription(ctx context.Context, client *http.Client, subUrl, user
 
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) {
+			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) || errors.Is(err, errLabPrivate) {
 				return nil, err
 			}
 			lastErr = err

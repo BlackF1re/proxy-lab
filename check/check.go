@@ -697,7 +697,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return &aliveResult{Proxy: proxy}
 	}
 
-	httpClient := CreateClient(proxy)
+	httpClient := createClient(proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		pc.stats.recordProbe(proxy, "invalid_config")
 		return nil
@@ -755,7 +755,7 @@ func (pc *ProxyChecker) checkSpeed(r *Result, speedTestURL string) {
 		return
 	}
 
-	httpClient := CreateClient(r.Proxy)
+	httpClient := createClient(r.Proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		return
 	}
@@ -788,7 +788,7 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 		return res
 	}
 
-	httpClient := CreateClient(a.Proxy)
+	httpClient := createClient(a.Proxy, pc.stats != nil && pc.stats.audit != nil)
 	if httpClient == nil {
 		return res
 	}
@@ -1066,7 +1066,17 @@ type ProxyClient struct {
 }
 
 func CreateClient(mapping map[string]any) *ProxyClient {
-	proxy, err := adapter.ParseProxy(mapping)
+	return createClient(mapping, false)
+}
+
+func createClient(mapping map[string]any, managed bool) *ProxyClient {
+	var options []adapter.ProxyOption
+	if managed && !proxyutils.LabTrustedNetwork() {
+		options = append(options, adapter.WithDialerForAPI(proxyutils.LabPublicDialer{
+			MihomoDNS: true, Timeout: time.Duration(config.GlobalConfig.Timeout) * time.Millisecond,
+		}))
+	}
+	proxy, err := adapter.ParseProxy(mapping, options...)
 	if err != nil {
 		reason := "invalid_configuration"
 		switch {

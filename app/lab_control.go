@@ -58,8 +58,18 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		c.Data(200, "text/html; charset=utf-8", b)
+	})
+	router.GET("/admin/lab-vps.js", func(c *gin.Context) {
+		b, e := configFS.ReadFile("static/lab-vps.js")
+		if e != nil {
+			c.Status(500)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(200, "text/javascript; charset=utf-8", b)
 	})
 	api.GET("/lab/settings", app.getLabSettings)
 	api.POST("/lab/settings", app.putLabSettings)
@@ -76,6 +86,7 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 		c.JSON(200, gin.H{"text": string(b)})
 	})
 	api.POST("/lab/publish", app.publishLab)
+	app.installVPSRoutes(api)
 	return nil
 }
 func (app *App) getLabSettings(c *gin.Context) {
@@ -378,6 +389,7 @@ func (app *App) labState() (string,string,int64) {
 	return "armed","",0
 }
 func (app *App) runLab() {
+	go app.runVPSPublisher()
 	ticker:=time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {

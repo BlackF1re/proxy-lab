@@ -292,7 +292,7 @@ func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, cont
 	return nil
 }
 func qualityWithClient(r *Result, f func(*http.Client) error) error {
-	c := CreateClient(r.Proxy)
+	c := createClient(r.Proxy, true)
 	if c == nil {
 		return fmt.Errorf("invalid configuration")
 	}
@@ -525,9 +525,15 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 	exclusive := map[string]int{}
 	good := make([]map[string]any, 0)
 	preferred := make([]int, 0)
-	profileNodes := map[string][]map[string]any{}
+	type rankedNode struct {
+		index int
+		speed float64
+		passes, samples int
+		latency time.Duration
+	}
+	profileNodes := map[string][]rankedNode{}
 	for _, p := range a.quality.Profiles {
-		profileNodes[p.Name] = make([]map[string]any, 0)
+		profileNodes[p.Name] = make([]rankedNode, 0)
 	}
 	nameCounts := map[string]int{}
 	usedNames := map[string]bool{}
@@ -623,8 +629,10 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 				egressStates[o.egressState]++
 				for _, profile := range a.quality.Profiles {
-					if profile.matches(*r, o.large) {
-						profileNodes[profile.Name] = append(profileNodes[profile.Name], p)
+					if profile.matches(*r, score.Median) {
+						profileNodes[profile.Name] = append(profileNodes[profile.Name], rankedNode{
+							index: len(good)-1, speed: score.Median, passes: score.Passes, samples: score.Samples, latency: r.Latency,
+						})
 					}
 				}
 				for s := range n.sources {
@@ -674,7 +682,8 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		if e = os.WriteFile(filepath.Join(a.dir, "quality.yaml"), data, 0600); e != nil {
 			return e
 		}
-		manifest, e := yaml.Marshal(map[string]any{"version": 1, "checked-at": time.Now().UTC(), "proxies": good, "preferred": preferred})
+		checkedAt := time.Now().UTC()
+		manifest, e := yaml.Marshal(map[string]any{"version": 1, "checked-at": checkedAt, "proxies": good, "preferred": preferred})
 		if e != nil {
 			return e
 		}
@@ -685,7 +694,34 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		if e = os.MkdirAll(dir, 0700); e != nil {
 			return e
 		}
-		for name, nodes := range profileNodes {
+		global := make([]int, len(good))
+		for i := range global {
+			global[i] = i
+		}
+		indexes := map[string][]int{"global": global, "preferred": preferred}
+		for _, profile := range a.quality.Profiles {
+			name := profile.Name
+			ranks := profileNodes[name]
+			if profile.Top > 0 {
+				sort.SliceStable(ranks, func(i, j int) bool {
+					x, y := ranks[i], ranks[j]
+					if x.speed != y.speed {
+						return x.speed > y.speed
+					}
+					left, right := x.passes*y.samples, y.passes*x.samples
+					if left != right {
+						return left > right
+					}
+					return x.latency < y.latency
+				})
+				ranks = ranks[:min(len(ranks), profile.Top)]
+			}
+			selected := make([]int, len(ranks))
+			nodes := make([]map[string]any, len(ranks))
+			for i, rank := range ranks {
+				selected[i], nodes[i] = rank.index, good[rank.index]
+			}
+			indexes[name] = selected
 			profileCounts[name] = len(nodes)
 			b, e := yaml.Marshal(map[string]any{"proxies": nodes})
 			if e != nil {
@@ -694,6 +730,13 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			if e = os.WriteFile(filepath.Join(dir, name+".yaml"), b, 0600); e != nil {
 				return e
 			}
+		}
+		managed, e := json.Marshal(map[string]any{"version": 2, "checked_at": checkedAt.Unix(), "proxies": good, "profiles": indexes})
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(a.dir, "quality-managed.json"), managed, 0600); e != nil {
+			return e
 		}
 	}
 	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body","secondary_enabled":a.quality.SecondaryURL!="", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "confirmation_mib":a.quality.ConfirmMiB, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "min_content_passes": a.quality.requiredContentPasses(), "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")

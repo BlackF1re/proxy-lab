@@ -51,7 +51,7 @@ func (c *sourceCache) record(raw string,body []byte,status string,now time.Time)
 	// Remove the oldest cached bodies, not their retry metadata.
 	limit:=int64(128<<20);if lowMemoryProfile(){limit=32<<20}
 	var used int64
-	if err=tx.QueryRow("SELECT coalesce(sum(length(body)),0) FROM source_cache").Scan(&used);err!=nil{return err}
+	if err=tx.QueryRow("SELECT bytes FROM source_cache_usage WHERE singleton=1").Scan(&used);err!=nil{return err}
 	if used>limit {
 		_,err=tx.Exec("UPDATE source_cache SET body=NULL WHERE rowid IN (SELECT rowid FROM (SELECT rowid, sum(length(body)) OVER (ORDER BY updated,rowid) AS running, length(body) AS n FROM source_cache WHERE body IS NOT NULL) WHERE running-n < ?)",used-limit)
 		if err!=nil{return err}

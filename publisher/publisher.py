@@ -106,7 +106,7 @@ def publish(body):
                 (stage / (label + ".yaml")).write_text(source, encoding="utf-8")
                 encoded, exported = convert(stage.name + "-" + label, source) if nodes else (b"", 0)
                 if exported != len(nodes):
-                    logging.warning("%s export has %d of %d nodes", label, exported, len(nodes))
+                    raise RuntimeError(f"incomplete {label} export")
                 (stage / label).write_bytes(encoded)
             for file in stage.iterdir():
                 with file.open("rb") as handle:

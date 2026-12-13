@@ -2,9 +2,9 @@ name: Test, build and release
 on:
   push:
     branches: [main]
-    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
+    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'publisher/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
   pull_request:
-    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
+    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'publisher/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
   workflow_dispatch:
     inputs:
       publish:
@@ -24,6 +24,27 @@ concurrency:
   group: proxy-lab-ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
+  publisher:
+    name: Publisher lifecycle · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - name: Catalog integrity and subscription endpoints
+        run: python3 -m unittest discover -s publisher -p 'test_*.py'
+      - name: Deploy, update and remove through pinned SSH
+        env:
+          CGO_ENABLED: '0'
+        run: bash tests/publisher-ssh-fixture.sh
   test:
     name: Native tests · ${{ matrix.os }}
     strategy:
@@ -145,7 +166,7 @@ jobs:
   release:
     name: Publish verified release
     if: (inputs.publish == true || github.event_name == 'push') && github.ref == 'refs/heads/main'
-    needs: [test, binary, browser]
+    needs: [test, binary, browser, publisher]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
