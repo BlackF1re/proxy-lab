@@ -74,6 +74,8 @@ type ProxyChecker struct {
 	proxyCount int
 	progress   int32 // alive-stage done count; shared with showProgress
 	available  int32 // alive-stage pass count;  shared with showProgress
+	resumed    map[int]*Result
+	recordIDs  []candidateRecord
 }
 
 var Progress atomic.Uint32
@@ -196,12 +198,17 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	}
 	if audit != nil {
 		stats.audit = audit
+		stats.AuditDir = audit.dir
 		if audit.quality!=nil {stats.QualityDir=audit.dir}
 		defer func() {
+			defer func() { stats.audit = nil }()
+			if retErr != nil && audit.checkpoint {
+				audit.store.close()
+				return
+			}
 			if err := audit.finish(results, retErr); err != nil && retErr == nil {
 				retErr = err
 			}
-			stats.audit = nil
 		}()
 	}
 	probe, err := url.Parse(config.GlobalConfig.AliveTestUrl)
@@ -227,12 +234,11 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 			audit.timing[5+int(phase)].record(start)
 		})
 	}
-	spool, err := newCandidateSpool()
+	spool, err := newCandidateSpool(audit)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось создать очередь проверки: %w", err)
 	}
 	defer spool.close()
-	spool.audit = audit
 	local := os.Getenv("SUB_CHECK_LOCAL_INPUT")
 	if audit != nil && audit.control != nil {
 		ctx=proxyutils.WithLabSourceTransport(ctx,audit.control.AllowHTTPSource)
@@ -254,7 +260,17 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 		return nil, fmt.Errorf("quality lab requires save-method: local; use explicit quality publication")
 	}
 	fetchStarted:=time.Now()
-	if local != "" && audit != nil {
+	var resumed map[int]*Result
+	if audit != nil && audit.checkpoint {
+		if err := audit.loadQueue(spool); err != nil {
+			return nil, fmt.Errorf("восстановление очереди: %w", err)
+		}
+		resumed, err = audit.restoreResults(spool, stats)
+		if err != nil {
+			return nil, fmt.Errorf("восстановление результатов: %w", err)
+		}
+		config.GlobalProxies = nil
+	} else if local != "" && audit != nil {
 		labProgress.sourceTotal.Store(1)
 		nodes, err := loadQualityInput(local)
 		if err != nil {
@@ -286,11 +302,16 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	if audit!=nil{labProgress.unique.Store(uint64(len(audit.nodes)))}
 	labProgress.scheduled.Store(uint64(len(spool.records)))
 	labProgress.queueReady.Store(1)
-	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
 	if audit!=nil && len(spool.records)==0 {
 		if len(audit.nodes)>0 {return nil,ErrNoCandidatesDue}
 		return nil,fmt.Errorf("no usable candidate configurations")
 	}
+	if audit != nil && !audit.checkpoint {
+		if err := audit.saveQueue(spool); err != nil {
+			return nil, fmt.Errorf("сохранение очереди: %w", err)
+		}
+	}
+	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
 	spool.seen = nil
 	slog.Info("Подготовлена очередь проверки", "parsed", spool.total, "unique", len(spool.records))
 
@@ -301,7 +322,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 		labProgress.unique.Store(uint64(len(audit.nodes)))
 	}
 	labProgress.scheduled.Store(uint64(len(spool.records)))
-	checker := &ProxyChecker{stats: stats}
+	checker := &ProxyChecker{stats: stats, resumed: resumed, recordIDs: spool.records}
 	return checker.runCandidates(ctx, cancel, len(spool.records), spool.read, spool.totals, spool.priorities)
 }
 
@@ -392,9 +413,10 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 	}
 
 	// Dispatcher
+	pc.restoreProgress()
 	dispatch := make(chan error, 1)
 	go func() {
-		dispatch <- pipelineDispatch(ctx, total, read, aliveIn, priorities...)
+		dispatch <- pc.pipelineDispatch(ctx, total, read, aliveIn, priorities...)
 	}()
 
 	// Alive workers
@@ -424,9 +446,17 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 	// pauseProgress has parked the renderer.
 	out := make([]*Result, total)
 	var finalPassed int32
+	for i, r := range pc.resumed {
+		out[i] = r
+		if r != nil { finalPassed++ }
+	}
 	limitHit := false
 	for item := range collectIn {
 		r := item.r
+		if len(pc.recordIDs) != 0 && pc.stats.audit != nil && pc.stats.audit.checkpoint && ctx.Err() == nil {
+			a := pc.stats.audit
+			if err := a.checkpointResult(pc.recordIDs[item.idx].ID, r); err != nil { a.rememberStoreError(err) }
+		}
 		out[item.idx] = &r
 		finalPassed++
 		if !qualityMode && config.GlobalConfig.SuccessLimit > 0 && finalPassed >= config.GlobalConfig.SuccessLimit && !limitHit {
@@ -528,7 +558,7 @@ type pipelineItem struct {
 // window. Either way each task carries its original index, so the collector
 // restores subscription order on output regardless of dispatch sequence.
 // Closes out on exit and honours ctx cancellation.
-func pipelineDispatch(ctx context.Context, total int, read func(int) (map[string]any, error), out chan<- aliveTask, priorities ...[]uint8) error {
+func (pc *ProxyChecker) pipelineDispatch(ctx context.Context, total int, read func(int) (map[string]any, error), out chan<- aliveTask, priorities ...[]uint8) error {
 	defer close(out)
 
 	order := make([]int, total)
@@ -547,6 +577,7 @@ func pipelineDispatch(ctx context.Context, total int, read func(int) (map[string
 		if ctx.Err() != nil {
 			return nil
 		}
+		if _, ok := pc.resumed[i]; ok { continue }
 		node, err := read(i)
 		if err != nil {
 			return err
@@ -742,10 +773,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return nil
 	}
 
-	pc.stats.recordProbe(proxy, "")
-	if pc.stats != nil && pc.stats.audit != nil {
-		pc.stats.audit.latency(proxy, latency)
-	}
+	pc.stats.recordProbe(proxy, "", latency)
 	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL}
 }
 
@@ -1011,6 +1039,18 @@ func sourceID(rawURL string) string {
 }
 
 func probeFailure(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var reasons []string
+		for _, failure := range joined.Unwrap() {
+			reasons = append(reasons, probeFailure(failure))
+		}
+		if len(reasons) > 1 && reasons[0] != reasons[1] {
+			return "availability_" + strings.Join(reasons, "_")
+		}
+		if len(reasons) != 0 {
+			return reasons[0]
+		}
+	}
 	var dns *net.DNSError
 	switch {
 	case errors.As(err, &dns):

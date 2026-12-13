@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/utils"
@@ -52,7 +53,14 @@ type vpsCatalog struct {
 }
 
 var vpsMu sync.Mutex
-var vpsPublicationError string
+var vpsPublicationError atomic.Pointer[string]
+
+func lastVPSPublicationError() string {
+	if err := vpsPublicationError.Load(); err != nil {
+		return *err
+	}
+	return ""
+}
 
 func (app *App) vpsPath() string {
 	return filepath.Join(filepath.Dir(app.configPath), "lab-publisher.json")
@@ -201,7 +209,7 @@ func (app *App) getVPS(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"id": cfg.ID, "origin": cfg.Origin, "host": cfg.Host, "port": cfg.Port, "user": cfg.User,
 		"fingerprint": cfg.Fingerprint, "mode": cfg.Mode, "bind_port": cfg.BindPort, "ready": cfg.Ready,
-		"auto": cfg.Auto, "last_run": cfg.LastRun, "delivery_error": vpsPublicationError})
+		"auto": cfg.Auto, "last_run": cfg.LastRun, "delivery_error": lastVPSPublicationError()})
 }
 
 func (app *App) changeVPS(c *gin.Context) {
@@ -499,7 +507,7 @@ func (app *App) publishVPS(c *gin.Context) {
 		vpsError(c, 502, err)
 		return
 	}
-	vpsPublicationError = ""
+	vpsPublicationError.Store(nil)
 	c.JSON(200, gin.H{"published": true})
 }
 
@@ -525,30 +533,37 @@ func (app *App) publishNewestVPSRun() {
 		return
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() > entries[j].Name() })
+	var rejected string
 	for _, entry := range entries {
 		run := entry.Name()
 		if !entry.IsDir() || !safeLabRun(run) {
 			continue
 		}
 		if run <= cfg.LastRun {
-			return
+			break
 		}
-		if app.checking.Load() {
-			return
+		if _, err := os.Stat(filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run, "status.json")); err != nil {
+			continue
 		}
 		body, err := managedManifest(run)
 		if err != nil {
-			vpsPublicationError = err.Error()
-			return
+			if rejected == "" {
+				rejected = err.Error()
+			}
+			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 		err = app.deliverVPS(ctx, cfg, run, body)
 		cancel()
 		if err != nil {
-			vpsPublicationError = err.Error()
+			message := err.Error()
+			vpsPublicationError.Store(&message)
 		} else {
-			vpsPublicationError = ""
+			vpsPublicationError.Store(nil)
 		}
 		return
+	}
+	if rejected != "" {
+		vpsPublicationError.Store(&rejected)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -174,8 +175,34 @@ func (app *App) getLabStats(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-		state,detail,next:=app.labState()
-	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": check.LabProgress(), "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load()})
+	state, detail, next := app.labState()
+	live := check.LabProgress()
+	if !app.checking.Load() && live["started"] == 0 && app.labPaused.Load() {
+		if body, err := os.ReadFile(labPauseFile()); err == nil {
+			var paused map[string]uint64
+			if json.Unmarshal(body, &paused) == nil && paused["started"] != 0 {
+				live = paused
+			}
+		}
+	}
+	if !app.checking.Load() && live["started"] == 0 && len(runs) > 0 {
+		var previous struct {
+			Progress map[string]uint64
+			State string
+			Finished time.Time
+		}
+		var quality struct{ Exported uint64 }
+		status := runs[0]["status"].(json.RawMessage)
+		if json.Unmarshal(status, &previous) == nil && previous.Progress != nil {
+			live = previous.Progress
+			if !previous.Finished.IsZero() { live["finished"] = uint64(previous.Finished.Unix()) }
+			live["outcome"] = 2
+			if previous.State == "complete" { live["outcome"] = 1 }
+			_ = json.Unmarshal(runs[0]["quality"].(json.RawMessage), &quality)
+			live["exported"] = quality.Exported
+		}
+	}
+	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": live, "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load()})
 }
 func safeLabRun(s string) bool {
 	if !strings.HasPrefix(s, "run-") || len(s) > 100 {
@@ -362,9 +389,21 @@ func (app *App) startLabCheck(manual bool) bool {
 	app.labMu.Lock()
 	defer app.labMu.Unlock()
 	if (!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
-	if manual {app.labPaused.Store(false)}
+	if manual {
+		app.labPaused.Store(false)
+		if path := labPauseFile(); path != "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			slog.Warn("Could not clear checker pause on disk", "error", err)
+			}
+		}
+	}
 	app.labError.Store(nil)
 	labNext.Store(0)
+	if path := labRunInFlightFile(); path != "" {
+		if err := utils.WriteFileAtomic(path, []byte("active\n")); err != nil {
+			slog.Warn("Could not save active checker run", "error", err)
+		}
+	}
 	ctx,cancel:=context.WithCancel(context.Background())
 	app.labCancel=cancel
 	go app.runClaimedCheck(ctx)
@@ -374,8 +413,28 @@ func (app *App) stopLabCheck() {
 	app.labMu.Lock()
 	defer app.labMu.Unlock()
 	app.labPaused.Store(true)
+	saveLabPause()
 	labNext.Store(0)
 	if app.labCancel!=nil {app.labCancel()}
+}
+func labPauseFile() string {
+	return labStateFile("paused")
+}
+func labRunInFlightFile() string {
+	return labStateFile("check-active")
+}
+func labStateFile(name string) string {
+	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
+	if base == "" { return "" }
+	return filepath.Join(base, name)
+}
+func saveLabPause() {
+	if path := labPauseFile(); path != "" {
+		body, _ := json.Marshal(check.LabProgress())
+		if err := utils.WriteFileAtomic(path, body); err != nil {
+			slog.Warn("Could not save checker pause on disk", "error", err)
+		}
+	}
 }
 func (app *App) labState() (string,string,int64) {
 	if app.checking.Load() {if app.labPaused.Load(){return "processing","stopping",0};return "processing","",0}
@@ -389,6 +448,12 @@ func (app *App) labState() (string,string,int64) {
 	return "armed","",0
 }
 func (app *App) runLab() {
+	_, err := os.Stat(labPauseFile())
+	app.labPaused.Store(err == nil)
+	_, interrupted := os.Stat(labRunInFlightFile())
+	if (interrupted == nil || check.HasPendingLabRun()) && !app.labPaused.Load() {
+		app.startLabCheck(false)
+	}
 	go app.runVPSPublisher()
 	ticker:=time.NewTicker(time.Second)
 	defer ticker.Stop()

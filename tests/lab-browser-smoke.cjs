@@ -13,21 +13,31 @@ const exe = path.resolve(process.argv[2]);
 fs.writeFileSync(path.join(dir,"config.yaml"),[
   'listen-port: "127.0.0.1:'+port+'"','enable-web-ui: true','api-key: "'+key+'"',
   'check-interval: 10080','cron-expression: "0 0 1 1 *"','concurrent: 4','sub-urls-concurrent: 2',
-  'media-concurrent: 2','speed-concurrent: 1','timeout: 1000','save-method: local',
+  'media-concurrent: 2','speed-concurrent: 1','timeout: 10000','save-method: local',
   'alive-test-url: "https://cp.cloudflare.com/generate_204"','output-dir: "./output"',
   'speed-test-url: ""','sub-urls: []','sub-urls-remote: []','dns:','  enable: false'
 ].join("\n")+"\n");
+let holdProxy = true;
+const sockets = new Set();
 const falseProxy = net.createServer(socket => {
+  sockets.add(socket);
+  socket.on("close", () => sockets.delete(socket));
   socket.on("error", () => {});
   socket.once("data", () => {
+    if (holdProxy) return;
     socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
     socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nportal"));
   });
 });
 const env={...process.env,SUB_CHECK_AUDIT_DIR:path.join(dir,"reports"),SUB_CHECK_LOCAL_INPUT:path.join(dir,"input.yaml"),SUB_CHECK_CONTROL_FILE:path.join(dir,"lab-control.json")};
 delete env.SUB_CHECK_QUALITY_FILE; delete env.SUB_CHECK_HISTORY_DIR;
-const child=spawn(exe,["-f",path.join(dir,"config.yaml")],{cwd:dir,env,stdio:["ignore","pipe","pipe"]});
-let log="";for(const s of [child.stdout,child.stderr])s.on("data",d=>log=(log+d).slice(-20000));
+let log="";
+function launch(){
+ const process=spawn(exe,["-f",path.join(dir,"config.yaml")],{cwd:dir,env,stdio:["ignore","pipe","pipe"]});
+ for(const s of [process.stdout,process.stderr])s.on("data",d=>log=(log+d).slice(-20000));
+ return process;
+}
+let child=launch();
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function waitFor(fn,ms=20000){const end=Date.now()+ms;while(Date.now()<end){try{if(await fn())return}catch{}if(child.exitCode!==null)throw Error("checker exited "+child.exitCode+"\n"+log);await delay(200)}throw Error("condition timed out\n"+log)}
 async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-API-Key":key}});assert.equal(r.status,200);return r.json()}
@@ -46,8 +56,10 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await waitFor(()=>log.includes(base+"/admin"));
   assert.ok(!log.includes(key),"API key leaked to redirected console output");
   browser=await chromium.launch({channel:"msedge",headless:true});
-  const page=await browser.newPage({viewport:{width:1440,height:960}});
-  const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+  const context=await browser.newContext({viewport:{width:1440,height:960}});
+  let page=await context.newPage();
+  const errors=[];context.on("page",p=>p.on("pageerror",e=>errors.push(String(e))));
+  page.on("pageerror",e=>errors.push(String(e)));
   await page.goto(base+"/admin");
 
   assert.match(page.url(),/\/admin\/lab(?:#dash)?$/);
@@ -119,8 +131,25 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#reload").click();
   await page.locator('[data-tab="dash"]').click();
   await page.locator("#start").click();
+  await waitFor(async()=>{
+    const x=await api("lab/stats");
+    return x.checking && x.live.alive_done===2 && fs.existsSync(path.join(dir,"reports","pending-run.json"));
+  });
+  const started=(await api("lab/stats")).live.started;
+  await page.close();
+  page=await context.newPage();
+  await page.goto(base+"/admin");
+  await page.locator('#headerState[data-state="processing"]').waitFor();
+  assert.equal((await api("lab/stats")).live.started,started);
+  const exit=new Promise(resolve=>child.once("exit",resolve));
+  child.kill("SIGKILL");
+  await exit;
+  holdProxy=false;
+  for(const socket of sockets)socket.destroy();
+  child=launch();
   await waitFor(async()=>{const x=await api("lab/stats");return !x.checking&&x.runs.length>0},30000);
   const live=(await api("lab/stats")).live;
+  assert.equal(live.started,started);
   assert.equal(live.source_total,1);assert.equal(live.source_done,1);assert.equal(live.queue_ready,1);assert.equal(live.outcome,1);
   assert.equal(live.scheduled,3);
   assert.equal(live.alive_done,3);assert.equal(live.alive_pass,0);assert.equal(live.exported,0);
@@ -166,5 +195,5 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(await page.locator("#metrics").isVisible(),true);
   assert.deepEqual(errors,[]);
   console.log("Browser smoke: login, source save, manual run, durable database, nodes, mobile viewport OK");
- }finally{if(browser)await browser.close();child.kill();falseProxy.close();await delay(300);try{fs.rmSync(dir,{recursive:true,force:true})}catch{}}
+ }finally{if(browser)await browser.close();child.kill();for(const socket of sockets)socket.destroy();falseProxy.close();await delay(300);try{fs.rmSync(dir,{recursive:true,force:true})}catch{}}
 })().catch(e=>{console.error(e);console.error(log);process.exitCode=1});

@@ -229,11 +229,22 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 		defer app.labMu.Unlock()
 		if app.labCancel!=nil {app.labCancel();app.labCancel=nil}
 		if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" {labFinished.Store(time.Now().Unix())}
+		if app.labPaused.Load() { saveLabPause() }
+		if path := labRunInFlightFile(); path != "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				slog.Warn("Could not clear active checker run", "error", err)
+			}
+		}
 		app.checking.Store(false)
 	}()
 	run := save.BeginRun()
 	run.Stats = &check.RoundStats{}
 	nodeCount, err := app.checkProxies(ctx,run.Stats)
+	if err == nil {
+		if cleanupErr := check.FinishLabCheckpoint(run.Stats.AuditDir); cleanupErr != nil {
+			slog.Warn("Could not clean up saved check queue", "error", cleanupErr)
+		}
+	}
 	run.Finish(nodeCount, err)
 	if os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {outcome:=uint64(1);if err!=nil{outcome=2;if errors.Is(err,context.Canceled)||errors.Is(err,check.ErrNoCandidatesDue)||errors.Is(err,proxyutils.ErrSourcesDeferred){outcome=3}};check.FinishLabProgress(nodeCount,outcome)}
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/BlackF1re/proxy-lab/config"
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+	"github.com/BlackF1re/proxy-lab/utils"
 )
 
 type auditSource struct {
@@ -34,6 +35,7 @@ type auditNode struct {
 	latency                         int64
 	speed                           int
 	priority                        uint8
+	queueIndex                      int
 }
 type sourceAudit struct {
 	dir              string
@@ -53,6 +55,9 @@ type sourceAudit struct {
 	qualityComplete bool
 	timing [9]stageTiming
 	sourceBodyBytes atomic.Uint64
+	checkpoint      bool
+	resumeKey       string
+	emptyNodeHistory bool
 }
 
 func newSourceAudit(base string) (*sourceAudit, error) {
@@ -71,9 +76,13 @@ func newSourceAudit(base string) (*sourceAudit, error) {
 	if err := os.MkdirAll(base, 0700); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(base, "run-"+time.Now().UTC().Format("20060102-150405")+"-")
-	if err != nil {
-		return nil, err
+	key := checkpointKey(control)
+	dir, err := checkpointDir(base, key)
+	if err != nil { return nil, err }
+	resuming := dir != ""
+	if !resuming {
+		dir, err = os.MkdirTemp(base, "run-"+time.Now().UTC().Format("20060102-150405")+"-")
+		if err != nil { return nil, err }
 	}
 	store, err := openLabStore(base, control, filepath.Base(dir))
 	if err != nil {
@@ -85,7 +94,12 @@ func newSourceAudit(base string) (*sourceAudit, error) {
 			return nil, fmt.Errorf("historical import: %w", err)
 		}
 	}
-	return &sourceAudit{store: store, dir: dir, start: time.Now(), sources: map[string]*auditSource{}, nodes: map[string]*auditNode{}, previousFailures: previous, control: control, quality: quality, qualityResults: map[string]qualityOutcome{}}, nil
+	hasHistory, err := store.hasNodeHistory()
+	if err != nil {
+		store.close()
+		return nil, err
+	}
+	return &sourceAudit{store: store, dir: dir, start: time.Now(), sources: map[string]*auditSource{}, nodes: map[string]*auditNode{}, previousFailures: previous, control: control, quality: quality, qualityResults: map[string]qualityOutcome{}, checkpoint: resuming, resumeKey: key, emptyNodeHistory: !hasHistory}, nil
 }
 
 func (a *sourceAudit) source(raw, status string, count int) {
@@ -128,6 +142,10 @@ func (a *sourceAudit) add(p map[string]any) {
 		a.unidentified++
 		return
 	}
+	a.addIdentified(p, server, id)
+}
+
+func (a *sourceAudit) addIdentified(p map[string]any, server, id string) {
 	raw, _ := p["sub_url"].(string)
 	sid := sourceID(raw)
 	a.mu.Lock()
@@ -149,10 +167,13 @@ func (a *sourceAudit) deferPreviousFailure(p map[string]any) bool {
 	if a == nil {
 		return false
 	}
-	id := proxyutils.ConfigID(p)
+	return a.deferPreviousFailureID(proxyutils.ConfigID(p))
+}
+
+func (a *sourceAudit) deferPreviousFailureID(id string) bool {
 	_, old := a.previousFailures[id]
 	deferIt := old
-	if a.store != nil {
+	if a.store != nil && !a.emptyNodeHistory {
 		due, known, priority, e := a.store.classify(id, time.Now())
 		if e != nil {
 			a.rememberStoreError(e)
@@ -254,32 +275,23 @@ func loadPreviousFailures(dir string, now time.Time) (map[string]struct{}, error
 	return failed, nil
 }
 
-func (a *sourceAudit) probe(p map[string]any, failure string) {
+func (a *sourceAudit) probe(p map[string]any, failure string, latency ...time.Duration) {
 	id := proxyutils.ConfigID(p)
+	var ms int64
+	if len(latency) != 0 {
+		ms = latency[0].Milliseconds()
+	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if n := a.nodes[id]; n != nil {
 		n.checked = true
 		n.alive = failure == ""
 		n.reason = failure
+		n.latency = ms
 	}
+	a.mu.Unlock()
 	if a.store != nil {
-		if e := a.store.probe(id, p, failure, time.Now()); e != nil && a.storeErr == nil {
-			a.storeErr = e
-		}
-	}
-}
-
-func (a *sourceAudit) latency(p map[string]any, d time.Duration) {
-	id := proxyutils.ConfigID(p)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if n := a.nodes[id]; n != nil {
-		n.latency = d.Milliseconds()
-	}
-	if a.store != nil {
-		if e := a.store.latency(id, d.Milliseconds()); e != nil && a.storeErr == nil {
-			a.storeErr = e
+		if err := a.store.probe(id, p, failure, time.Now(), ms); err != nil {
+			a.rememberStoreError(err)
 		}
 	}
 }
@@ -556,7 +568,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if err != nil {
 		return err
 	}
-	if err=os.WriteFile(filepath.Join(a.dir,"status.json"),data,0600);err!=nil{return err}
+	if err=utils.WriteFileAtomic(filepath.Join(a.dir,"status.json"),data);err!=nil{return err}
 	if state!="complete" && roundErr==nil {return fmt.Errorf("check did not produce a complete identified report")}
 	return nil
 }

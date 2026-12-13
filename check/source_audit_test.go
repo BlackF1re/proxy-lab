@@ -26,8 +26,7 @@ func TestSourceAuditSharedAndExclusive(t *testing.T) {
 	a.add(shared)
 	a.add(other)
 	a.add(exclusive)
-	a.probe(shared, "")
-	a.latency(shared, time.Millisecond*200)
+	a.probe(shared, "", time.Millisecond*200)
 	a.probe(exclusive, "")
 	if err := a.finish([]Result{{Proxy: shared, Latency: 200 * time.Millisecond, Speed: 1000, SpeedMeasured: true}, {Proxy: exclusive, Latency: 300 * time.Millisecond, Speed: 500, SpeedMeasured: true}}, nil); err != nil {
 		t.Fatal(err)
