@@ -28,7 +28,7 @@ import (
 // Limit the decompressed size before parsing an untrusted subscription or source list.
 const maxSubscriptionBytes = 4 * 1024 * 1024
 
-var ErrSourcesDeferred=errors.New("all sources are awaiting retry")
+var ErrSourcesDeferred = errors.New("all sources are awaiting retry")
 
 var errSubscriptionTooLarge = errors.New("размер подписки превышает 4 МиБ")
 
@@ -54,7 +54,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 
 	// 解析本地与远程订阅清单
 	subUrls, localNum, remoteNum := resolveLabSubUrls(ctx)
-	recordLabSourceCount(ctx,len(subUrls))
+	recordLabSourceCount(ctx, len(subUrls))
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
 	if len(config.GlobalConfig.NodeType) > 0 {
@@ -62,182 +62,247 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	}
 
 	parsed := make([]bool, len(subUrls))
-	deferredSources:=make([]bool,len(subUrls))
+	deferredSources := make([]bool, len(subUrls))
 	cache := labSourceCache(ctx)
-	var cacheErr error
-	var cacheMu sync.Mutex
-	rememberCacheErr := func(e error) { if e!=nil {cacheMu.Lock(); if cacheErr==nil {cacheErr=e}; cacheMu.Unlock()} }
-	// Release each window after writing its candidates. Preserve source order.
+	ctx, cancel := context.WithCancel(ctx)
+	client := newSubscriptionClient(ctx)
+	defer client.CloseIdleConnections()
+	load := func(i int) (nodes []map[string]any, cacheErr error) {
+		url := utils.WarpUrl(subUrls[i].url)
+		status := "invalid_format"
+		rawCount := 0
+		var data []byte
+		var err error
+		cached, deferred, attempted := false, false, false
+		defer func() {
+			if parsed[i] {
+				status = "ok"
+				if len(nodes) == 0 {
+					status = "empty"
+				}
+			}
+			if cached && parsed[i] && len(nodes) > 0 {
+				status = "cached"
+			}
+			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
+				if recordErr := cache.Record(url, data, status); cacheErr == nil {
+					cacheErr = recordErr
+				}
+			}
+			for _, audit := range audits {
+				audit(url, status, rawCount)
+			}
+		}()
+		if e := validateSourceTransport(ctx, url); e != nil {
+			status = "source_policy_blocked"
+			return
+		}
+		if cache != nil {
+			data, deferred, err = cache.Lookup(url)
+			if err != nil {
+				cacheErr = err
+				status = "cache_error"
+				return
+			}
+			if deferred {
+				deferredSources[i] = true
+				status = "deferred_source_failure"
+				return
+			}
+			cached = data != nil
+		}
+		if !cached {
+			attempted = true
+			data, err = downloadSubscription(ctx, client, url, config.GlobalConfig.SubUrlsGetUA, max(1, config.GlobalConfig.SubUrlsReTry))
+		}
+		if err != nil {
+			reason := "download_failed"
+			if strings.Contains(err.Error(), "HTTP status: 404") {
+				reason = "http_404"
+			}
+			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) {
+				reason = "source_policy_blocked"
+			}
+			if errors.Is(err, errSubscriptionTooLarge) {
+				reason = "size_limit"
+			}
+			status = reason
+			slog.Warn("Не удалось загрузить подписку", "source_index", i+1, "reason", reason)
+			return
+		}
+
+		var tag string
+		if d, err := u.Parse(url); err == nil {
+			tag = d.Fragment
+		}
+
+		var local []map[string]any
+
+		var con map[string]any
+		err = yaml.Unmarshal(data, &con)
+		if err != nil {
+			proxyList, err := convert.ConvertsV2Ray(data)
+			if err != nil {
+				slog.Warn("Не удалось разобрать подписку", "source_index", i+1, "reason", "invalid_format")
+				return
+			}
+			parsed[i] = true
+			rawCount = len(proxyList)
+			slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
+			local = make([]map[string]any, 0, len(proxyList))
+			for _, proxy := range proxyList {
+				normalizeConvertedURI(proxy)
+				enableEncryptedReality(proxy)
+				// 只测试指定协议
+				if t, ok := proxy["type"].(string); ok {
+					if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
+						continue
+					}
+				}
+
+				// 为每个节点添加订阅链接来源信息和备注
+				proxy["sub_url"] = url
+				if tag != "" {
+					proxy["sub_tag"] = tag
+				}
+				local = append(local, proxy)
+			}
+			nodes = local
+			return
+		}
+
+		proxyInterface, ok := con["proxies"]
+		if !ok || proxyInterface == nil {
+			slog.Warn("В подписке отсутствует список прокси", "source_index", i+1)
+			return
+		}
+
+		proxyList, ok := proxyInterface.([]any)
+		if !ok {
+			return
+		}
+		if !cached && config.GlobalConfig.SubUrlsGetUA == config.DefaultSubscriptionUserAgent &&
+			needsRealitySubscriptionVariant(proxyList) {
+			variant, err := downloadSubscription(ctx, client, url, realitySubscriptionUserAgent, 1)
+			if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
+				if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {
+					data = enriched
+				}
+			}
+		}
+		parsed[i] = true
+		rawCount = len(proxyList)
+		slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
+		local = make([]map[string]any, 0, len(proxyList))
+		for _, proxy := range proxyList {
+			if proxyMap, ok := proxy.(map[string]any); ok {
+				enableEncryptedReality(proxyMap)
+				if t, ok := proxyMap["type"].(string); ok {
+					// 只测试指定协议
+					if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
+						continue
+					}
+					// 虽然支持mihomo支持下划线，但是这里为了规范，还是改成横杠
+					// todo: 不知道后边还有没有这类问题
+					switch t {
+					case "hysteria2", "hy2":
+						if _, ok := proxyMap["obfs_password"]; ok {
+							proxyMap["obfs-password"] = proxyMap["obfs_password"]
+							delete(proxyMap, "obfs_password")
+						}
+					}
+				}
+				// 为每个节点添加订阅链接来源信息和备注
+				proxyMap["sub_url"] = url
+				if tag != "" {
+					proxyMap["sub_tag"] = tag
+				}
+				local = append(local, proxyMap)
+			}
+		}
+		nodes = local
+		return
+	}
+
 	concurrency := labFetchConcurrency(ctx, config.GlobalConfig.SubUrlsConcurrent)
 	if concurrency <= 0 {
 		concurrency = 2
 	}
-	for first := 0; first < len(subUrls); first += concurrency {
-		if err := ctx.Err(); err != nil {
-			return err
+	concurrency = min(concurrency, len(subUrls))
+
+	type sourceResult struct {
+		index int
+		nodes []map[string]any
+		err   error
+	}
+	// Bound parsed results waiting for earlier URLs, while keeping workers busy.
+	window := min(2*concurrency, len(subUrls))
+	jobs := make(chan int, window)
+	results := make(chan sourceResult, concurrency)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		close(jobs)
+		workers.Wait()
+	}()
+	for range concurrency {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for index := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				nodes, err := load(index)
+				select {
+				case results <- sourceResult{index, nodes, err}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	for index := range window {
+		jobs <- index
+	}
+	pending := make(map[int][]map[string]any, window)
+	next := 0
+	for next < len(subUrls) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case result := <-results:
+			if result.err != nil {
+				return fmt.Errorf("source cache: %w", result.err)
+			}
+			pending[result.index] = result.nodes
 		}
-		batch := subUrls[first:min(first+concurrency, len(subUrls))]
-		buckets := make([][]map[string]any, len(batch))
-		var wg sync.WaitGroup
-		for slot, subUrl := range batch {
-			i := first + slot
-			wg.Add(1)
-
-			go func(e subEntry) {
-				defer wg.Done()
-
-				url := e.url
-				status := "invalid_format"
-				rawCount := 0
-				var data []byte
-				var err error
-				cached, deferred, attempted := false,false,false
-				defer func() {
-					if parsed[i] {
-						status = "ok"
-						if len(buckets[slot]) == 0 {
-							status = "empty"
-						}
-					}
-					if cached && parsed[i] && len(buckets[slot])>0 {status="cached"}
-					if cache!=nil && ctx.Err()==nil && (attempted || (cached && !parsed[i])) {
-						rememberCacheErr(cache.Record(url,data,status))
-					}
-					for _, audit := range audits {
-						audit(url, status, rawCount)
-					}
-				}()
-				if e:=validateSourceTransport(ctx,url);e!=nil{status="source_policy_blocked";return}
-				if cache!=nil {
-					data,deferred,err=cache.Lookup(url)
-					if err!=nil {rememberCacheErr(err);status="cache_error";return}
-					if deferred {deferredSources[i]=true;status="deferred_source_failure";return}
-					cached=data!=nil
-				}
-				if !cached {attempted=true;data,err=getSubscription(ctx,url)}
-				if err != nil {
-					reason := "download_failed"
-					if strings.Contains(err.Error(), "HTTP status: 404") {
-						reason = "http_404"
-					}
-					if errors.Is(err,errHTTPSourceDisabled)||errors.Is(err,errSourceRedirect){reason="source_policy_blocked"}
-					if errors.Is(err, errSubscriptionTooLarge) {
-						reason = "size_limit"
-					}
-					status = reason
-					slog.Warn("Не удалось загрузить подписку", "source_index", i+1, "reason", reason)
-					return
-				}
-
-				var tag string
-				if d, err := u.Parse(url); err == nil {
-					tag = d.Fragment
-				}
-
-				var local []map[string]any
-
-				var con map[string]any
-				err = yaml.Unmarshal(data, &con)
-				if err != nil {
-					proxyList, err := convert.ConvertsV2Ray(data)
-					if err != nil {
-						slog.Warn("Не удалось разобрать подписку", "source_index", i+1, "reason", "invalid_format")
-						return
-					}
-					parsed[i] = true
-					rawCount = len(proxyList)
-					slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
-					local = make([]map[string]any, 0, len(proxyList))
-					for _, proxy := range proxyList {
-						normalizeConvertedURI(proxy)
-						enableEncryptedReality(proxy)
-						// 只测试指定协议
-						if t, ok := proxy["type"].(string); ok {
-							if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
-								continue
-							}
-						}
-
-						// 为每个节点添加订阅链接来源信息和备注
-						proxy["sub_url"] = url
-						if tag != "" {
-							proxy["sub_tag"] = tag
-						}
-						local = append(local, proxy)
-					}
-					buckets[slot] = local
-					return
-				}
-
-				proxyInterface, ok := con["proxies"]
-				if !ok || proxyInterface == nil {
-					slog.Warn("В подписке отсутствует список прокси", "source_index", i+1)
-					return
-				}
-
-				proxyList, ok := proxyInterface.([]any)
-				if !ok {
-					return
-				}
-				if !cached && config.GlobalConfig.SubUrlsGetUA == config.DefaultSubscriptionUserAgent &&
-					needsRealitySubscriptionVariant(proxyList) {
-					variant, err := fetchSubscription(ctx, url, realitySubscriptionUserAgent, 1)
-					if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
-						if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {
-							data = enriched
-						}
-					}
-				}
-				parsed[i] = true
-				rawCount = len(proxyList)
-				slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
-				local = make([]map[string]any, 0, len(proxyList))
-				for _, proxy := range proxyList {
-					if proxyMap, ok := proxy.(map[string]any); ok {
-						enableEncryptedReality(proxyMap)
-						if t, ok := proxyMap["type"].(string); ok {
-							// 只测试指定协议
-							if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
-								continue
-							}
-							// 虽然支持mihomo支持下划线，但是这里为了规范，还是改成横杠
-							// todo: 不知道后边还有没有这类问题
-							switch t {
-							case "hysteria2", "hy2":
-								if _, ok := proxyMap["obfs_password"]; ok {
-									proxyMap["obfs-password"] = proxyMap["obfs_password"]
-									delete(proxyMap, "obfs_password")
-								}
-							}
-						}
-						// 为每个节点添加订阅链接来源信息和备注
-						proxyMap["sub_url"] = url
-						if tag != "" {
-							proxyMap["sub_tag"] = tag
-						}
-						local = append(local, proxyMap)
-					}
-				}
-				buckets[slot] = local
-			}(subEntry{url: utils.WarpUrl(subUrl.url), source: subUrl.source})
-		}
-		wg.Wait()
-		if cacheErr!=nil {return fmt.Errorf("source cache: %w",cacheErr)}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for _, nodes := range buckets {
+		for {
+			nodes, ready := pending[next]
+			if !ready {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if len(nodes) > 0 {
 				if err := consume(nodes); err != nil {
 					return err
 				}
 			}
+			delete(pending, next)
+			if next+window < len(subUrls) {
+				jobs <- next + window
+			}
+			next++
 		}
 	}
 	if len(subUrls) == 0 && len(config.GlobalConfig.SubUrlsRemote) > 0 {
 		return errors.New("удалённые списки не дали ни одного источника")
 	}
-	if len(subUrls)>0 && !slices.Contains(deferredSources,false) {return ErrSourcesDeferred}
+	if len(subUrls) > 0 && !slices.Contains(deferredSources, false) {
+		return ErrSourcesDeferred
+	}
 	if len(subUrls) > 0 && !slices.Contains(parsed, true) {
 		return errors.New("ни одна подписка не разобрана")
 	}
@@ -340,39 +405,49 @@ func subscriptionByteLimit() int {
 }
 
 func fetchSubscription(ctx context.Context, subUrl, userAgent string, maxRetries int) ([]byte, error) {
-	if e:=validateSourceTransport(ctx,subUrl);e!=nil{return nil,e}
-	// 重试间隔
-	retryInterval := config.GlobalConfig.SubUrlsRetryInterval
-	if retryInterval == 0 {
-		retryInterval = 1
-	}
+	client := newSubscriptionClient(ctx)
+	defer client.CloseIdleConnections()
+	return downloadSubscription(ctx, client, subUrl, userAgent, maxRetries)
+}
+
+func newSubscriptionClient(ctx context.Context) *http.Client {
 	// 超时时间
 	timeout := config.GlobalConfig.SubUrlsTimeout
 	if timeout == 0 {
 		timeout = 10
 	}
-	var lastErr error
-	limit := subscriptionByteLimit()
-
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
-	defer transport.CloseIdleConnections()
 	// Route DNS through the configured mihomo resolver so subscription domains aren't leaked to system DNS.
 	// Only when user enabled custom DNS — keeps default behavior unchanged for existing users.
 	if config.GlobalConfig.DNS.Enable {
 		transport.DialContext = newMihomoDialer(time.Duration(timeout) * time.Second)
 	}
-	client := &http.Client{
-		Timeout:   time.Duration(timeout) * time.Second,
-		Transport: transport,
-		CheckRedirect:sourceRedirectPolicy(ctx),
+	return &http.Client{
+		Timeout:       time.Duration(timeout) * time.Second,
+		Transport:     transport,
+		CheckRedirect: sourceRedirectPolicy(ctx),
 	}
+
+}
+
+func downloadSubscription(ctx context.Context, client *http.Client, subUrl, userAgent string, maxRetries int) ([]byte, error) {
+	if err := validateSourceTransport(ctx, subUrl); err != nil {
+		return nil, err
+	}
+	retryInterval := config.GlobalConfig.SubUrlsRetryInterval
+	if retryInterval == 0 {
+		retryInterval = 1
+	}
+	limit := subscriptionByteLimit()
+	var lastErr error
 
 	for i := range maxRetries {
 		if i > 0 {
@@ -399,7 +474,9 @@ func fetchSubscription(ctx context.Context, subUrl, userAgent string, maxRetries
 
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err,errHTTPSourceDisabled)||errors.Is(err,errSourceRedirect){return nil,err}
+			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) {
+				return nil, err
+			}
 			lastErr = err
 			continue
 		}
@@ -407,7 +484,9 @@ func fetchSubscription(ctx context.Context, subUrl, userAgent string, maxRetries
 			resp.Body.Close()
 			lastErr = fmt.Errorf("HTTP status: %d", resp.StatusCode)
 			// Missing or rate-limited sources are retried on a later cycle.
-			if resp.StatusCode==404 || resp.StatusCode==410 || resp.StatusCode==429 {return nil,lastErr}
+			if resp.StatusCode == 404 || resp.StatusCode == 410 || resp.StatusCode == 429 {
+				return nil, lastErr
+			}
 			continue
 		}
 
@@ -416,7 +495,7 @@ func fetchSubscription(ctx context.Context, subUrl, userAgent string, maxRetries
 			return nil, errSubscriptionTooLarge
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-		recordLabSourceBytes(ctx,len(body))
+		recordLabSourceBytes(ctx, len(body))
 		resp.Body.Close()
 		if err != nil {
 			lastErr = fmt.Errorf("Read response: %w", err)
