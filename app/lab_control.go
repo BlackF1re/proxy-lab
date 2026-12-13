@@ -43,8 +43,13 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 		c.Data(200,"image/svg+xml",b)
 	})
 	router.GET("/admin/lab", func(c *gin.Context) {
+		lang:=c.Query("lang")
+		if lang=="en"||lang=="ru"{
+			c.SetSameSite(http.SameSiteLaxMode)
+			c.SetCookie("proxy_lab_lang",lang,31536000,"/admin","",c.Request.TLS!=nil,true)
+		}else if saved,e:=c.Cookie("proxy_lab_lang");e==nil&&saved=="ru"{lang="ru"}else{lang="en"}
 		name := "static/lab.en.html"
-		if c.Query("lang") == "ru" {
+		if lang == "ru" {
 			name = "static/lab.html"
 		}
 		b, e := configFS.ReadFile(name)
