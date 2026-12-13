@@ -7,7 +7,7 @@ Multi-platform proxy subscription checker with a local web console. [Русск�
 1. Download the archive for your OS and architecture from [Releases](https://github.com/BlackF1re/proxy-lab/releases).
 2. Extract it into a private writable directory and run `proxy-lab -f config.yaml` (Windows: `proxy-lab.exe -f config.yaml`).
 3. Open `http://127.0.0.1:18299/admin`. The generated API key is in `config.yaml`. Select EN or RU.
-4. Import HTTPS sources, choose the checking rules and start a run. Enable continuous mode only after validating the settings.
+4. Import HTTPS sources from one or more files, optionally add the bundled [public candidate catalog](docs/public-sources.md), choose checking rules and start a run. Enable continuous mode only after validating the settings.
 
 For an OpenWrt device, use the [BlackF1re APK feed](https://github.com/BlackF1re/openwrt-repo) when a signed package for its architecture is available. The router package is opt-in and requires persistent storage; see [OpenWrt setup](docs/openwrt.md).
 

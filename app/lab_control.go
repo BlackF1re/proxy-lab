@@ -55,6 +55,12 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 	api.GET("/lab/node-history", app.getLabNodeHistory)
 	api.GET("/lab/database", app.getLabDatabase)
 	api.GET("/lab/sources", app.getLabSources)
+	api.GET("/lab/catalog", func(c *gin.Context) {
+		b, e := configFS.ReadFile("static/public-sources.txt")
+		if e != nil { c.Status(500); return }
+		c.Header("Cache-Control", "no-store")
+		c.JSON(200, gin.H{"text": string(b)})
+	})
 	api.POST("/lab/publish", app.publishLab)
 	return nil
 }

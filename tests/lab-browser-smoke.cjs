@@ -39,6 +39,7 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator('[data-tab="sources"]').click();
   await page.locator("#bulk").fill("https://example.com/test\nhttps://example.net/test");
   await page.locator("#addSources").click();
+  const catalog=await api("lab/catalog");assert.ok(catalog.text.includes("https://raw.githubusercontent.com/"));
   await page.locator("#sourceDraft").fill("https://example.org/test");
   await page.locator("#addSourceRow").click();
   assert.equal(await page.locator("#sourceDraft").inputValue(),"");
@@ -48,6 +49,7 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(await page.locator("#continuous").isChecked(),false);
   assert.equal(await page.locator("#targets .editor-row.draft").count(),1);
   assert.equal(await page.locator("#quality-min_mbps").getAttribute("step"),"any");
+  if(!await page.locator("#qualityEnabled").isChecked())await page.locator("#qualityEnabled").check();
   await page.locator("#quality-min_mbps").fill("15.5");
   assert.equal(await page.locator("#quality-min_mbps").inputValue(),"15.5");
   await page.locator("#reload").click();
