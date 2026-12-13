@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/BlackF1re/proxy-lab/save/method"
 	"github.com/BlackF1re/proxy-lab/utils"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,22 +36,43 @@ func (app *App) initHttpServer() error {
 	gin.DefaultWriter = GinFileLogger
 	gin.DefaultErrorWriter = GinFileLogger
 
+	// Bind synchronously. A busy port is a startup error, not a successful
+	// initialization followed by a hidden retry loop.
+	listener, err := net.Listen("tcp", config.GlobalConfig.ListenPort)
+	if err != nil {
+		return fmt.Errorf("cannot listen on %s (stop the other instance or change listen-port): %w", config.GlobalConfig.ListenPort, err)
+	}
 	router, err := app.newRouter()
 	if err != nil {
+		_ = listener.Close()
 		return err
 	}
 
-	// 启动HTTP服务器
+	address := "http://" + listener.Addr().String()
+	slog.Info("HTTP server started", "address", address)
+	if config.GlobalConfig.EnableWebUI {
+		slog.Info("Web console ready", "url", address+"/admin")
+		// Never send the credential to slog, the web log viewer, redirected
+		// stdout, or OpenWrt/procd service logs.
+		if err := printConsoleAccess(os.Stdout, address, config.GlobalConfig.APIKey, term.IsTerminal(int(os.Stdout.Fd()))); err != nil {
+			slog.Warn("Cannot display console credentials; read api-key from your configuration")
+		}
+	}
 	go func() {
-		for {
-			if err := router.Run(config.GlobalConfig.ListenPort); err != nil {
-				slog.Error(fmt.Sprintf("HTTP server startup failed; retrying: %v", err))
-			}
-			time.Sleep(30 * time.Second)
+		if err := http.Serve(listener, router); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("HTTP server stopped unexpectedly", "error", err)
 		}
 	}()
-	slog.Info("HTTP server started", "port", config.GlobalConfig.ListenPort)
 	return nil
+}
+
+// printConsoleAccess writes credentials only to an explicitly interactive terminal.
+func printConsoleAccess(w io.Writer, address, key string, interactive bool) error {
+	if !interactive {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "\nWeb console: %s/admin\nAPI token: %s\nKeep this token private.\n\n", address, key)
+	return err
 }
 
 // newRouter registers all routes. It is split from listening so tests can catch

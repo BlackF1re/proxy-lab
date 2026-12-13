@@ -28,6 +28,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
  let browser;
  try{
   await waitFor(async()=>(await fetch(base+"/admin")).ok);
+  await waitFor(()=>log.includes(base+"/admin"));
+  assert.ok(!log.includes(key),"API key leaked to redirected console output");
   browser=await chromium.launch({channel:"msedge",headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:960}});
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));

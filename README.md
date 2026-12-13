@@ -28,3 +28,5 @@ Keep configurations and the SQLite database private. Run untrusted configuration
 ## License
 
 GPL-3.0; includes adapted [subs-check](https://github.com/beck-8/subs-check) code and the Mihomo engine. See LICENSE and [attribution](NOTICE.md).
+
+Interactive terminal startup prints the full admin URL and API token. Noninteractive service or redirected output never prints the token; read it from the private configuration instead. A busy HTTP port fails startup immediately.
