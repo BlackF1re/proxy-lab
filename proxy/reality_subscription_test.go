@@ -22,7 +22,7 @@ func TestGetProxiesRecoversEncryptedRealityFromShareLinks(t *testing.T) {
   server: relay.example
   port: 443
   uuid: ` + userID + `
-  servername: origin.example
+  servername: other-origin.example
   tls: true
   flow: xtls-rprx-vision
   reality-opts: {public-key: test-public-key, short-id: ab01}
@@ -73,7 +73,8 @@ func TestGetProxiesRecoversEncryptedRealityFromShareLinks(t *testing.T) {
 		t.Fatalf("got %d nodes, %d requests, %d variants and error %v", len(nodes), requests.Load(), variants.Load(), err)
 	}
 	opts := nodes[0]["reality-opts"].(map[string]any)
-	if nodes[0]["encryption"] != enc || opts["support-x25519mlkem768"] != true || opts["short-id"] != "ab09" {
+	if nodes[0]["encryption"] != enc || nodes[0]["servername"] != "origin.example" ||
+		opts["support-x25519mlkem768"] != true || opts["short-id"] != "ab09" {
 		t.Fatal("matching encrypted node did not retain the parameters required for the handshake")
 	}
 	if nodes[1]["encryption"] != nil || nodes[2]["encryption"] != "none" {

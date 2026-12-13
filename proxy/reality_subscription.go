@@ -10,11 +10,11 @@ import (
 const realitySubscriptionUserAgent = "v2rayNG/1.9.46"
 
 type realityTCPIdentity struct {
-	server, port, uuid, serverName, publicKey, flow string
+	server, port, uuid, publicKey, flow string
 }
 
 type realityShareLink struct {
-	encryption, shortID string
+	encryption, serverName, shortID string
 }
 
 func tcpRealityIdentity(node map[string]any) (realityTCPIdentity, bool) {
@@ -26,12 +26,10 @@ func tcpRealityIdentity(node map[string]any) (realityTCPIdentity, bool) {
 	}
 	server, _ := node["server"].(string)
 	uuid, _ := node["uuid"].(string)
-	serverName, _ := node["servername"].(string)
 	flow, _ := node["flow"].(string)
 	return realityTCPIdentity{
 		server: strings.ToLower(server), port: fmt.Sprint(node["port"]),
-		uuid: strings.ToLower(uuid), serverName: strings.ToLower(serverName),
-		publicKey: publicKey, flow: flow,
+		uuid: strings.ToLower(uuid), publicKey: publicKey, flow: flow,
 	}, server != "" && uuid != "" && node["port"] != nil
 }
 
@@ -46,7 +44,7 @@ func needsRealitySubscriptionVariant(nodes []any) bool {
 }
 
 // Some publishers omit VLESS encryption from Clash YAML while retaining it in share links.
-// Use unambiguous matches and keep the share link's encryption and short ID together.
+// Match the destination, UUID and public key, then keep the share link's handshake parameters together.
 func enrichRealitySubscription(nodes []any, variant []byte) bool {
 	links, err := convert.ConvertsV2Ray(variant)
 	if err != nil {
@@ -59,9 +57,10 @@ func enrichRealitySubscription(nodes []any, variant []byte) bool {
 			continue
 		}
 		encryption, _ := node["encryption"].(string)
+		serverName, _ := node["servername"].(string)
 		opts := node["reality-opts"].(map[string]any)
 		shortID, _ := opts["short-id"].(string)
-		fields := realityShareLink{encryption: encryption, shortID: strings.ToLower(shortID)}
+		fields := realityShareLink{encryption: encryption, serverName: strings.ToLower(serverName), shortID: strings.ToLower(shortID)}
 		if previous, exists := encrypted[id]; exists && previous != fields {
 			encrypted[id] = realityShareLink{}
 			continue
@@ -81,6 +80,7 @@ func enrichRealitySubscription(nodes []any, variant []byte) bool {
 		id, ok := tcpRealityIdentity(node)
 		if fields := encrypted[id]; ok && counts[id] == 1 && node["encryption"] == nil && hybridVLESSEncryption(fields.encryption) {
 			node["encryption"] = fields.encryption
+			node["servername"] = fields.serverName
 			node["reality-opts"].(map[string]any)["short-id"] = fields.shortID
 			enableEncryptedReality(node)
 			changed = true
