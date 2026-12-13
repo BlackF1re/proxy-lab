@@ -85,9 +85,11 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				status = "cached"
 			}
 			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
+				started := time.Now()
 				if recordErr := cache.Record(url, data, status); cacheErr == nil {
 					cacheErr = recordErr
 				}
+				recordSourceTiming(ctx, SourceCacheWrite, started)
 			}
 			for _, audit := range audits {
 				audit(url, status, rawCount)
@@ -98,7 +100,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			return
 		}
 		if cache != nil {
+			started := time.Now()
 			data, deferred, err = cache.Lookup(url)
+			recordSourceTiming(ctx, SourceCacheLookup, started)
 			if err != nil {
 				cacheErr = err
 				status = "cache_error"
@@ -117,8 +121,14 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		}
 		if err != nil {
 			reason := "download_failed"
-			if strings.Contains(err.Error(), "HTTP status: 404") {
-				reason = "http_404"
+			var statusErr subscriptionHTTPError
+			if errors.As(err, &statusErr) {
+				switch httpStatus := int(statusErr); httpStatus {
+				case 404, 410, 429:
+					reason = fmt.Sprintf("http_%d", httpStatus)
+				}
+			} else if errors.Is(err, context.DeadlineExceeded) {
+				reason = "download_timeout"
 			}
 			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) || errors.Is(err, errLabPrivate) {
 				reason = "source_policy_blocked"
@@ -139,9 +149,11 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		var local []map[string]any
 
 		var con map[string]any
+		decodeStarted := time.Now()
 		err = yaml.Unmarshal(data, &con)
 		if err != nil {
 			proxyList, err := convert.ConvertsV2Ray(data)
+			recordSourceTiming(ctx, SourceDecode, decodeStarted)
 			if err != nil {
 				slog.Warn("Не удалось разобрать подписку", "source_index", i+1, "reason", "invalid_format")
 				return
@@ -170,6 +182,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			nodes = local
 			return
 		}
+		recordSourceTiming(ctx, SourceDecode, decodeStarted)
 
 		proxyInterface, ok := con["proxies"]
 		if !ok || proxyInterface == nil {
@@ -441,7 +454,12 @@ func newSubscriptionClient(ctx context.Context) *http.Client {
 
 }
 
+type subscriptionHTTPError int
+
+func (status subscriptionHTTPError) Error() string { return fmt.Sprintf("HTTP status: %d", status) }
+
 func downloadSubscription(ctx context.Context, client *http.Client, subUrl, userAgent string, maxRetries int) ([]byte, error) {
+	defer recordSourceTiming(ctx, SourceDownload, time.Now())
 	if err := validateSourceTransport(ctx, subUrl); err != nil {
 		return nil, err
 	}
@@ -485,7 +503,7 @@ func downloadSubscription(ctx context.Context, client *http.Client, subUrl, user
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			lastErr = fmt.Errorf("HTTP status: %d", resp.StatusCode)
+			lastErr = subscriptionHTTPError(resp.StatusCode)
 			// Missing or rate-limited sources are retried on a later cycle.
 			if resp.StatusCode == 404 || resp.StatusCode == 410 || resp.StatusCode == 429 {
 				return nil, lastErr

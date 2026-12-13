@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,21 +73,70 @@ func TestVPSDockerLifecycle(t *testing.T) {
 			t.Errorf("fixture cleanup: %v", err)
 		}
 	})
-	for _, action := range []string{"preflight", "install", "update"} {
-		if err := runVPSCommand(ctx, client, action, cfg); err != nil {
-			t.Fatalf("%s: %v", action, err)
+	base := "http://" + net.JoinHostPort(req.Host, strconv.Itoa(bindPort))
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+	request := func(method, path, token, body string, expected int, result any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if action != "preflight" {
-			h := &http.Client{Timeout: 3 * time.Second}
-			res, err := h.Get("http://" + net.JoinHostPort(req.Host, strconv.Itoa(bindPort)) + "/health")
-			if err != nil {
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if method == http.MethodPut {
+			req.Header.Set("If-Match", "0")
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != expected {
+			t.Fatalf("%s %s: HTTP %d, expected %d", method, strings.Split(path, "/")[1], res.StatusCode, expected)
+		}
+		if result != nil {
+			if err := json.NewDecoder(res.Body).Decode(result); err != nil {
 				t.Fatal(err)
 			}
-			res.Body.Close()
-			if res.StatusCode != 200 {
-				t.Fatalf("%s health HTTP %d", action, res.StatusCode)
+		}
+	}
+	var subscription string
+	for _, action := range []string{"preflight", "install", "update"} {
+		if err := runVPSCommand(ctx, client, action, cfg); err != nil {
+			project := "proxy-lab-" + cfg.ID
+			composeFile := filepath.Join(os.Getenv("HOME"), "."+project, "compose.yaml")
+			output, _ := exec.Command("docker", "compose", "-p", project, "-f", composeFile, "logs", "--no-color", "--tail", "25").CombinedOutput()
+			t.Log(string(output))
+			t.Fatalf("%s: %v", action, err)
+		}
+		if action == "preflight" {
+			continue
+		}
+		var health struct{ Installation string }
+		request(http.MethodGet, "/health", "", "", 200, &health)
+		if health.Installation != id {
+			t.Fatal("container returned the wrong installation ID")
+		}
+		if action == "install" {
+			body := fmt.Sprintf(`{"version":2,"checked_at":%d,"proxies":[{"name":"fixture","type":"ss","server":"example.net","port":"443"}],"profiles":{"global":[0],"preferred":[0]}}`, time.Now().Unix())
+			request(http.MethodPut, "/manage/publication", upload, body, 204, nil)
+		}
+		var catalog vpsCatalog
+		request(http.MethodGet, "/manage/catalog", admin, "", 200, &catalog)
+		for _, profile := range catalog.Profiles {
+			if profile.ID == "global" && profile.Nodes == 1 {
+				if subscription != "" && subscription != profile.Path {
+					t.Fatal("update changed the subscription link")
+				}
+				subscription = profile.Path
 			}
 		}
+		if subscription == "" || len(catalog.Profiles) != 2 || catalog.Revision != 1 {
+			t.Fatal("published catalog is missing or changed during the update")
+		}
+		request(http.MethodGet, subscription, "", "", 200, nil)
 	}
 	if err := runVPSCommand(ctx, client, "remove", cfg); err != nil {
 		t.Fatal(err)

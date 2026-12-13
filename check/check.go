@@ -222,6 +222,11 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	defer cancel()
 	defer installPhaseCancel(cancel)()
 	if audit!=nil {audit.ctx=ctx;ctx=proxyutils.WithLabSourceBytes(ctx,func(n int){audit.sourceBodyBytes.Add(uint64(n))})}
+	if audit != nil {
+		ctx = proxyutils.WithLabSourceTiming(ctx, func(phase proxyutils.SourcePhase, start time.Time) {
+			audit.timing[5+int(phase)].record(start)
+		})
+	}
 	spool, err := newCandidateSpool()
 	if err != nil {
 		return nil, fmt.Errorf("не удалось создать очередь проверки: %w", err)
