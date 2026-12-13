@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
 [ -z "${IPKG_INSTROOT:-}" ] || exit 0
-if /etc/init.d/proxy-lab enabled; then /etc/init.d/proxy-lab restart; fi
+/usr/libexec/proxy-lab-setup
+# Do not start an offline rootfs or a disabled service.
+if /etc/init.d/proxy-lab enabled && ubus -t 5 list service >/dev/null 2>&1; then
+  /etc/init.d/proxy-lab restart
+fi

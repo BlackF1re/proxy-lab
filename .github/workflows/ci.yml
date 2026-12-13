@@ -111,22 +111,12 @@ jobs:
           test -f /proc/sys/fs/binfmt_misc/qemu-aarch64
           grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
           docker run --rm --platform linux/aarch64_generic -v "$PWD/dist:/dist:ro" \
-            openwrt/rootfs:aarch64_generic-25.12.6@sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b sh -ec '
-              # The generic ARM64 image must explicitly accept the compatible Cortex-A53 APK architecture.
-              grep -qx aarch64_cortex-a53 /etc/apk/arch || echo aarch64_cortex-a53 >> /etc/apk/arch
-              mkdir -p /etc/apk/keys
-              cp /dist/proxy-lab-test-aarch64_cortex-a53.pem /etc/apk/keys/proxy-lab-test.pem
-              apk update
-              apk add /dist/proxy-lab-*-r0_aarch64_cortex-a53.apk
-              test "$(id -u proxylab)" = 998
-              test "$(id -g proxylab)" = 998
-              test -f /etc/config/proxy-lab
-              test -x /etc/init.d/proxy-lab
-              if /etc/init.d/proxy-lab enabled; then exit 1; fi
-            '
-      - name: Remove temporary package test keys
+            -v "$PWD/packaging/openwrt/smoke-install.sh:/smoke-install.sh:ro" \
+            openwrt/rootfs:aarch64_generic-25.12.6@sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b \
+            sh /smoke-install.sh "$(cat VERSION)"
+      - name: Remove temporary package test keys and fixtures
         if: matrix.apk != ''
-        run: rm -f dist/proxy-lab-test-*.pem
+        run: rm -rf dist/.smoke dist/proxy-lab-test-*.pem
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: proxy-lab-${{ matrix.target }}

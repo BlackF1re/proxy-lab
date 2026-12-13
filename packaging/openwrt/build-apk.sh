@@ -9,7 +9,7 @@ gzip -n -c "$tmp/proxy-lab" > "$tmp/root/usr/share/proxy-lab/proxy-lab.gz"
 sha256sum "$tmp/proxy-lab" | cut -d ' ' -f1 > "$tmp/root/usr/share/proxy-lab/binary.sha256"
 install -m0644 LICENSE NOTICE.md "$tmp/root/usr/share/proxy-lab/"
 install -m0755 packaging/openwrt/proxy-lab.init "$tmp/root/etc/init.d/proxy-lab"
-install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard "$tmp/root/usr/libexec/"
+install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard packaging/openwrt/proxy-lab-setup "$tmp/root/usr/libexec/"
 install -m0644 packaging/openwrt/settings "$tmp/root/usr/share/proxy-lab/settings"
 # Build a tiny privilege-drop trampoline separately from the checker.
 export CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH"
@@ -28,11 +28,19 @@ docker run --rm --platform linux/amd64 \
     cp -a /work/root/. /staging/
     chown -R 0:0 /staging
     mkdir /keys; cp /work/test.pem /keys/key.pem
-    apk mkpkg --info name:proxy-lab --info "version:$1-r0" --info "arch:$2" \
-      --info "description:BlackFire Proxy Lab checker" --info "license:GPL-3.0-or-later" \
-      --info "depends:ca-bundle firewall4" --script post-install:/scripts/post-install \
-      --script post-upgrade:/scripts/post-upgrade --script pre-deinstall:/scripts/pre-deinstall \
-      --files /staging --sign-key /work/key.pem --output "/out/proxy-lab-$1-r0_$2.apk"
-    apk --keys-dir /keys verify "/out/proxy-lab-$1-r0_$2.apk"
-    chmod a+r "/out/proxy-lab-$1-r0_$2.apk"
+    make_package() {
+      apk mkpkg --info name:proxy-lab --info "version:$1" --info "arch:$2" \
+        --info "description:BlackFire Proxy Lab checker" --info "license:GPL-3.0-or-later" \
+        --info "depends:ca-bundle firewall4" --script post-install:/scripts/post-install \
+        --script post-upgrade:/scripts/post-upgrade --script pre-deinstall:/scripts/pre-deinstall \
+        --files /staging --sign-key /work/key.pem --output "$3"
+      apk --keys-dir /keys verify "$3"
+      chmod a+r "$3"
+    }
+    make_package "$1-r0" "$2" "/out/proxy-lab-$1-r0_$2.apk"
+    # An upgrade fixture with the same signing key is never published.
+    if [ "$2" = aarch64_cortex-a53 ]; then
+      mkdir -p /out/.smoke
+      make_package "$1-r1" "$2" "/out/.smoke/proxy-lab-$1-r1_$2.apk"
+    fi
   ' sh "$version" "$APK_ARCH"

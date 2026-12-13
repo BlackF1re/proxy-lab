@@ -1,22 +1,4 @@
 #!/bin/sh
 set -eu
-umask 077
 [ -z "${IPKG_INSTROOT:-}" ] || exit 0
-# OpenWrt functions.sh expects this variable even on a live APK install.
-export IPKG_INSTROOT="${IPKG_INSTROOT:-}"
-# OpenWrt shell helpers are not nounset-safe; retain errexit and explicit checks.
-set +u
-. /lib/functions.sh
-if ! group_exists proxylab; then
- ! grep -Eq '^[^:]+:[^:]*:998:' /etc/group || exit 1
- group_add proxylab 998
-fi
-if ! id proxylab >/dev/null 2>&1; then
- ! grep -Eq '^[^:]+:[^:]*:998:' /etc/passwd || exit 1
- user_add proxylab 998 998
-fi
-set -u
-[ "$(id -u proxylab)" = 998 ] || exit 1
-[ "$(id -g proxylab)" = 998 ] || exit 1
-[ -e /etc/config/proxy-lab ] || cp /usr/share/proxy-lab/settings /etc/config/proxy-lab
-# Deliberately do not enable or start on a fresh install.
+exec /usr/libexec/proxy-lab-setup

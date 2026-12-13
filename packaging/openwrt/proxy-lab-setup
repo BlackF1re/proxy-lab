@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+umask 077
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+export IPKG_INSTROOT=""
+fail(){ echo "proxy-lab setup: $*" >&2; exit 1; }
+# On an unbooted rootfs /var points at /tmp and the boot-time lock
+# directory may not exist. OpenWrt's account helpers require it.
+mkdir -p /var/lock
+# Check existing names and IDs BEFORE changing either account database.
+awk -F: '$1=="proxylab" || $3==998 { if ($1!="proxylab" || $3!=998 || ++n>1) exit 1 }' /etc/group ||
+  fail "group name or GID 998 already assigned"
+awk -F: '$1=="proxylab" || $3==998 { if ($1!="proxylab" || $3!=998 || $4!=998 || ++n>1) exit 1 }' /etc/passwd ||
+  fail "user name or UID 998 already assigned"
+# OpenWrt helpers source scripts that are not nounset-safe.
+set +u
+. /lib/functions.sh
+if ! group_exists proxylab; then
+  group_add proxylab 998
+fi
+if ! user_exists proxylab; then
+  user_add proxylab 998 998
+fi
+set -u
+[ "$(id -u proxylab)" = 998 ] || fail "wrong UID"
+[ "$(id -g proxylab)" = 998 ] || fail "wrong primary GID"
+mkdir -p /etc/config
+# Keep user configuration on upgrades and reinstall.
+if [ ! -e /etc/config/proxy-lab ]; then
+  cp /usr/share/proxy-lab/settings /etc/config/proxy-lab
+  chmod 0600 /etc/config/proxy-lab
+fi
+# Fresh installs never enable or start the checker.

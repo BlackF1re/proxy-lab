@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
 [ -z "${IPKG_INSTROOT:-}" ] || exit 0
-/etc/init.d/proxy-lab stop
+# Containers/offline rootfs have no procd. On a live system, stop the
+# service before removing files; an actual stop failure is fatal.
+if ubus -t 5 list service >/dev/null 2>&1; then
+  /etc/init.d/proxy-lab stop
+fi
 /etc/init.d/proxy-lab disable
+# Keep the dedicated account, configuration and persistent data.
