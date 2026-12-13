@@ -121,7 +121,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#start").click();
   await waitFor(async()=>{const x=await api("lab/stats");return !x.checking&&x.runs.length>0},30000);
   const live=(await api("lab/stats")).live;
-  assert.equal(live.source_total,1);assert.equal(live.source_done,1);assert.equal(live.queue_ready,3);assert.equal(live.outcome,1);
+  assert.equal(live.source_total,1);assert.equal(live.source_done,1);assert.equal(live.queue_ready,1);assert.equal(live.outcome,1);
+  assert.equal(live.scheduled,3);
   assert.equal(live.alive_done,3);assert.equal(live.alive_pass,0);assert.equal(live.exported,0);
   await page.locator("#stages .flow-step").first().waitFor();
   const run=(await api("lab/stats")).runs[0];
