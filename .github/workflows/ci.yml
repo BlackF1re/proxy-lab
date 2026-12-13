@@ -106,8 +106,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user-static
           sudo systemctl restart systemd-binfmt
-          docker run --rm --platform linux/arm64 -v "$PWD/dist:/dist:ro" \
-            openwrt/rootfs:aarch64_generic-25.12.6 sh -ec '
+          # OpenWrt labels this image linux/aarch64_generic, not linux/arm64.
+          # binfmt executes the actual ARM64 ELF irrespective of the image label.
+          test -f /proc/sys/fs/binfmt_misc/qemu-aarch64
+          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+          docker run --rm -v "$PWD/dist:/dist:ro" \
+            openwrt/rootfs:aarch64_generic-25.12.6@sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b sh -ec '
               cp /dist/proxy-lab-test-aarch64_cortex-a53.pem /etc/apk/keys/key.pem
               apk update
               apk add /dist/proxy-lab-*-r0_aarch64_cortex-a53.apk
