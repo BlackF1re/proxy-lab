@@ -112,6 +112,8 @@ jobs:
           grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
           docker run --rm --platform linux/aarch64_generic -v "$PWD/dist:/dist:ro" \
             openwrt/rootfs:aarch64_generic-25.12.6@sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b sh -ec '
+              # The generic ARM64 image must explicitly accept the compatible Cortex-A53 APK architecture.
+              grep -qx aarch64_cortex-a53 /etc/apk/arch || echo aarch64_cortex-a53 >> /etc/apk/arch
               mkdir -p /etc/apk/keys
               cp /dist/proxy-lab-test-aarch64_cortex-a53.pem /etc/apk/keys/proxy-lab-test.pem
               apk update
