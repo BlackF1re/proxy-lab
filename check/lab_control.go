@@ -32,6 +32,9 @@ type LabControl struct {
 	FailureRetryMinutes int              `json:"failure_retry_minutes"`
 	FailureMaxMinutes   int              `json:"failure_max_minutes"`
 	ForceFull           bool             `json:"force_full"`
+	SourceRefreshMinutes int `json:"source_refresh_minutes"`
+	SourceRetryMinutes int `json:"source_retry_minutes"`
+	SourceRetryMaxMinutes int `json:"source_retry_max_minutes"`
 }
 type labProfile struct {
 	Name         string   `json:"name"`
@@ -147,6 +150,12 @@ func ValidateLabControl(c *LabControl) error {
 	if c.IntervalMinutes < 5 || c.IntervalMinutes > 10080 || c.FailureRetryMinutes < 5 || c.FailureMaxMinutes < c.FailureRetryMinutes || c.FailureMaxMinutes > 10080 {
 		return fmt.Errorf("invalid scheduling limits")
 	}
+	if c.SourceRefreshMinutes == 0 { c.SourceRefreshMinutes = 60 }
+	if c.SourceRetryMinutes == 0 { c.SourceRetryMinutes = 15 }
+	if c.SourceRetryMaxMinutes == 0 { c.SourceRetryMaxMinutes = 1440 }
+	if c.SourceRefreshMinutes < 5 || c.SourceRefreshMinutes > 10080 || c.SourceRetryMinutes < 5 || c.SourceRetryMaxMinutes < c.SourceRetryMinutes || c.SourceRetryMaxMinutes > 10080 {
+		return fmt.Errorf("invalid source refresh or retry interval")
+	}
 	if c.InputMode != "" && c.InputMode != "local" && c.InputMode != "subscriptions" {
 		return fmt.Errorf("invalid input mode")
 	}
@@ -163,7 +172,7 @@ func ValidateLabControl(c *LabControl) error {
 		if lowMemoryProfile(){c.ContentWorkers=2}
 	}
 	if c.SpeedWorkers == 0 {
-		c.SpeedWorkers = 2
+		c.SpeedWorkers = 1
 		if lowMemoryProfile(){c.SpeedWorkers=1}
 	}
 	if c.AliveWorkers < 1 || c.AliveWorkers > 128 || c.FetchWorkers < 1 || c.FetchWorkers > 16 || c.ContentWorkers < 1 || c.ContentWorkers > 32 || c.SpeedWorkers < 1 || c.SpeedWorkers > 8 {

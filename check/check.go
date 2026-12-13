@@ -176,7 +176,8 @@ func effectiveConcurrency(phaseConcurrency, fallback, itemCount int) int {
 }
 
 // Check 执行代理检测的主函数
-func Check(stats *RoundStats) (results []Result, retErr error) {
+func Check(stats *RoundStats) ([]Result,error) { return CheckContext(context.Background(),stats) }
+func CheckContext(parent context.Context, stats *RoundStats) (results []Result, retErr error) {
 	if stats == nil {
 		stats = &RoundStats{}
 	}
@@ -207,8 +208,10 @@ func Check(stats *RoundStats) (results []Result, retErr error) {
 
 	TotalBytes.Store(0)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	defer installPhaseCancel(cancel)()
+	if audit!=nil {audit.ctx=ctx}
 	spool, err := newCandidateSpool()
 	if err != nil {
 		return nil, fmt.Errorf("не удалось создать очередь проверки: %w", err)
@@ -256,6 +259,7 @@ func Check(stats *RoundStats) (results []Result, retErr error) {
 			return nil, fmt.Errorf("не удалось загрузить узлы: %w", err)
 		}
 	}
+	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
 	spool.seen = nil
 	slog.Info("Подготовлена очередь проверки", "parsed", spool.total, "unique", len(spool.records))
 
@@ -394,7 +398,7 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 		r := item.r
 		out[item.idx] = &r
 		finalPassed++
-		if config.GlobalConfig.SuccessLimit > 0 && finalPassed >= config.GlobalConfig.SuccessLimit && !limitHit {
+		if !qualityMode && config.GlobalConfig.SuccessLimit > 0 && finalPassed >= config.GlobalConfig.SuccessLimit && !limitHit {
 			limitHit = true
 			cancel()
 		}
@@ -587,7 +591,7 @@ func (pc *ProxyChecker) startMediaWorkers(
 				}
 				res := pc.checkMedia(entry.a)
 				MediaDone.Add(1)
-				if res == nil || !MatchesFilter(*res, patterns) {
+				if res == nil || (!qualityModeFor(pc) && !MatchesFilter(*res, patterns)) {
 					continue
 				}
 				FilterPassed.Add(1)
@@ -668,7 +672,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	var alive bool
 	var err error
 	if pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil {
-		err = quality204(httpClient.Client, config.GlobalConfig.AliveTestUrl)
+		err = quality204(httpClient.Client, config.GlobalConfig.AliveTestUrl, pc.stats.audit.ctx)
 		alive = err == nil
 	} else {
 		alive, err = platform.CheckAlive(httpClient.Client)
@@ -1126,3 +1130,5 @@ func (pc *ProxyClient) Close() {
 		TotalBytes.Add(atomic.LoadUint64(pc.BytesRead))
 	}
 }
+
+func qualityModeFor(pc *ProxyChecker) bool {return pc.stats!=nil && pc.stats.audit!=nil && pc.stats.audit.quality!=nil}

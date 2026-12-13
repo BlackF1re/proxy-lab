@@ -1,6 +1,7 @@
 package check
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,8 +16,9 @@ type qualityTargetResult struct {
 	Reason string `json:"reason,omitempty"`
 }
 type speedDetails struct {
-	TotalMbps, BodyMbps float64
-	HeaderMS            int64
+	TotalMbps float64 `json:"total_mbps"`
+	BodyMbps float64 `json:"body_mbps"`
+	HeaderMS int64 `json:"header_ms"`
 }
 
 func qualityError(e error) string {
@@ -43,17 +45,17 @@ func qualityError(e error) string {
 		return "connection_or_io"
 	}
 }
-func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout time.Duration) (speedDetails, error) {
+func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout time.Duration, contexts ...context.Context) (speedDetails, error) {
 	var m speedDetails
 	start := time.Now()
-	r, e := qualityRequest(c, target, timeout)
+	r, e := qualityRequest(c, target, timeout, contexts...)
 	if e != nil {
 		return m, e
 	}
 	defer r.Body.Close()
 	headers := time.Now()
 	m.HeaderMS = headers.Sub(start).Milliseconds()
-	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) {
+	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) || (r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity") {
 		return m, fmt.Errorf("unexpected speed response")
 	}
 	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))

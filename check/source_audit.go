@@ -1,6 +1,7 @@
 package check
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,8 @@ type sourceAudit struct {
 	qualityResults   map[string]qualityOutcome
 	store            *labStore
 	storeErr         error
+	ctx context.Context
+	baseline map[string]any
 }
 
 func newSourceAudit(base string) (*sourceAudit, error) {
@@ -522,7 +525,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 		return err
 	}
 	if a.quality != nil {
-		if err := a.writeQuality(results, roundErr == nil && checked+deferred == len(ids)); err != nil {
+		if err := a.writeQuality(results, roundErr == nil && checked+deferred == len(ids) && a.unidentified==0); err != nil {
 			return err
 		}
 	}

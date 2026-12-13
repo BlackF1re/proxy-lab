@@ -2,6 +2,7 @@ package check
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +36,10 @@ type qualitySettings struct {
 	LargeURL           string          `json:"large_url"`
 	SecondaryURL       string          `json:"secondary_url"`
 	MinMbps            float64         `json:"min_mbps"`
+	MaxLatencyMS int64 `json:"max_latency_ms"`
+	SmallMiB int `json:"small_mib"`
+	LargeMiB int `json:"large_mib"`
+	DirectBaseline bool `json:"direct_baseline"`
 	TimeoutSeconds     int             `json:"timeout_seconds"`
 	SmallMinMbps       float64         `json:"small_min_mbps"`
 	RepeatCount        int             `json:"repeat_count"`
@@ -50,6 +55,7 @@ type qualityOutcome struct {
 	small, large                 float64
 	ttfbMS                       int64
 	bodyMbps                     float64
+	totalMbps, secondaryTotal float64
 	targets                      []qualityTargetResult
 	failure                      string
 	secondary, primary           float64
@@ -76,6 +82,15 @@ func loadQualitySettings(path string) (*qualitySettings, error) {
 	return validateQuality(&q)
 }
 func validateQuality(q *qualitySettings) (*qualitySettings, error) {
+	if q.SmallMiB == 0 { q.SmallMiB = 1 }
+	if q.LargeMiB == 0 { q.LargeMiB = 5 }
+	if q.SmallMiB < 1 || q.SmallMiB > 8 || q.LargeMiB < q.SmallMiB || q.LargeMiB > 32 || q.MaxLatencyMS < 0 || q.MaxLatencyMS > 120000 {
+		return nil, fmt.Errorf("invalid transfer size or response time limit")
+	}
+	// For the bundled endpoint the requested size follows the size setting.
+	q.SmallURL = sizedQualityURL(q.SmallURL, q.SmallMiB)
+	q.LargeURL = sizedQualityURL(q.LargeURL, q.LargeMiB)
+	q.SecondaryURL = sizedQualityURL(q.SecondaryURL, q.LargeMiB)
 	if q.QualityWindow==0{q.QualityWindow=1};if q.QualityMinPasses==0{q.QualityMinPasses=1}
 	if q.QualityWindow<1||q.QualityWindow>10||q.QualityMinPasses<1||q.QualityMinPasses>q.QualityWindow{return nil,fmt.Errorf("invalid rolling quality rule")}
 	if q.RepeatCount == 0 {
@@ -90,7 +105,7 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 	if q.RepeatCount < 1 || q.RepeatCount > 5 || q.SmallMinMbps < 0 || q.SmallMinMbps > q.MinMbps || len(q.NameTemplate) > 160 || !validNameTemplate(q.NameTemplate) || !validCountries(q.PreferredCountries) || !validProfiles(q.Profiles) {
 		return nil, fmt.Errorf("invalid naming, profile or repeat settings")
 	}
-	if len(q.Targets) < 1 || len(q.Targets) > 5 || q.TimeoutSeconds < 3 || q.TimeoutSeconds > 30 || q.MinMbps <= 0 || q.MinMbps > 1000 || !validQualityURL(q.SmallURL) || !validQualityURL(q.LargeURL) || q.SmallURL == q.LargeURL {
+	if len(q.Targets) < 1 || len(q.Targets) > 5 || q.TimeoutSeconds < 3 || q.TimeoutSeconds > 120 || q.MinMbps <= 0 || q.MinMbps > 1000 || !validQualityURL(q.SmallURL) || !validQualityURL(q.LargeURL) || q.SmallURL == q.LargeURL {
 		return nil, fmt.Errorf("invalid quality settings")
 	}
 	if q.SecondaryURL != "" {
@@ -121,6 +136,14 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 		hosts[host] = true
 	}
 	return q, nil
+}
+func sizedQualityURL(raw string, mib int) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "speed.cloudflare.com" || u.Path != "/__down" { return raw }
+	query := u.Query()
+	query.Set("bytes", strconv.Itoa(mib << 20))
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 func readQualityFile(path string, max int64) ([]byte, error) {
 	f, e := os.Open(path)
@@ -156,11 +179,13 @@ func loadQualityInput(path string) ([]map[string]any, error) {
 	}
 	return doc.Proxies, nil
 }
-func qualityRequest(c *http.Client, target string, timeout time.Duration) (*http.Response, error) {
+func qualityRequest(c *http.Client, target string, timeout time.Duration, contexts ...context.Context) (*http.Response, error) {
 	cc := *c
 	cc.Timeout = timeout
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	req, e := http.NewRequest(http.MethodGet, target, nil)
+	ctx := context.Background()
+	if len(contexts)>0 && contexts[0]!=nil {ctx=contexts[0]}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if e != nil {
 		return nil, e
 	}
@@ -169,8 +194,8 @@ func qualityRequest(c *http.Client, target string, timeout time.Duration) (*http
 	req.Close = true
 	return cc.Do(req)
 }
-func quality204(c *http.Client, target string) error {
-	r, e := qualityRequest(c, target, c.Timeout)
+func quality204(c *http.Client, target string, contexts ...context.Context) error {
+	r, e := qualityRequest(c, target, c.Timeout, contexts...)
 	if e != nil {
 		return e
 	}
@@ -184,8 +209,8 @@ func quality204(c *http.Client, target string) error {
 	}
 	return nil
 }
-func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration) error {
-	r, e := qualityRequest(c, t.URL, timeout)
+func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, contexts ...context.Context) error {
+	r, e := qualityRequest(c, t.URL, timeout, contexts...)
 	if e != nil {
 		return e
 	}
@@ -253,7 +278,7 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
 	for _, t := range q.Targets {
 		start := time.Now()
-		e := qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout) })
+		e := qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout, a.ctx) })
 		result := qualityTargetResult{URL: t.URL, OK: e == nil, MS: time.Since(start).Milliseconds()}
 		if e != nil {
 			result.Reason = qualityError(e)
@@ -270,7 +295,7 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	labProgress.contentPass.Add(1)
 	o.stage = "stability_failed"
 	for i := 0; i < q.RepeatCount; i++ {
-		if e := qualityWithClient(r, func(c *http.Client) error { return quality204(c, config.GlobalConfig.AliveTestUrl) }); e != nil {
+		if e := qualityWithClient(r, func(c *http.Client) error { return quality204(c, config.GlobalConfig.AliveTestUrl, a.ctx) }); e != nil {
 			o.failure = qualityError(e)
 			labProgress.stableDone.Add(1)
 			return false
@@ -294,7 +319,7 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	defer func() { a.recordQuality(id, o) }()
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
 	o.stage = "speed_small_failed"
-	e := qualityWithClient(r, func(c *http.Client) error { v, e := qualitySpeed(c, q.SmallURL, 1<<20, timeout); o.small = v; return e })
+	e := qualityWithClient(r, func(c *http.Client) error { m, e := qualitySpeedDetailed(c, q.SmallURL, int64(q.SmallMiB)<<20, timeout, a.ctx); o.small = m.BodyMbps; return e })
 	labProgress.smallDone.Add(1)
 	if e != nil {
 		o.failure = qualityError(e)
@@ -307,8 +332,9 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	labProgress.smallPass.Add(1)
 	o.stage = "speed_large_failed"
 	e = qualityWithClient(r, func(c *http.Client) error {
-		m, e := qualitySpeedDetailed(c, q.LargeURL, 5<<20, timeout)
-		o.large = m.TotalMbps
+		m, e := qualitySpeedDetailed(c, q.LargeURL, int64(q.LargeMiB)<<20, timeout, a.ctx)
+		o.large = m.BodyMbps
+		o.totalMbps = m.TotalMbps
 		o.ttfbMS = m.HeaderMS
 		o.bodyMbps = m.BodyMbps
 		if e != nil {
@@ -330,8 +356,9 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	if q.SecondaryURL != "" {
 		o.stage = "secondary_speed_failed"
 		e := qualityWithClient(r, func(c *http.Client) error {
-			m, e := qualitySpeedDetailed(c, q.SecondaryURL, 5<<20, timeout)
-			o.secondary = m.TotalMbps
+			m, e := qualitySpeedDetailed(c, q.SecondaryURL, int64(q.LargeMiB)<<20, timeout, a.ctx)
+			o.secondary = m.BodyMbps
+			o.secondaryTotal = m.TotalMbps
 			return e
 		})
 		if e != nil {
@@ -344,6 +371,10 @@ func (a *sourceAudit) checkQuality(r *Result) {
 			o.stage = "slow_secondary"
 			return
 		}
+	}
+	if q.MaxLatencyMS > 0 && r.Latency.Milliseconds() > q.MaxLatencyMS {
+		o.stage = "latency_failed"
+		return
 	}
 	o.stage = "passed"
 	r.QualityPassed = true
@@ -412,6 +443,11 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 	nameCounts := map[string]int{}
 	usedNames := map[string]bool{}
 	histogram := make([]int, 6)
+	requestHistogram := make([]int, 6)
+	requestThroughputs := make([]float64, 0, len(ids))
+	aliveCountries := map[string]int{}
+	aliveEgress := map[string]bool{}
+	for _, r := range results { country := strings.ToUpper(r.Country); if country == "" {country="unknown"}; aliveCountries[country]++; if publicEgress(r.IP) {aliveEgress[r.IP]=true} }
 	throughputs := make([]float64, 0, len(ids))
 	countries := map[string]int{}
 	egress := map[string]int{}
@@ -428,7 +464,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		}
 		return strconv.FormatFloat(x, 'f', 3, 64)
 	}
-	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible"}, func(write func([]string) error) error {
+	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible", "total_mbps", "secondary_total_mbps"}, func(write func([]string) error) error {
 		for _, id := range ids {
 			o := a.qualityResults[id]
 			r, ok := byID[id]
@@ -453,23 +489,18 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 			if o.large > 0 && !math.IsNaN(o.large) && !math.IsInf(o.large, 0) {
 				throughputs = append(throughputs, o.large)
-				idx := 0
-				for _, v := range []float64{5, 10, 20, 50, 100} {
-					if o.large >= v {
-						idx++
-					}
-				}
-				histogram[idx]++
+				histogram[speedBand(o.large)]++
 			}
+			if o.totalMbps > 0 && !math.IsNaN(o.totalMbps) && !math.IsInf(o.totalMbps, 0) { requestThroughputs=append(requestThroughputs,o.totalMbps); requestHistogram[speedBand(o.totalMbps)]++ }
 			score:=rollingScore{}
 			eligible:=false
 			// Current availability, content and completed throughput remain mandatory.
-			// A single slow but completed measurement may be retained by a rolling policy.
+			// History is an additional gate, never a substitute for a current pass.
 			if ok && n!=nil && n.alive && (o.stage=="passed"||o.stage=="slow"||o.stage=="slow_secondary"){
 				if a.quality.QualityWindow<=1{score=rollingScore{Samples:1,Median:o.large};if o.stage=="passed"{score.Passes=1}}else if a.store!=nil{
 					var e error;score,e=a.store.rolling(id,a.quality.QualityWindow);if e!=nil{return e}
 				}
-				eligible=score.Samples>=a.quality.QualityWindow && score.Passes>=a.quality.QualityMinPasses
+				eligible=o.stage=="passed" && score.Samples>=a.quality.QualityWindow && score.Passes>=a.quality.QualityMinPasses
 			}
 			if eligible {
 				p := make(map[string]any, len(r.Proxy))
@@ -512,7 +543,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 			}
 			details, _ := json.Marshal(o.targets)
-			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState,strconv.Itoa(score.Samples),strconv.Itoa(score.Passes),f(score.Median),strconv.FormatBool(eligible)}); err != nil {
+			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState,strconv.Itoa(score.Samples),strconv.Itoa(score.Passes),f(score.Median),strconv.FormatBool(eligible), f(o.totalMbps), f(o.secondaryTotal)}); err != nil {
 				return err
 			}
 		}
@@ -573,7 +604,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}
@@ -593,4 +624,10 @@ func summarizeThroughput(values []float64) map[string]any {
 		return values[i] + (pos-float64(i))*(values[i+1]-values[i])
 	}
 	return map[string]any{"count":len(values),"min":values[0],"median":quantile(.5),"p90":quantile(.9),"p95":quantile(.95),"max":values[len(values)-1]}
+}
+
+func speedBand(mbps float64) int {
+	i:=0
+	for _, v:=range []float64{5,10,20,50,100} {if mbps>=v {i++}}
+	return i
 }
