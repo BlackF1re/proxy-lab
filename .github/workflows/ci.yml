@@ -99,6 +99,27 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           TARGET_ARM: ${{ matrix.arm }}
         run: bash packaging/openwrt/build-apk.sh
+      - name: Install APK in OpenWrt ARM64 rootfs
+        if: matrix.apk == 'aarch64_cortex-a53'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          sudo systemctl restart systemd-binfmt
+          docker run --rm --platform linux/arm64 -v "$PWD/dist:/dist:ro" \
+            openwrt/rootfs:aarch64_generic-25.12.6 sh -ec '
+              cp /dist/proxy-lab-test-aarch64_cortex-a53.pem /etc/apk/keys/key.pem
+              apk update
+              apk add /dist/proxy-lab-*-r0_aarch64_cortex-a53.apk
+              test "$(id -u proxylab)" = 998
+              test "$(id -g proxylab)" = 998
+              test -f /etc/config/proxy-lab
+              test -x /etc/init.d/proxy-lab
+              if /etc/init.d/proxy-lab enabled; then exit 1; fi
+            '
+      - name: Remove temporary package test keys
+        if: matrix.apk != ''
+        run: rm -f dist/proxy-lab-test-*.pem
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: proxy-lab-${{ matrix.target }}

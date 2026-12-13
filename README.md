@@ -16,7 +16,7 @@ For an OpenWrt device, use the [BlackF1re APK feed](https://github.com/BlackF1re
 - Exact configuration deduplication, bounded fetches, concurrent availability/content/speed checks.
 - Persistent SQLite observations, failure backoff, priorities, source attribution and per-node history.
 - Configurable quality targets, naming templates, country/protocol filters and subscription profiles.
-- English/Russian console with charts, searchable sources and node diagnostics.
+- English/Russian console with selectable report charts, throughput percentiles, searchable sources and node diagnostics.
 - Local exports and explicit compatible Global/Preferred publication to a remote publisher.
 
 ## Build

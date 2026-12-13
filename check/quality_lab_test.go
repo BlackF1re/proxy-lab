@@ -67,3 +67,9 @@ func TestQualityLocalInput(t *testing.T) {
 		t.Fatalf("%v %v", p, e)
 	}
 }
+
+func TestSummarizeThroughput(t *testing.T) {
+	if got := summarizeThroughput(nil)["count"]; got != 0 { t.Fatalf("empty count: %v", got) }
+	got := summarizeThroughput([]float64{30, 10, 20})
+	if got["count"] != 3 || got["median"] != float64(20) || got["min"] != float64(10) || got["max"] != float64(30) || got["p90"] != float64(28) { t.Fatalf("summary: %v", got) }
+}

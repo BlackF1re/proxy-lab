@@ -412,6 +412,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 	nameCounts := map[string]int{}
 	usedNames := map[string]bool{}
 	histogram := make([]int, 6)
+	throughputs := make([]float64, 0, len(ids))
 	countries := map[string]int{}
 	egress := map[string]int{}
 	verifiedEgress := map[string]int{}
@@ -450,7 +451,8 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			if n == nil || !n.alive || !ok || o.stage == "ready_speed" {
 				complete = false
 			}
-			if o.large > 0 {
+			if o.large > 0 && !math.IsNaN(o.large) && !math.IsInf(o.large, 0) {
+				throughputs = append(throughputs, o.large)
 				idx := 0
 				for _, v := range []float64{5, 10, 20, 50, 100} {
 					if o.large >= v {
@@ -571,9 +573,24 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}
 	return os.WriteFile(filepath.Join(a.dir, "quality-status.json"), b, 0600)
+}
+
+// summarizeThroughput uses linear interpolation on the same measurements as the histogram.
+func summarizeThroughput(values []float64) map[string]any {
+	if len(values) == 0 {
+		return map[string]any{"count": 0}
+	}
+	sort.Float64s(values)
+	quantile := func(p float64) float64 {
+		pos := p * float64(len(values)-1)
+		i := int(pos)
+		if i+1 >= len(values) { return values[i] }
+		return values[i] + (pos-float64(i))*(values[i+1]-values[i])
+	}
+	return map[string]any{"count":len(values),"min":values[0],"median":quantile(.5),"p90":quantile(.9),"p95":quantile(.95),"max":values[len(values)-1]}
 }

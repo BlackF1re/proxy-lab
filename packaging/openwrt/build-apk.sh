@@ -18,6 +18,8 @@ if [[ "$GOARCH" == arm ]]; then export GOARM="${TARGET_ARM:-7}"; fi
 go build -trimpath -ldflags="-s -w" -o "$tmp/root/usr/libexec/proxy-lab-nnp" packaging/openwrt/nnp.go
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/key.pem" 2>/dev/null
 openssl pkey -in "$tmp/key.pem" -pubout -out "$tmp/test.pem"
+# Public verification key for the CI-only rootfs installation test.
+cp "$tmp/test.pem" "dist/proxy-lab-test-$APK_ARCH.pem"
 # The feed independently re-signs these APKs with its pinned trusted key.
 docker run --rm --platform linux/amd64 \
   -v "$tmp:/work" -v "$PWD/packaging/openwrt:/scripts:ro" -v "$PWD/dist:/out" \

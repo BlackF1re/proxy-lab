@@ -42,6 +42,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   const catalog=await api("lab/catalog");assert.ok(catalog.text.includes("https://raw.githubusercontent.com/"));
   await page.locator("#sourceDraft").fill("https://example.org/test");
   await page.locator("#addSourceRow").click();
+  const rowHeights=await page.locator("#sourceRows button").evaluateAll(bs=>bs.map(b=>Math.round(b.getBoundingClientRect().height)));
+  assert.ok(rowHeights.every(h=>h===40),JSON.stringify(rowHeights));
   assert.equal(await page.locator("#sourceDraft").inputValue(),"");
   await page.locator("#save").click();
   await waitFor(async()=>{const s=await api("lab/settings");return s.settings.sources?.length===3});
