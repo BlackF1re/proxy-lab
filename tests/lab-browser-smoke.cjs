@@ -40,6 +40,10 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#workspace").waitFor({state:"visible"});
   await page.locator('#headerState[data-state="armed"]').waitFor();
   await page.reload();await page.locator("#workspace").waitFor({state:"visible"});
+  assert.equal(await page.locator("html").getAttribute("lang"),"en");
+  assert.equal(await page.locator("#themeTrigger").textContent(),"");
+  assert.equal(await page.locator("#languageTrigger").textContent(),"");
+  assert.equal(await page.locator("#languageTrigger use").getAttribute("href"),"/admin/flags.svg#fi-gb");
   await page.locator("#themeTrigger").click();
   assert.equal(await page.locator("#themeGrid .theme-choice").count(),16);
   assert.equal(await page.locator("#nightGrid .theme-choice").count(),6);
@@ -50,6 +54,16 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.reload();await page.locator("#workspace").waitFor({state:"visible"});
   assert.equal(await page.locator("#sources").isVisible(),true);
   assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),"rgb(0, 0, 0)");
+  await page.locator("#languageTrigger").click();
+  await page.locator('[data-language="ru"]').click();
+  await page.locator('html[lang="ru"] #workspace').waitFor({state:"visible"});
+  assert.equal(await page.locator("#sources").isVisible(),true);
+  assert.equal(await page.locator("#languageTrigger use").getAttribute("href"),"/admin/flags.svg#fi-ru");
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),"rgb(0, 0, 0)");
+  await page.goto(base+"/admin");await page.locator('html[lang="ru"] #workspace').waitFor({state:"visible"});
+  await page.locator("#languageTrigger").click();await page.locator('[data-language="en"]').click();
+  await page.locator('html[lang="en"] #workspace').waitFor({state:"visible"});
+  assert.equal(await page.locator("#sources").isVisible(),true);
   await page.locator('[data-tab="dash"]').click();
   const toggle=page.locator(".overview-top>.panel .panel-toggle").first();await toggle.click();assert.equal(await toggle.getAttribute("aria-expanded"),"false");await toggle.click();
   await page.locator("#headerState").hover();
@@ -105,8 +119,33 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();
   await page.locator("#nodeRows th").first().click();
   await page.locator('#nodeRows th[aria-sort="ascending"]').waitFor();
-  await page.setViewportSize({width:390,height:844});
-  await page.locator('[data-tab="dash"]').click();
+
+  for(const lang of ["en","ru"]){
+    await page.goto(base+"/admin/lab?lang="+lang+"#dash");
+    await page.locator("#workspace").waitFor({state:"visible"});
+    for(const width of [1440,1024,768,390,320]){
+      await page.setViewportSize({width,height:844});
+      const boxes=await Promise.all(["#themeTrigger","#languageTrigger","#headerState"].map(x=>page.locator(x).boundingBox()));
+      assert.ok(boxes.every(x=>x&&x.x>=0&&x.x+x.width<=width+1),JSON.stringify({lang,width,boxes}));
+      assert.ok(Math.abs(boxes[0].width-boxes[1].width)<=1);
+      assert.ok(Math.abs(boxes[0].y-boxes[1].y)<=1);
+      assert.ok(boxes[0].x+boxes[0].width<=boxes[1].x+1);
+      for(const menu of ["theme","language"]){
+        await page.locator("#"+menu+"Trigger").click();
+        const rect=await page.locator("#"+menu+"Pop").boundingBox();
+        assert.ok(rect&&rect.x>=0&&rect.x+rect.width<=width+1&&rect.y+rect.height<=845,JSON.stringify({lang,width,menu,rect}));
+        await page.keyboard.press("Escape");
+      }
+      for(const tab of ["dash","sources","rules","subscriptions","nodes","history"]){
+        await page.locator('[data-tab="'+tab+'"]').click();
+        await page.locator("#"+tab).waitFor({state:"visible"});
+        const dims=await page.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,y:window.scrollY}));
+        assert.ok(dims.scroll<=dims.width+2,JSON.stringify({lang,width,tab,dims}));
+        assert.ok(dims.y<=2,JSON.stringify({lang,width,tab,dims}));
+      }
+      await page.locator('[data-tab="dash"]').click();
+    }
+  }
   assert.equal(await page.locator("#metrics").isVisible(),true);
   assert.deepEqual(errors,[]);
   console.log("Browser smoke: login, source save, manual run, durable database, nodes, mobile viewport OK");
