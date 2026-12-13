@@ -49,6 +49,7 @@ type sourceAudit struct {
 	storeErr         error
 	ctx context.Context
 	baseline map[string]any
+	qualityComplete bool
 }
 
 func newSourceAudit(base string) (*sourceAudit, error) {
@@ -530,7 +531,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 		}
 	}
 	state := "complete"
-	if roundErr != nil || checked+deferred != len(ids) {
+	if roundErr != nil || checked+deferred != len(ids) || (a.quality!=nil && !a.qualityComplete) {
 		state = "incomplete"
 	}
 	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus}, "", "  ")

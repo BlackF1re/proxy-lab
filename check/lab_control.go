@@ -152,7 +152,7 @@ func ValidateLabControl(c *LabControl) error {
 	if c.IntervalMinutes < 5 || c.IntervalMinutes > 10080 || c.FailureRetryMinutes < 5 || c.FailureMaxMinutes < c.FailureRetryMinutes || c.FailureMaxMinutes > 10080 {
 		return fmt.Errorf("invalid scheduling limits")
 	}
-	if c.SourceRefreshMinutes == 0 { c.SourceRefreshMinutes = 60 }
+	if c.SourceRefreshMinutes == 0 { c.SourceRefreshMinutes = 180 }
 	if c.SourceRetryMinutes == 0 { c.SourceRetryMinutes = 15 }
 	if c.SourceRetryMaxMinutes == 0 { c.SourceRetryMaxMinutes = 1440 }
 	if c.SourceRefreshMinutes < 5 || c.SourceRefreshMinutes > 10080 || c.SourceRetryMinutes < 5 || c.SourceRetryMaxMinutes < c.SourceRetryMinutes || c.SourceRetryMaxMinutes > 10080 {
