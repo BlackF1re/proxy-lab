@@ -32,6 +32,7 @@ type qualityTarget struct {
 }
 type qualitySettings struct {
 	Targets            []qualityTarget `json:"targets"`
+	MinContentPasses   int             `json:"min_content_passes,omitempty"`
 	SmallURL           string          `json:"small_url"`
 	LargeURL           string          `json:"large_url"`
 	SecondaryURL       string          `json:"secondary_url"`
@@ -123,6 +124,9 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 	}
 	if len(q.Targets) < 1 || len(q.Targets) > 5 || q.TimeoutSeconds < 3 || q.TimeoutSeconds > 120 || q.MinMbps <= 0 || q.MinMbps > 1000 || !validQualityURL(q.SmallURL) || !validQualityURL(q.LargeURL) || q.SmallURL == q.LargeURL {
 		return nil, fmt.Errorf("invalid quality settings")
+	}
+	if q.MinContentPasses < 0 || q.MinContentPasses > len(q.Targets) {
+		return nil, fmt.Errorf("required content passes must be between 0 and the number of targets")
 	}
 	if q.SecondaryURL != "" {
 		if !validQualityURL(q.SecondaryURL) {
@@ -225,6 +229,34 @@ func quality204(c *http.Client, target string, contexts ...context.Context) erro
 	}
 	return nil
 }
+
+const qualityAvailabilityFallback = "https://www.gstatic.com/generate_204"
+
+func qualityAvailability(ctx context.Context, c *http.Client, primary, preferred string) (string, time.Duration, error) {
+	targets := []string{primary}
+	if primary == config.DefaultAliveTestURL {
+		targets = append(targets, qualityAvailabilityFallback)
+		if preferred == qualityAvailabilityFallback {
+			targets[0], targets[1] = targets[1], targets[0]
+		}
+	}
+	var firstError error
+	for _, target := range targets {
+		if ctx != nil && ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		start := time.Now()
+		err := quality204(c, target, ctx)
+		if err == nil {
+			return target, time.Since(start), nil
+		}
+		if firstError == nil {
+			firstError = err
+		}
+	}
+	return "", 0, firstError
+}
+
 func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, contexts ...context.Context) error {
 	r, e := qualityRequest(c, t.URL, timeout, contexts...)
 	if e != nil {
@@ -275,14 +307,43 @@ func qualityWithClient(r *Result, f func(*http.Client) error) error {
 }
 func (a *sourceAudit) recordQuality(id string, o qualityOutcome) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.qualityResults[id] = o
-	if a.ctx!=nil&&a.ctx.Err()!=nil{return}
-	if a.store != nil {
+	if a.store != nil && (a.ctx == nil || a.ctx.Err() == nil) {
 		if e := a.store.quality(id, o); e != nil && a.storeErr == nil {
 			a.storeErr = e
 		}
 	}
-	a.mu.Unlock()
+}
+
+func (q *qualitySettings) requiredContentPasses() int {
+	if q.MinContentPasses == 0 {
+		return len(q.Targets)
+	}
+	return q.MinContentPasses
+}
+
+func checkQualityTargets(ctx context.Context, q *qualitySettings, o *qualityOutcome, probe func(qualityTarget) error) bool {
+	required := q.requiredContentPasses()
+	for i, target := range q.Targets {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		start := time.Now()
+		err := probe(target)
+		result := qualityTargetResult{URL: target.URL, OK: err == nil, MS: time.Since(start).Milliseconds()}
+		if err == nil {
+			o.content++
+		} else {
+			result.Reason = qualityError(err)
+		}
+		o.targets = append(o.targets, result)
+		if o.content+len(q.Targets)-i-1 < required {
+			o.failure = result.Reason
+			return false
+		}
+	}
+	return o.content >= required
 }
 
 // Content and stability execute in the larger media pool, not in the
@@ -302,27 +363,26 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	}
 	labProgress.qualityReady.Add(1)
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
-	for _, t := range q.Targets {
-		start := time.Now()
-		e := qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout, a.ctx) })
-		result := qualityTargetResult{URL: t.URL, OK: e == nil, MS: time.Since(start).Milliseconds()}
-		if e != nil {
-			result.Reason = qualityError(e)
-			o.failure = result.Reason
-		}
-		o.targets = append(o.targets, result)
-		if e != nil {
-			labProgress.contentDone.Add(1)
-			return false
-		}
-		o.content++
-	}
+	contentPassed := checkQualityTargets(a.ctx, q, &o, func(t qualityTarget) error {
+		return qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout, a.ctx) })
+	})
 	labProgress.contentDone.Add(1)
+	if !contentPassed {
+		return false
+	}
 	labProgress.contentPass.Add(1)
 	o.stage = "stability_failed"
+	preferred := r.qualityProbeURL
 	for i := 0; i < q.RepeatCount; i++ {
-		if e := qualityWithClient(r, func(c *http.Client) error { return quality204(c, config.GlobalConfig.AliveTestUrl, a.ctx) }); e != nil {
-			o.failure = qualityError(e)
+		err := qualityWithClient(r, func(c *http.Client) error {
+			target, _, err := qualityAvailability(a.ctx, c, config.GlobalConfig.AliveTestUrl, preferred)
+			if err == nil {
+				preferred = target
+			}
+			return err
+		})
+		if err != nil {
+			o.failure = qualityError(err)
 			labProgress.stableDone.Add(1)
 			return false
 		}
@@ -636,7 +696,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body","secondary_enabled":a.quality.SecondaryURL!="", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "confirmation_mib":a.quality.ConfirmMiB, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body","secondary_enabled":a.quality.SecondaryURL!="", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "confirmation_mib":a.quality.ConfirmMiB, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "min_content_passes": a.quality.requiredContentPasses(), "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}

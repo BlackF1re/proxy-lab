@@ -54,12 +54,14 @@ type Result struct {
 	ExportEligible bool
 	LabName string
 	Latency       time.Duration
+	qualityProbeURL string
 }
 
 // aliveResult 存活检测通过的中间结果
 type aliveResult struct {
 	Proxy   map[string]any
 	Latency time.Duration
+	qualityProbeURL string
 }
 
 // ProxyChecker 处理代理检测的主要结构体
@@ -705,11 +707,14 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	started := time.Now()
 	var alive bool
 	var err error
+	var qualityProbeURL string
+	var latency time.Duration
 	if pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil {
-		err = quality204(httpClient.Client, config.GlobalConfig.AliveTestUrl, pc.stats.audit.ctx)
+		qualityProbeURL, latency, err = qualityAvailability(pc.stats.audit.ctx, httpClient.Client, config.GlobalConfig.AliveTestUrl, "")
 		alive = err == nil
 	} else {
 		alive, err = platform.CheckAlive(httpClient.Client)
+		latency = time.Since(started)
 	}
 	if err != nil {
 		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
@@ -723,12 +728,11 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return nil
 	}
 
-	latency := time.Since(started)
 	pc.stats.recordProbe(proxy, "")
 	if pc.stats != nil && pc.stats.audit != nil {
 		pc.stats.audit.latency(proxy, latency)
 	}
-	return &aliveResult{Proxy: proxy, Latency: latency}
+	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL}
 }
 
 // checkSpeed attaches a measurement when the speed test succeeds.
@@ -769,7 +773,7 @@ func (pc *ProxyChecker) checkSpeed(r *Result, speedTestURL string) {
 // 不会丢弃节点,不会修改 proxy["name"];检测结果写入 Result 的结构化字段。
 // Counter updates are owned by the caller (media pipeline worker).
 func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
-	res := &Result{Proxy: a.Proxy, Latency: a.Latency}
+	res := &Result{Proxy: a.Proxy, Latency: a.Latency, qualityProbeURL: a.qualityProbeURL}
 
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return res
@@ -1010,6 +1014,8 @@ func probeFailure(err error) string {
 	switch {
 	case strings.Contains(detail, "unexpected HTTP status:"):
 		return "http_status"
+	case strings.Contains(detail, "REALITY authentication failed"):
+		return "reality_authentication"
 	case strings.Contains(detail, "tls:") || strings.Contains(detail, "x509:"):
 		return "tls"
 	default:

@@ -150,6 +150,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 					local = make([]map[string]any, 0, len(proxyList))
 					for _, proxy := range proxyList {
 						normalizeConvertedURI(proxy)
+						enableEncryptedReality(proxy)
 						// 只测试指定协议
 						if t, ok := proxy["type"].(string); ok {
 							if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
@@ -178,12 +179,22 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				if !ok {
 					return
 				}
+				if !cached && config.GlobalConfig.SubUrlsGetUA == config.DefaultSubscriptionUserAgent &&
+					needsRealitySubscriptionVariant(proxyList) {
+					variant, err := fetchSubscription(ctx, url, realitySubscriptionUserAgent, 1)
+					if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
+						if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {
+							data = enriched
+						}
+					}
+				}
 				parsed[i] = true
 				rawCount = len(proxyList)
 				slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
 				local = make([]map[string]any, 0, len(proxyList))
 				for _, proxy := range proxyList {
 					if proxyMap, ok := proxy.(map[string]any); ok {
+						enableEncryptedReality(proxyMap)
 						if t, ok := proxyMap["type"].(string); ok {
 							// 只测试指定协议
 							if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
@@ -318,8 +329,18 @@ func GetDateFromSubs(subUrl string) ([]byte, error) {
 }
 
 func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
+	return fetchSubscription(ctx, subUrl, config.GlobalConfig.SubUrlsGetUA, max(1, config.GlobalConfig.SubUrlsReTry))
+}
+
+func subscriptionByteLimit() int {
+	if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" && os.Getenv("PROXY_LAB_LOW_MEMORY") != "1" {
+		return 32 * 1024 * 1024
+	}
+	return maxSubscriptionBytes
+}
+
+func fetchSubscription(ctx context.Context, subUrl, userAgent string, maxRetries int) ([]byte, error) {
 	if e:=validateSourceTransport(ctx,subUrl);e!=nil{return nil,e}
-	maxRetries := max(1,config.GlobalConfig.SubUrlsReTry)
 	// 重试间隔
 	retryInterval := config.GlobalConfig.SubUrlsRetryInterval
 	if retryInterval == 0 {
@@ -331,10 +352,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 		timeout = 10
 	}
 	var lastErr error
-	limit := maxSubscriptionBytes
-	if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" && os.Getenv("PROXY_LAB_LOW_MEMORY")!="1" {
-		limit = 32 * 1024 * 1024
-	}
+	limit := subscriptionByteLimit()
 
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -373,10 +391,10 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 			continue
 		}
 
-		if config.GlobalConfig.SubUrlsGetUA == "random" {
+		if userAgent == "random" {
 			req.Header.Set("User-Agent", convert.RandUserAgent())
 		} else {
-			req.Header.Set("User-Agent", config.GlobalConfig.SubUrlsGetUA)
+			req.Header.Set("User-Agent", userAgent)
 		}
 
 		resp, err := client.Do(req)
