@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 	"gopkg.in/yaml.v3"
@@ -13,8 +14,9 @@ import (
 const maxCandidateSpoolBytes = 128 << 20
 
 type candidateRecord struct {
-	offset int64
-	size   int
+	Offset int64
+	Size   int
+	ID     string
 }
 
 type candidateSpool struct {
@@ -28,7 +30,20 @@ type candidateSpool struct {
 	total      int
 }
 
-func newCandidateSpool() (*candidateSpool, error) {
+func newCandidateSpool(audits ...*sourceAudit) (*candidateSpool, error) {
+	if len(audits) != 0 && audits[0] != nil {
+		a := audits[0]
+		path := filepath.Join(a.dir, "queue.bin")
+		flags := os.O_CREATE | os.O_EXCL | os.O_RDWR
+		if a.checkpoint {
+			flags = os.O_RDONLY
+		}
+		file, err := os.OpenFile(path, flags, 0600)
+		if err != nil {
+			return nil, err
+		}
+		return &candidateSpool{audit: a, file: file, totals: make(map[string]int)}, nil
+	}
 	file, err := os.CreateTemp("", "subs-check-candidates-*")
 	if err != nil {
 		return nil, err
@@ -43,7 +58,9 @@ func newCandidateSpool() (*candidateSpool, error) {
 
 func (s *candidateSpool) close() {
 	s.file.Close()
-	_ = os.Remove(s.file.Name())
+	if s.audit == nil || !s.audit.checkpoint {
+		_ = os.Remove(s.file.Name())
+	}
 }
 
 func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error {
@@ -52,17 +69,24 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		var id string
 		if s.audit != nil {
-			if lowMemoryProfile() && len(s.audit.nodes)>=8192 && s.audit.nodes[proxyutils.ConfigID(node)]==nil{return fmt.Errorf("low-memory candidate budget exceeded (8192 unique candidates); select smaller source groups or use a desktop")}
-			s.audit.add(node)
+			id = proxyutils.ConfigID(node)
 			server,_:=node["server"].(string)
 			// Malformed input is counted separately and never enters the queue.
-			if server=="" || proxyutils.ConfigID(node)=="" {continue}
-		}
-		if !s.seen.Add(node) {
-			continue
-		}
-		if s.audit.deferPreviousFailure(node) {
+			if server == "" || id == "" {
+				s.audit.unidentified++
+				continue
+			}
+			known := s.audit.nodes[id] != nil
+			if lowMemoryProfile() && !known && len(s.audit.nodes) >= 8192 {
+				return fmt.Errorf("low-memory candidate budget exceeded (8192 unique candidates); select smaller source groups or use a desktop")
+			}
+			s.audit.addIdentified(node, server, id)
+			if known || s.audit.deferPreviousFailureID(id) {
+				continue
+			}
+		} else if !s.seen.Add(node) {
 			continue
 		}
 		data, err := yaml.Marshal(node)
@@ -79,10 +103,10 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 		if _, err := s.file.Write(data); err != nil {
 			return fmt.Errorf("не удалось записать очередь проверки: %w", err)
 		}
-		s.records = append(s.records, candidateRecord{offset: s.size, size: len(data)})
+		s.records = append(s.records, candidateRecord{Offset: s.size, Size: len(data), ID: id})
 		var priority uint8
 		if s.audit != nil {
-			if n := s.audit.nodes[proxyutils.ConfigID(node)]; n != nil {
+			if n := s.audit.nodes[id]; n != nil {
 				priority = n.priority
 			}
 		}
@@ -97,8 +121,8 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 
 func (s *candidateSpool) read(index int) (map[string]any, error) {
 	record := s.records[index]
-	data := make([]byte, record.size)
-	if _, err := s.file.ReadAt(data, record.offset); err != nil {
+	data := make([]byte, record.Size)
+	if _, err := s.file.ReadAt(data, record.Offset); err != nil {
 		return nil, fmt.Errorf("не удалось прочитать очередь проверки: %w", err)
 	}
 	var node map[string]any

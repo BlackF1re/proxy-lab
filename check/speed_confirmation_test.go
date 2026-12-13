@@ -61,6 +61,7 @@ func TestPrimarySpeedSelection(t *testing.T) {
 		{"short below threshold recovers", 19, 35, 1900, true, false},
 		{"short burst drops below threshold", 75, 12, 550, true, false},
 		{"long transfer alone", 13, 0, 3100, false, false},
+		{"long borderline transfer", 19, 23, 2300, true, false},
 		{"incomplete confirmation", 35, 0, 1200, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,7 +77,11 @@ func TestPrimarySpeedSelection(t *testing.T) {
 					}
 					return speedDetails{BodyMbps: tc.initialMbps, BodyMS: tc.initialMS, Bytes: n}, nil
 				case 2:
-					if target != endpoint+"?bytes=16777216" || n != 16<<20 {
+					confirmTarget, confirmBytes := endpoint+"?bytes=16777216", int64(16<<20)
+					if tc.initialMS >= 2000 {
+						confirmTarget, confirmBytes = endpoint+"?bytes=5242880", 5<<20
+					}
+					if target != confirmTarget || n != confirmBytes {
 						t.Fatalf("unexpected confirmation: %s, %d", target, n)
 					}
 					if tc.failConfirmation {

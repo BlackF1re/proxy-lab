@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -250,7 +251,7 @@ func qualityAvailability(ctx context.Context, c *http.Client, primary, preferred
 			targets[0], targets[1] = targets[1], targets[0]
 		}
 	}
-	var firstError error
+	var failures []error
 	for _, target := range targets {
 		if ctx != nil && ctx.Err() != nil {
 			return "", 0, ctx.Err()
@@ -260,11 +261,12 @@ func qualityAvailability(ctx context.Context, c *http.Client, primary, preferred
 		if err == nil {
 			return target, time.Since(start), nil
 		}
-		if firstError == nil {
-			firstError = err
-		}
+		failures = append(failures, err)
 	}
-	return "", 0, firstError
+	if len(failures) == 1 {
+		return "", 0, failures[0]
+	}
+	return "", 0, errors.Join(failures...)
 }
 
 func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, contexts ...context.Context) error {
@@ -473,8 +475,15 @@ func (a *sourceAudit) checkQuality(r *Result) {
 
 func (q *qualitySettings) primarySpeed(measure func(string, int64) (speedDetails, error)) (speedDetails, *speedDetails, error) {
 	initial, err := measure(q.LargeURL, int64(q.LargeMiB)<<20)
-	if err != nil || q.ConfirmMiB <= q.LargeMiB || initial.BodyMS >= 2000 {
+	if err != nil || q.ConfirmMiB <= q.LargeMiB {
 		return initial, nil, err
+	}
+	if initial.BodyMS >= 2000 {
+		if q.MinMbps <= 0 || math.Abs(initial.BodyMbps-q.MinMbps) > q.MinMbps*0.1 {
+			return initial, nil, nil
+		}
+		confirmation, err := measure(q.LargeURL, int64(q.LargeMiB)<<20)
+		return initial, &confirmation, err
 	}
 	target := sizedQualityURL(q.LargeURL, q.ConfirmMiB)
 	if target == q.LargeURL {

@@ -44,6 +44,7 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256",
 		"CREATE TABLE IF NOT EXISTS nodes(scope TEXT NOT NULL,id TEXT NOT NULL,config BLOB NOT NULL,last_check INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,failures INTEGER NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
+		"CREATE TABLE IF NOT EXISTS round_results(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,result BLOB NOT NULL,PRIMARY KEY(run,scope,id))",
 		"CREATE TABLE IF NOT EXISTS sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id,source))",
 		"CREATE TABLE IF NOT EXISTS source_cache(scope TEXT NOT NULL,id TEXT NOT NULL,body BLOB,updated INTEGER NOT NULL,failures INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,id))",
@@ -91,6 +92,12 @@ func labScope(c *LabControl) string {
 	return hex.EncodeToString(h[:])
 }
 func (s *labStore) close() { s.db.Close() }
+func (s *labStore) hasNodeHistory() (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE scope=?)
+		OR EXISTS(SELECT 1 FROM legacy_nodes WHERE scope=?)`, s.scope, s.scope).Scan(&exists)
+	return exists, err
+}
 func retryDelay(initial, limit, failures int) time.Duration {
 	n := initial
 	for i := 1; i < failures && n < limit; i++ {
@@ -107,7 +114,12 @@ func (s *labStore) due(id string, now time.Time) (bool, bool, error) {
 func (s *labStore) classify(id string, now time.Time) (bool, bool, uint8, error) {
 	var alive, failures int
 	var last int64
-	e := s.db.QueryRow("SELECT alive,failures,last_check FROM nodes WHERE scope=? AND id=?", s.scope, id).Scan(&alive, &failures, &last)
+	var stage string
+	e := s.db.QueryRow(`SELECT n.alive,n.failures,n.last_check,
+		CASE WHEN n.alive=1 THEN coalesce((SELECT json_extract(o.quality,'$.stage')
+		FROM observations o WHERE o.scope=n.scope AND o.id=n.id
+		ORDER BY o.checked DESC,o.rowid DESC LIMIT 1),'') ELSE '' END
+		FROM nodes n WHERE n.scope=? AND n.id=?`, s.scope, id).Scan(&alive, &failures, &last, &stage)
 	if e == sql.ErrNoRows {
 		return s.legacyClassify(id, now)
 	}
@@ -115,11 +127,6 @@ func (s *labStore) classify(id string, now time.Time) (bool, bool, uint8, error)
 		return true, false, 0, e
 	}
 	if alive != 0 {
-		var stage string
-		e = s.db.QueryRow("SELECT coalesce(json_extract(quality,'$.stage'),'') FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 1", s.scope, id).Scan(&stage)
-		if e != nil && e != sql.ErrNoRows {
-			return true, true, 1, e
-		}
 		if stage == "passed" {
 			return true, true, 2, nil
 		}
@@ -127,7 +134,7 @@ func (s *labStore) classify(id string, now time.Time) (bool, bool, uint8, error)
 	}
 	return !now.Before(time.Unix(last, 0).Add(retryDelay(s.initial, s.limit, failures))), true, 0, nil
 }
-func (s *labStore) probe(id string, p map[string]any, reason string, now time.Time) error {
+func (s *labStore) probe(id string, p map[string]any, reason string, now time.Time, latency ...int64) error {
 	if id == "" {
 		return nil
 	}
@@ -140,31 +147,21 @@ func (s *labStore) probe(id string, p map[string]any, reason string, now time.Ti
 	if reason == "" {
 		alive = 1
 	}
+	var ms int64
+	if len(latency) != 0 {
+		ms = latency[0]
+	}
 	tx, e := s.db.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
-	_, e = tx.Exec("INSERT INTO nodes(scope,id,config,last_check,alive,reason,failures) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET config=excluded.config,last_check=excluded.last_check,alive=excluded.alive,reason=excluded.reason,failures=CASE WHEN excluded.alive=1 THEN 0 ELSE nodes.failures+1 END,latency_ms=0", s.scope, id, raw, now.Unix(), alive, reason, 1-alive)
+	_, e = tx.Exec("INSERT INTO nodes(scope,id,config,last_check,alive,reason,failures,latency_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET config=excluded.config,last_check=excluded.last_check,alive=excluded.alive,reason=excluded.reason,failures=CASE WHEN excluded.alive=1 THEN 0 ELSE nodes.failures+1 END,latency_ms=excluded.latency_ms", s.scope, id, raw, now.Unix(), alive, reason, 1-alive, ms)
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec("INSERT INTO observations(scope,run,id,checked,alive,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(scope,run,id) DO UPDATE SET checked=excluded.checked,alive=excluded.alive,reason=excluded.reason", s.scope, s.run, id, now.Unix(), alive, reason)
+	_, e = tx.Exec("INSERT INTO observations(scope,run,id,checked,alive,reason,latency_ms) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,run,id) DO UPDATE SET checked=excluded.checked,alive=excluded.alive,reason=excluded.reason,latency_ms=excluded.latency_ms", s.scope, s.run, id, now.Unix(), alive, reason, ms)
 	if e != nil {
-		return e
-	}
-	return tx.Commit()
-}
-func (s *labStore) latency(id string, ms int64) error {
-	tx, e := s.db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if _, e = tx.Exec("UPDATE nodes SET latency_ms=? WHERE scope=? AND id=?", ms, s.scope, id); e != nil {
-		return e
-	}
-	if _, e = tx.Exec("UPDATE observations SET latency_ms=? WHERE scope=? AND run=? AND id=?", ms, s.scope, s.run, id); e != nil {
 		return e
 	}
 	return tx.Commit()
