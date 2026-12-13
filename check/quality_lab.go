@@ -275,6 +275,14 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	o := qualityOutcome{stage: "content_failed", country: r.Country, egressIP: r.IP}
 	id := proxyutils.ConfigID(r.Proxy)
 	defer func() { a.recordQuality(id, o) }()
+	if a.store!=nil && a.control!=nil && !a.control.ForceFull {
+		due,e:=a.store.qualityDue(id,time.Now(),a.control.QualityRetryMinutes,a.control.QualityRetryMaxMinutes)
+		if e!=nil {a.rememberStoreError(e)} else if !due {
+			o.stage="quality_deferred"
+			labProgress.qualityDeferred.Add(1)
+			return false
+		}
+	}
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
 	for _, t := range q.Targets {
 		start := time.Now()
@@ -604,7 +612,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids)-stages["quality_deferred"], "quality_deferred":stages["quality_deferred"], "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_metric":"body", "small_mib":a.quality.SmallMiB, "large_mib":a.quality.LargeMiB, "speed_histogram": histogram, "speed_statistics": summarizeThroughput(throughputs), "request_speed_histogram":requestHistogram, "request_speed_statistics":summarizeThroughput(requestThroughputs), "alive_countries":aliveCountries, "alive_egress_count":len(aliveEgress), "direct_baseline":a.baseline, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}

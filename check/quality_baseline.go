@@ -9,8 +9,7 @@ import (
 // the worker pools. It is informational, not an automatic acceptance rule.
 func (a *sourceAudit) measureBaseline() {
 	q:=a.quality
-	t:=http.DefaultTransport.(*http.Transport).Clone()
-	t.Proxy=nil
+	t:=&http.Transport{Proxy:nil,DisableKeepAlives:true,TLSHandshakeTimeout:10*time.Second}
 	defer t.CloseIdleConnections()
 	c:=&http.Client{Transport:t}
 	m,e:=qualitySpeedDetailed(c,q.LargeURL,int64(q.LargeMiB)<<20,time.Duration(q.TimeoutSeconds)*time.Second,a.ctx)

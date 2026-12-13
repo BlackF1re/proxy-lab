@@ -661,6 +661,7 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
+	if qualityModeFor(pc) && !isRemoteLabProxy(proxy) {pc.stats.recordProbe(proxy,"non_proxy_type");return nil}
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return &aliveResult{Proxy: proxy}
 	}
@@ -1139,3 +1140,13 @@ func (pc *ProxyClient) Close() {
 }
 
 func qualityModeFor(pc *ProxyChecker) bool {return pc.stats!=nil && pc.stats.audit!=nil && pc.stats.audit.quality!=nil}
+
+func isRemoteLabProxy(p map[string]any) bool {
+	t,ok:=p["type"].(string)
+	if !ok{return false}
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "", "direct","reject","reject-drop","dns","pass","compatible","selector","fallback","load-balance","url-test","relay":return false
+	}
+	server,ok:=p["server"].(string)
+	return ok && strings.TrimSpace(server)!=""
+}

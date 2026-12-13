@@ -34,10 +34,14 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   const page=await browser.newPage({viewport:{width:1440,height:960}});
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));
   await page.goto(base+"/admin");
+  assert.equal(await page.locator("#headerState").getAttribute("data-state"),"disarmed");
   assert.match(page.url(),/\/admin\/lab$/);
   await page.locator("#key").fill(key);
   await page.locator("#connect").click();
   await page.locator("#workspace").waitFor({state:"visible"});
+  await page.locator('#headerState[data-state="armed"]').waitFor();
+  await page.locator("#headerState").hover();
+  await page.locator("#runtimeTip").waitFor({state:"visible"});
   await page.locator('[data-tab="sources"]').click();
   await page.locator("#bulk").fill("https://example.com/test\nhttps://example.net/test");
   await page.locator("#addSources").click();
@@ -60,6 +64,10 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator('[data-tab="dash"]').click();
   await page.locator("#start").click();
   await waitFor(async()=>{const x=await api("lab/stats");return !x.checking&&x.runs.length>0},30000);
+  const run=(await api("lab/stats")).runs[0];
+  const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
+  assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0,2).toString(),"PK");
+  const unauthorized=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id));assert.equal(unauthorized.status,401);
   const db=await api("lab/database");assert.equal(db.known,1);assert.equal(db.observations,1);
   await page.locator('[data-tab="nodes"]').click();
   await page.locator("#nodeFilter").selectOption("all");

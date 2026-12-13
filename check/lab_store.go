@@ -382,7 +382,7 @@ func ReadLabNodeHistory(base string, c *LabControl, id string) (LabNodeHistory, 
 				Stage  string  `json:"stage"`
 				Speed  float64 `json:"large_mbps"`
 			}
-			if json.Unmarshal(raw, &q) == nil && q.Policy == policy && policy != "" && q.Stage != "" && q.Stage != "ready_speed" {
+			if json.Unmarshal(raw, &q) == nil && q.Policy == policy && policy != "" && q.Stage != "" && q.Stage != "ready_speed" && q.Stage!="quality_deferred" {
 				out.QualitySamples++
 				if q.Stage == "passed" {
 					out.QualityPassed++
@@ -420,10 +420,28 @@ func (s *labStore) rolling(id string, window int)(rollingScore,error){
 		if e=rows.Scan(&alive,&raw);e!=nil{return out,e}
 		if !alive{out.Samples++;continue}
 		var q struct{Policy string `json:"policy"`; Stage string `json:"stage"`; Speed float64 `json:"large_mbps"`}
-		if json.Unmarshal(raw,&q)!=nil||q.Policy!=s.policy||q.Stage==""||q.Stage=="ready_speed"{continue}
+		if json.Unmarshal(raw,&q)!=nil||q.Policy!=s.policy||q.Stage==""||(q.Stage=="ready_speed"||q.Stage=="quality_deferred"){continue}
 		out.Samples++;if q.Stage=="passed"{out.Passes++};if q.Speed>0{speeds=append(speeds,q.Speed)}
 	}
 	if e=rows.Err();e!=nil{return out,e}
 	if len(speeds)>0{sort.Float64s(speeds);i:=len(speeds)/2;out.Median=speeds[i];if len(speeds)%2==0{out.Median=(speeds[i-1]+speeds[i])/2}}
 	return out,nil
+}
+
+// A known failed quality test can be delayed without delaying a fresh primary
+// probe. A deferred result is not a new failed observation or an export pass.
+func (s *labStore) qualityDue(id string,now time.Time,initial,limit int)(bool,error){
+	rows,e:=s.db.Query("SELECT checked,json_extract(quality,'$.stage') FROM observations WHERE scope=? AND id=? AND run<>? AND json_extract(quality,'$.policy')=? AND json_extract(quality,'$.stage') NOT IN ('ready_speed','quality_deferred') ORDER BY checked DESC,rowid DESC LIMIT 32",s.scope,id,s.run,s.policy)
+	if e!=nil{return true,e};defer rows.Close()
+	var last int64
+	failures:=0
+	for rows.Next(){
+		var checked int64;var stage string
+		if e=rows.Scan(&checked,&stage);e!=nil{return true,e}
+		if stage=="passed"{break}
+		if failures==0{last=checked}
+		failures++
+	}
+	if e=rows.Err();e!=nil{return true,e}
+	return failures==0 || !now.Before(time.Unix(last,0).Add(retryDelay(initial,limit,failures))),nil
 }

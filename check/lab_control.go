@@ -35,6 +35,8 @@ type LabControl struct {
 	SourceRefreshMinutes int `json:"source_refresh_minutes"`
 	SourceRetryMinutes int `json:"source_retry_minutes"`
 	SourceRetryMaxMinutes int `json:"source_retry_max_minutes"`
+	QualityRetryMinutes int `json:"quality_retry_minutes"`
+	QualityRetryMaxMinutes int `json:"quality_retry_max_minutes"`
 }
 type labProfile struct {
 	Name         string   `json:"name"`
@@ -156,6 +158,9 @@ func ValidateLabControl(c *LabControl) error {
 	if c.SourceRefreshMinutes < 5 || c.SourceRefreshMinutes > 10080 || c.SourceRetryMinutes < 5 || c.SourceRetryMaxMinutes < c.SourceRetryMinutes || c.SourceRetryMaxMinutes > 10080 {
 		return fmt.Errorf("invalid source refresh or retry interval")
 	}
+	if c.QualityRetryMinutes == 0 {c.QualityRetryMinutes=30}
+	if c.QualityRetryMaxMinutes == 0 {c.QualityRetryMaxMinutes=360}
+	if c.QualityRetryMinutes<5 || c.QualityRetryMaxMinutes<c.QualityRetryMinutes || c.QualityRetryMaxMinutes>10080 {return fmt.Errorf("invalid quality retry interval")}
 	if c.InputMode != "" && c.InputMode != "local" && c.InputMode != "subscriptions" {
 		return fmt.Errorf("invalid input mode")
 	}
@@ -253,6 +258,7 @@ func ReadLabControl() (*LabControl, error) {
 }
 
 type labCounters struct {
+	qualityDeferred atomic.Uint64
 	started, parsed, unique, scheduled                                                           atomic.Uint64
 	contentDone, contentPass, stableDone, stablePass, smallDone, smallPass, largeDone, largePass atomic.Uint64
 }
@@ -260,13 +266,13 @@ type labCounters struct {
 var labProgress labCounters
 
 func resetLabProgress() {
-	for _, p := range []*atomic.Uint64{&labProgress.parsed, &labProgress.unique, &labProgress.scheduled, &labProgress.contentDone, &labProgress.contentPass, &labProgress.stableDone, &labProgress.stablePass, &labProgress.smallDone, &labProgress.smallPass, &labProgress.largeDone, &labProgress.largePass} {
+	for _, p := range []*atomic.Uint64{&labProgress.qualityDeferred, &labProgress.parsed, &labProgress.unique, &labProgress.scheduled, &labProgress.contentDone, &labProgress.contentPass, &labProgress.stableDone, &labProgress.stablePass, &labProgress.smallDone, &labProgress.smallPass, &labProgress.largeDone, &labProgress.largePass} {
 		p.Store(0)
 	}
 	labProgress.started.Store(uint64(time.Now().Unix()))
 }
 func LabProgress() map[string]uint64 {
-	return map[string]uint64{"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
+	return map[string]uint64{"quality_deferred":labProgress.qualityDeferred.Load(),"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
 }
 
 func lowMemoryProfile()bool{return os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"}

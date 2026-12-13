@@ -537,5 +537,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(a.dir, "status.json"), data, 0600)
+	if err=os.WriteFile(filepath.Join(a.dir,"status.json"),data,0600);err!=nil{return err}
+	if state!="complete" && roundErr==nil {return fmt.Errorf("check did not produce a complete identified report")}
+	return nil
 }
