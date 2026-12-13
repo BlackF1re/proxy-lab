@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+umask 077
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+. /lib/functions.sh
+if ! group_exists proxylab; then
+ ! grep -Eq '^[^:]+:[^:]*:998:' /etc/group || exit 1
+ group_add proxylab 998
+fi
+if ! id proxylab >/dev/null 2>&1; then
+ ! grep -Eq '^[^:]+:[^:]*:998:' /etc/passwd || exit 1
+ user_add proxylab 998 998
+fi
+test "$(id -u proxylab)" = 998 && test "$(id -g proxylab)" = 998
+[ -e /etc/config/proxy-lab ] || cp /usr/share/proxy-lab/settings /etc/config/proxy-lab
+# Deliberately do not enable or start on a fresh install.

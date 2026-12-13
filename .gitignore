@@ -1,7 +1,10 @@
 *.exe
 /proxy-lab
 /config.yaml
-/config/
+/config/config.yaml
+/config/quality.json
+/config/lab-control.json
+/config/reports/
 /lab-control.json
 /quality.json
 /reports/

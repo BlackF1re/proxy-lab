@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+if /etc/init.d/proxy-lab enabled; then /etc/init.d/proxy-lab restart; fi

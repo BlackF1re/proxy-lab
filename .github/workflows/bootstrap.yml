@@ -1,0 +1,41 @@
+name: Import standalone source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/bootstrap.yml', 'tools/import-source.sh', 'tools/standalone.py', 'tools/ui-translations.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: standalone-import
+  cancel-in-progress: false
+jobs:
+  materialize:
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.import.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Materialize the pinned source and commit it
+        id: import
+        run: |
+          set -euo pipefail
+          if [[ ! -f go.mod ]]; then
+            bash tools/import-source.sh
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -A
+            git commit -m 'Import standalone Proxy Lab sources and preserve upstream license'
+            git push origin HEAD:main
+          fi
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: materialize
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.materialize.outputs.ref }}
+      publish: true

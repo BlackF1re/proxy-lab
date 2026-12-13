@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+umask 077
+fail(){ echo "proxy-lab: $*" >&2; exit 1; }
+mount="$(uci -q get proxy-lab.main.mount)"
+root="$(uci -q get proxy-lab.main.directory)"
+mem="$(uci -q get proxy-lab.main.memory_mib)"
+workers="$(uci -q get proxy-lab.main.workers)"
+case "$mount" in /*) ;; *) fail "invalid mount";; esac
+case "$root" in "$mount"/*) ;; *) fail "directory must be on configured mount";; esac
+case "$mem:$workers" in *[!0-9:]*) fail "invalid limits";; esac
+test "$mem" -ge 64 && test "$mem" -le 2048 || fail "memory limit outside 64–2048 MiB"
+test "$workers" -ge 1 && test "$workers" -le 16 || fail "workers outside 1–16"
+awk -v m="$mount" '$2==m && ($3=="ext4" || $3=="f2fs" || $3=="btrfs" || $3=="xfs") {ok=1} END{exit !ok}' /proc/mounts || fail "persistent mount not ready"
+test "$(id -u proxylab)" = 998 && test "$(id -g proxylab)" = 998 || fail "dedicated account required"
+[ -e "$root" ] || mkdir -m0755 "$root"
+test "$(find "$root" -maxdepth 0 -type d -user 0 -perm 0755 -print)" = "$root" || fail "unsafe root"
+state="$root/state"
+bin="$root/package/proxy-lab"
+payload=/usr/share/proxy-lab
+mkdir -p "$root/package"
+test "$(find "$root/package" -maxdepth 0 -type d -user 0 -print)" = "$root/package" || fail "unsafe package directory"
+chmod 0755 "$root/package"
+digest="$(cat "$payload/binary.sha256")"
+if [ ! -f "$bin" ] || ! printf '%s  %s\n' "$digest" "$bin" | sha256sum -c -s; then
+ pending="$(mktemp "$root/package/.binary.XXXXXX")"
+ trap 'rm -f "$pending"' EXIT
+ gzip -dc "$payload/proxy-lab.gz" > "$pending"
+ printf '%s  %s\n' "$digest" "$pending" | sha256sum -c -s || fail "binary integrity failure"
+ chmod 0755 "$pending"; mv -f "$pending" "$bin"
+fi
+if [ ! -e "$state" ]; then
+ mkdir -m0700 "$state" "$state/tmp"
+ key="$(hexdump -n 32 -ve '1/1 "%02x"' /dev/urandom)"
+ test "${#key}" = 64 || fail "could not generate key"
+ cat > "$state/config.yaml" <<EOF
+listen-port: "127.0.0.1:18299"
+enable-web-ui: true
+api-key: "$key"
+concurrent: $workers
+media-concurrent: 2
+speed-concurrent: 1
+sub-urls-concurrent: 1
+sub-urls-timeout: 30
+timeout: 8000
+alive-test-url: "https://cp.cloudflare.com/generate_204"
+save-method: local
+output-dir: "$state/output"
+sub-urls: []
+sub-urls-remote: []
+dns:
+  enable: false
+EOF
+ chown -R proxylab:proxylab "$state"
+fi
+test "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" || fail "unsafe state directory"
+grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
+grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
+cg=/sys/fs/cgroup/proxy-lab
+mkdir -p "$cg"
+echo $((mem*1048576)) > "$cg/memory.max"
+echo 0 > "$cg/memory.swap.max"
+test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.swap.max")" = 0 || fail "memory limit not set"
+/usr/libexec/proxy-lab-guard
+cd "$state"
+echo 0 > "$cg/cgroup.procs"
+exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 GOMAXPROCS=2 PROXY_LAB_LOW_MEMORY=1 TMPDIR="$state/tmp" LOG_LEVEL=info \
+ nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$state/config.yaml"

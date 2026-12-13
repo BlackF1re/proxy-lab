@@ -46,6 +46,7 @@ p.write_text(s)
 p=Path("app/standalone.go");s=p.read_text();s=s.replace('if e=os.MkdirAll(dir,0700);e!=nil{return e}','if e=os.MkdirAll(dir,0700);e!=nil{return e}')
 p.write_text(s)
 PY
+rm tools/templates/*.go
 go get modernc.org/sqlite@v1.39.1 github.com/mattn/go-sqlite3@v1.14.32
 go mod tidy
 gofmt -w $(find app assets check config export proxy save utils -name '*.go') main.go init.go
