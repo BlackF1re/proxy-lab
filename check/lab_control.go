@@ -152,19 +152,24 @@ func ValidateLabControl(c *LabControl) error {
 	}
 	if c.AliveWorkers == 0 {
 		c.AliveWorkers = 32
+		if lowMemoryProfile(){c.AliveWorkers=4}
 	}
 	if c.FetchWorkers == 0 {
 		c.FetchWorkers = 6
+		if lowMemoryProfile(){c.FetchWorkers=1}
 	}
 	if c.ContentWorkers == 0 {
 		c.ContentWorkers = 16
+		if lowMemoryProfile(){c.ContentWorkers=2}
 	}
 	if c.SpeedWorkers == 0 {
 		c.SpeedWorkers = 2
+		if lowMemoryProfile(){c.SpeedWorkers=1}
 	}
 	if c.AliveWorkers < 1 || c.AliveWorkers > 128 || c.FetchWorkers < 1 || c.FetchWorkers > 16 || c.ContentWorkers < 1 || c.ContentWorkers > 32 || c.SpeedWorkers < 1 || c.SpeedWorkers > 8 {
 		return fmt.Errorf("invalid worker limits")
 	}
+	if lowMemoryProfile() && (c.AliveWorkers>16||c.FetchWorkers>2||c.ContentWorkers>4||c.SpeedWorkers>1){return fmt.Errorf("low-memory profile: maximum workers 16/2/4/1 (availability/fetch/content/speed)")}
 	if c.Sources != nil {
 		if len(*c.Sources) > 20000 {
 			return fmt.Errorf("too many sources")
@@ -254,3 +259,5 @@ func resetLabProgress() {
 func LabProgress() map[string]uint64 {
 	return map[string]uint64{"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
 }
+
+func lowMemoryProfile()bool{return os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"}

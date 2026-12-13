@@ -20,13 +20,16 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: proxy-lab-ci-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
 jobs:
   test:
     name: Native tests · ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-14]
+        os: [ubuntu-24.04, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -125,7 +128,7 @@ jobs:
           exit $LASTEXITCODE
   release:
     name: Publish verified release
-    if: inputs.publish == true && github.ref == 'refs/heads/main'
+    if: (inputs.publish == true || github.event_name == 'push') && github.ref == 'refs/heads/main'
     needs: [test, binary, browser]
     runs-on: ubuntu-24.04
     permissions:

@@ -53,6 +53,7 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 			return err
 		}
 		if s.audit != nil {
+			if lowMemoryProfile() && len(s.audit.nodes)>=8192 && s.audit.nodes[proxyutils.ConfigID(node)]==nil{return fmt.Errorf("low-memory candidate budget exceeded (8192 unique candidates); select smaller source groups or use a desktop")}
 			s.audit.add(node)
 		}
 		if !s.seen.Add(node) {
@@ -66,7 +67,7 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 			return errors.New("не удалось подготовить конфигурацию к проверке")
 		}
 		limit := int64(maxCandidateSpoolBytes)
-		if s.audit != nil {
+		if s.audit != nil && !lowMemoryProfile() {
 			limit = 2 << 30
 		}
 		if s.size+int64(len(data)) > limit {

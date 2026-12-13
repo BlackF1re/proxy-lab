@@ -344,7 +344,7 @@ func (pc *ProxyChecker) runCandidates(ctx context.Context, cancel context.Cancel
 	// Channels sized to each stage's concurrency to keep buffering bounded.
 	aliveIn := make(chan aliveTask, aliveConcurrency)
 	mediaBuffer, speedBuffer := mediaConcurrency, speedConcurrency
-	if qualityMode {
+	if qualityMode && !lowMemoryProfile() {
 		mediaBuffer = max(mediaBuffer, 256)
 		speedBuffer = max(speedBuffer, 128)
 	}

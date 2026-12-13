@@ -306,7 +306,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 	}
 	var lastErr error
 	limit := maxSubscriptionBytes
-	if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" {
+	if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" && os.Getenv("PROXY_LAB_LOW_MEMORY")!="1" {
 		limit = 32 * 1024 * 1024
 	}
 

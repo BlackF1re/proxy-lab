@@ -41,7 +41,7 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	db.SetMaxOpenConns(1)
 	fail := func(err error) (*labStore, error) { db.Close(); return nil, err }
 	for _, s := range []string{
-		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL",
+		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256",
 		"CREATE TABLE IF NOT EXISTS nodes(scope TEXT NOT NULL,id TEXT NOT NULL,config BLOB NOT NULL,last_check INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,failures INTEGER NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
 		"CREATE TABLE IF NOT EXISTS sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id))",
@@ -311,6 +311,8 @@ func labQualityPolicy(c *LabControl) string {
 	q.NameTemplate = ""
 	q.PreferredCountries = nil
 	q.Profiles = nil
+	q.QualityWindow=0
+	q.QualityMinPasses=0
 	raw, _ := json.Marshal(q)
 	h := sha256.Sum256(raw)
 	return hex.EncodeToString(h[:])
@@ -401,4 +403,24 @@ func ReadLabNodeHistory(base string, c *LabControl, id string) (LabNodeHistory, 
 		}
 	}
 	return out, nil
+}
+
+type rollingScore struct{Samples,Passes int; Median float64}
+func (s *labStore) rolling(id string, window int)(rollingScore,error){
+	var out rollingScore
+	rows,e:=s.db.Query("SELECT alive,quality FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 100",s.scope,id)
+	if e!=nil{return out,e};defer rows.Close()
+	var speeds []float64
+	for rows.Next(){
+		if out.Samples>=window{break}
+		var alive bool;var raw []byte
+		if e=rows.Scan(&alive,&raw);e!=nil{return out,e}
+		if !alive{out.Samples++;continue}
+		var q struct{Policy string `json:"policy"`; Stage string `json:"stage"`; Speed float64 `json:"large_mbps"`}
+		if json.Unmarshal(raw,&q)!=nil||q.Policy!=s.policy||q.Stage==""||q.Stage=="ready_speed"{continue}
+		out.Samples++;if q.Stage=="passed"{out.Passes++};if q.Speed>0{speeds=append(speeds,q.Speed)}
+	}
+	if e=rows.Err();e!=nil{return out,e}
+	if len(speeds)>0{sort.Float64s(speeds);i:=len(speeds)/2;out.Median=speeds[i];if len(speeds)%2==0{out.Median=(speeds[i-1]+speeds[i])/2}}
+	return out,nil
 }

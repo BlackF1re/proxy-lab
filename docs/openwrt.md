@@ -23,3 +23,5 @@ ssh -L 18299:127.0.0.1:18299 root@ROUTER
 Open http://127.0.0.1:18299/admin and read the key locally in `/mnt/storage/proxy-lab/state/config.yaml`. Do not expose the panel publicly. Upgrades preserve data and restart only an enabled service. Removing the package leaves state intact.
 
 The raw release APKs use a temporary build key; install from the trusted feed rather than trusting that temporary key. Actual router capacity must be validated before a large run.
+
+The low-memory profile bounds candidate metadata to 8,192 unique configurations per round, decompressed subscriptions to 4 MiB, and uses small pipeline buffers. Oversized candidate rounds fail explicitly without silently publishing a partial result. Split huge catalogs or use a desktop until disk-backed streaming rounds have been validated. This is a resource guard, not a claim that a million-node round fits into 96 MiB.

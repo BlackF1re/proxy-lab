@@ -41,6 +41,8 @@ type qualitySettings struct {
 	NameTemplate       string          `json:"name_template"`
 	PreferredCountries []string        `json:"preferred_countries"`
 	Profiles           []labProfile    `json:"profiles"`
+	QualityWindow int `json:"quality_window,omitempty"`
+	QualityMinPasses int `json:"quality_min_passes,omitempty"`
 }
 type qualityOutcome struct {
 	stage                        string
@@ -74,6 +76,8 @@ func loadQualitySettings(path string) (*qualitySettings, error) {
 	return validateQuality(&q)
 }
 func validateQuality(q *qualitySettings) (*qualitySettings, error) {
+	if q.QualityWindow==0{q.QualityWindow=1};if q.QualityMinPasses==0{q.QualityMinPasses=1}
+	if q.QualityWindow<1||q.QualityWindow>10||q.QualityMinPasses<1||q.QualityMinPasses>q.QualityWindow{return nil,fmt.Errorf("invalid rolling quality rule")}
 	if q.RepeatCount == 0 {
 		q.RepeatCount = 2
 	}
@@ -423,7 +427,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		}
 		return strconv.FormatFloat(x, 'f', 3, 64)
 	}
-	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification"}, func(write func([]string) error) error {
+	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible"}, func(write func([]string) error) error {
 		for _, id := range ids {
 			o := a.qualityResults[id]
 			r, ok := byID[id]
@@ -455,7 +459,17 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 				histogram[idx]++
 			}
-			if o.stage == "passed" && ok && n != nil && n.alive {
+			score:=rollingScore{}
+			eligible:=false
+			// Current availability, content and completed throughput remain mandatory.
+			// A single slow but completed measurement may be retained by a rolling policy.
+			if ok && n!=nil && n.alive && (o.stage=="passed"||o.stage=="slow"||o.stage=="slow_secondary"){
+				if a.quality.QualityWindow<=1{score=rollingScore{Samples:1,Median:o.large};if o.stage=="passed"{score.Passes=1}}else if a.store!=nil{
+					var e error;score,e=a.store.rolling(id,a.quality.QualityWindow);if e!=nil{return e}
+				}
+				eligible=score.Samples>=a.quality.QualityWindow && score.Passes>=a.quality.QualityMinPasses
+			}
+			if eligible {
 				p := make(map[string]any, len(r.Proxy))
 				for k, v := range r.Proxy {
 					if k != "sub_url" && k != "sub_tag" {
@@ -496,7 +510,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 				}
 			}
 			details, _ := json.Marshal(o.targets)
-			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState}); err != nil {
+			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState,strconv.Itoa(score.Samples),strconv.Itoa(score.Passes),f(score.Median),strconv.FormatBool(eligible)}); err != nil {
 				return err
 			}
 		}
@@ -557,7 +571,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 			}
 		}
 	}
-	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": len(good), "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": stages["passed"], "exported":len(good),"quality_window":a.quality.QualityWindow,"quality_min_passes":a.quality.QualityMinPasses, "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
 	if e != nil {
 		return e
 	}

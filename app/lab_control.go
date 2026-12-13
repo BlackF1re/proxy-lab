@@ -185,8 +185,9 @@ func (app *App) publishLab(c *gin.Context) {
 	var q struct {
 		Complete bool `json:"complete"`
 		Passed   int  `json:"quality_passed"`
+		Exported *int `json:"exported"`
 	}
-	if !ok || json.Unmarshal(raw, &q) != nil || !q.Complete || q.Passed < 1 {
+	if !ok || json.Unmarshal(raw, &q) != nil || !q.Complete || (q.Exported!=nil&&*q.Exported<1) || (q.Exported==nil&&q.Passed<1) {
 		c.JSON(409, gin.H{"error": "Публикация пустого или неполного пула запрещена"})
 		return
 	}
