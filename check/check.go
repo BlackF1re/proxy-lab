@@ -78,6 +78,7 @@ var Progress atomic.Uint32
 var Available atomic.Uint32
 var ProxyCount atomic.Uint32
 var TotalBytes atomic.Uint64
+var TotalSentBytes atomic.Uint64
 var Phase atomic.Uint32 // 0=idle, 1=pipeline running
 
 // Pipeline-wide live counters. These are 0 when idle and reflect
@@ -213,11 +214,12 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	Phase.Store(0)
 
 	TotalBytes.Store(0)
+	TotalSentBytes.Store(0)
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	defer installPhaseCancel(cancel)()
-	if audit!=nil {audit.ctx=ctx}
+	if audit!=nil {audit.ctx=ctx;ctx=proxyutils.WithLabSourceBytes(ctx,func(n int){audit.sourceBodyBytes.Add(uint64(n))})}
 	spool, err := newCandidateSpool()
 	if err != nil {
 		return nil, fmt.Errorf("не удалось создать очередь проверки: %w", err)
@@ -1010,6 +1012,7 @@ func probeFailure(err error) string {
 type statsConn struct {
 	net.Conn
 	bytesRead *uint64
+	bytesWritten *uint64
 	bucket    *ratelimit.Bucket
 }
 
@@ -1025,11 +1028,14 @@ func (c *statsConn) Read(b []byte) (n int, err error) {
 	return n, err
 }
 
+func(c *statsConn)Write(b []byte)(int,error){n,e:=c.Conn.Write(b);if c.bytesWritten!=nil{atomic.AddUint64(c.bytesWritten,uint64(n))};return n,e}
+
 // CreateClient creates and returns an http.Client with a Close function
 type ProxyClient struct {
 	*http.Client
 	proxy     constant.Proxy
 	BytesRead *uint64
+	BytesWritten *uint64
 
 	ctx    context.Context // done on Close, stops watchdog
 	cancel context.CancelFunc
@@ -1049,7 +1055,7 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 		return nil
 	}
 
-	var bytesRead uint64
+	var bytesRead,bytesWritten uint64
 	baseTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
@@ -1070,6 +1076,7 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 			return &statsConn{
 				Conn:      conn,
 				bytesRead: &bytesRead,
+				bytesWritten:&bytesWritten,
 				bucket:    Bucket,
 			}, nil
 		},
@@ -1084,6 +1091,7 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 		},
 		proxy:     proxy,
 		BytesRead: &bytesRead,
+		BytesWritten:&bytesWritten,
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -1157,6 +1165,7 @@ func (pc *ProxyClient) Close() {
 	if pc.BytesRead != nil {
 		TotalBytes.Add(atomic.LoadUint64(pc.BytesRead))
 	}
+	if pc.BytesWritten!=nil{TotalSentBytes.Add(atomic.LoadUint64(pc.BytesWritten))}
 }
 
 func qualityModeFor(pc *ProxyChecker) bool {return pc.stats!=nil && pc.stats.audit!=nil && pc.stats.audit.quality!=nil}

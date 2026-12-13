@@ -392,6 +392,7 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 			return nil, errSubscriptionTooLarge
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+		recordLabSourceBytes(ctx,len(body))
 		resp.Body.Close()
 		if err != nil {
 			lastErr = fmt.Errorf("Read response: %w", err)

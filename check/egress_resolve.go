@@ -17,15 +17,18 @@ func normalizeEgress(v egressObservation) egressObservation {
  if e!=nil || ip.Zone()!="" || !publicEgress(ip.Unmap().String()) {return egressObservation{}}
  v.IP=ip.Unmap().String()
  v.Country=strings.ToUpper(strings.TrimSpace(v.Country))
- if len(v.Country)!=2 || v.Country=="XX" || v.Country[0]<'A' || v.Country[0]>'Z' || v.Country[1]<'A' || v.Country[1]>'Z' {v.Country=""}
+ if len(v.Country)!=2 || (v.Country=="XX"||v.Country=="ZZ") || v.Country[0]<'A' || v.Country[0]>'Z' || v.Country[1]<'A' || v.Country[1]>'Z' {v.Country=""}
  v.ASN=strings.Trim(v.ASN,"\" ")
  if v.ASN=="null" || v.ASN=="0" {v.ASN=""}
  if v.ASN!=""&&!strings.HasPrefix(v.ASN,"AS"){v.ASN="AS"+v.ASN}
  return v
 }
 func readEgress(ctx context.Context,c *http.Client,provider string) egressObservation {
- endpoint:=map[string]string{"ip.sb":"https://api.ip.sb/geoip","ifconfig.co":"https://ifconfig.co/json","cloudflare":"https://cp.cloudflare.com/cdn-cgi/trace"}[provider]
- resp,e:=qualityRequest(c,endpoint,4*time.Second,ctx)
+ endpoint:=map[string]string{"ip.sb":"https://api.ip.sb/geoip","ifconfig.co":"https://ifconfig.co/json","cloudflare":"https://cp.cloudflare.com/cdn-cgi/trace","ipify":"https://api64.ipify.org?format=json"}[provider]
+ return readEgressURL(ctx,c,provider,endpoint)
+}
+func readEgressURL(ctx context.Context,c *http.Client,provider,endpoint string)egressObservation{
+ resp,e:=qualityRequest(c,endpoint,3*time.Second,ctx)
  if e!=nil{return egressObservation{}}
  defer resp.Body.Close()
  if resp.StatusCode!=200{return egressObservation{}}
@@ -62,7 +65,7 @@ func combineEgress(obs []egressObservation)(primary egressObservation,otherIP,st
 }
 func resolveEgress(ctx context.Context,c *http.Client)(egressObservation,string,string){
  if ctx==nil{ctx=context.Background()}
- ctx,cancel:=context.WithTimeout(ctx,9*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(ctx,14*time.Second);defer cancel()
  var obs []egressObservation
  for _,p:=range []string{"ip.sb","cloudflare","ifconfig.co"}{
   if ctx.Err()!=nil{break}
@@ -70,5 +73,33 @@ func resolveEgress(ctx context.Context,c *http.Client)(egressObservation,string,
   v,_,state:=combineEgress(obs)
   if v.IP!=""&&v.Country!=""&&v.ASN!=""&&state=="match"{break}
  }
- return combineEgress(obs)
+ v,other,state:=combineEgress(obs)
+ if v.IP==""&&ctx.Err()==nil{
+  obs=append(obs,readEgress(ctx,c,"ipify"))
+  v,other,state=combineEgress(obs)
+ }
+ if v.IP!=""&&v.Country==""&&ctx.Err()==nil{
+  x:=readEgressURL(ctx,c,"ip.sb","https://api.ip.sb/geoip/"+v.IP)
+  if x.IP==v.IP&&x.Country!=""{v.Country=x.Country;v.Provider=x.Provider;if v.ASN==""{v.ASN=x.ASN}}
+ }
+ return v,other,state
+}
+
+// Share current-round metadata across identical observed egress IPs.
+func reconcileEgress(results []Result){
+ type choice struct{country,provider,asn string;rank int;conflict bool}
+ best:=map[string]choice{}
+ for _,r:=range results{
+  if r.IP==""||r.Country==""{continue}
+  rank:=map[string]int{"ip.sb":3,"cloudflare":2,"ifconfig.co":1}[r.EgressProvider]
+  x,ok:=best[r.IP];conflict:=x.conflict||(ok&&x.country!=r.Country)
+  if !ok||rank>x.rank||(rank==x.rank&&r.Country<x.country){x=choice{country:r.Country,provider:r.EgressProvider,asn:r.EgressASN,rank:rank}}
+  if x.asn==""{x.asn=r.EgressASN};x.conflict=conflict;best[r.IP]=x
+ }
+ for i:=range results{
+  r:=&results[i];x,ok:=best[r.IP];if !ok{continue}
+  if x.conflict&&r.EgressState!="different"{r.EgressState="country_conflict"}
+  r.Country=x.country;r.EgressProvider=x.provider
+  if r.EgressASN==""{r.EgressASN=x.asn}
+ }
 }

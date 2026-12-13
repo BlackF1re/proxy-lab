@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/config"
@@ -51,6 +52,7 @@ type sourceAudit struct {
 	baseline map[string]any
 	qualityComplete bool
 	timing [5]stageTiming
+	sourceBodyBytes atomic.Uint64
 }
 
 func newSourceAudit(base string) (*sourceAudit, error) {
@@ -377,6 +379,17 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if a.storeErr != nil {
 		return fmt.Errorf("persistent result storage: %w", a.storeErr)
 	}
+	if a.quality!=nil && roundErr==nil {
+		reconcileEgress(results)
+		for _,r:=range results{
+			id:=proxyutils.ConfigID(r.Proxy)
+			o,ok:=a.qualityResults[id];if !ok{continue}
+			if o.country==r.Country&&o.geoProvider==r.EgressProvider&&o.asn==r.EgressASN&&o.egressState==r.EgressState{continue}
+			o.country,o.geoProvider,o.asn,o.egressState=r.Country,r.EgressProvider,r.EgressASN,r.EgressState
+			a.qualityResults[id]=o
+			if a.store!=nil{if e:=a.store.quality(id,o);e!=nil{return e}}
+		}
+	}
 	for _, r := range results {
 		if n := a.nodes[proxyutils.ConfigID(r.Proxy)]; n != nil {
 			n.latency = r.Latency.Milliseconds()
@@ -535,7 +548,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if roundErr != nil || checked+deferred != len(ids) || (a.quality!=nil && !a.qualityComplete) {
 		state = "incomplete"
 	}
-	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus, "proxy_received_bytes":TotalBytes.Load(), "timings":a.timings()}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus, "proxy_received_bytes":TotalBytes.Load(),"proxy_sent_bytes":TotalSentBytes.Load(),"source_body_bytes":a.sourceBodyBytes.Load(), "timings":a.timings()}, "", "  ")
 	if err != nil {
 		return err
 	}

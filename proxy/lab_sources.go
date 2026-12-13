@@ -41,3 +41,7 @@ func WithLabSourceCache(ctx context.Context, cache LabSourceCache) context.Conte
 func labSourceCache(ctx context.Context) LabSourceCache {
 	v,_:=ctx.Value(labSourceCacheKey{}).(LabSourceCache);return v
 }
+
+type labSourceBytesKey struct{}
+func WithLabSourceBytes(ctx context.Context,record func(int))context.Context{return context.WithValue(ctx,labSourceBytesKey{},record)}
+func recordLabSourceBytes(ctx context.Context,n int){if f,ok:=ctx.Value(labSourceBytesKey{}).(func(int));ok{f(n)}}
