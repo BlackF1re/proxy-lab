@@ -229,6 +229,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 		if audit.control.Sources != nil {
 			ctx = proxyutils.WithLabSources(ctx, *audit.control.Sources, audit.control.FetchWorkers)
 		}
+		if audit.store!=nil {ctx=proxyutils.WithLabSourceCache(ctx,&sourceCache{store:audit.store,control:audit.control})}
 	}
 	if audit != nil && audit.quality != nil && config.GlobalConfig.SaveMethod != "local" {
 		return nil, fmt.Errorf("quality lab requires save-method: local; use explicit quality publication")

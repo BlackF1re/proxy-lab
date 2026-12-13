@@ -59,6 +59,10 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	}
 
 	parsed := make([]bool, len(subUrls))
+	cache := labSourceCache(ctx)
+	var cacheErr error
+	var cacheMu sync.Mutex
+	rememberCacheErr := func(e error) { if e!=nil {cacheMu.Lock(); if cacheErr==nil {cacheErr=e}; cacheMu.Unlock()} }
 	// Release each window after writing its candidates. Preserve source order.
 	concurrency := labFetchConcurrency(ctx, config.GlobalConfig.SubUrlsConcurrent)
 	if concurrency <= 0 {
@@ -81,6 +85,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				url := e.url
 				status := "invalid_format"
 				rawCount := 0
+				var data []byte
+				var err error
+				cached, deferred, attempted := false,false,false
 				defer func() {
 					if parsed[i] {
 						status = "ok"
@@ -88,11 +95,21 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 							status = "empty"
 						}
 					}
+					if cached && parsed[i] && len(buckets[slot])>0 {status="cached"}
+					if cache!=nil && ctx.Err()==nil && (attempted || (cached && !parsed[i])) {
+						rememberCacheErr(cache.Record(url,data,status))
+					}
 					for _, audit := range audits {
 						audit(url, status, rawCount)
 					}
 				}()
-				data, err := getSubscription(ctx, url)
+				if cache!=nil {
+					data,deferred,err=cache.Lookup(url)
+					if err!=nil {rememberCacheErr(err);status="cache_error";return}
+					if deferred {status="deferred_source_failure";return}
+					cached=data!=nil
+				}
+				if !cached {attempted=true;data,err=getSubscription(ctx,url)}
 				if err != nil {
 					reason := "download_failed"
 					if strings.Contains(err.Error(), "HTTP status: 404") {
@@ -188,6 +205,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			}(subEntry{url: utils.WarpUrl(subUrl.url), source: subUrl.source})
 		}
 		wg.Wait()
+		if cacheErr!=nil {return fmt.Errorf("source cache: %w",cacheErr)}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -293,7 +311,7 @@ func GetDateFromSubs(subUrl string) ([]byte, error) {
 }
 
 func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
-	maxRetries := config.GlobalConfig.SubUrlsReTry
+	maxRetries := max(1,config.GlobalConfig.SubUrlsReTry)
 	// 重试间隔
 	retryInterval := config.GlobalConfig.SubUrlsRetryInterval
 	if retryInterval == 0 {
@@ -360,6 +378,8 @@ func getSubscription(ctx context.Context, subUrl string) ([]byte, error) {
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
 			lastErr = fmt.Errorf("HTTP status: %d", resp.StatusCode)
+			// Missing or rate-limited sources are retried on a later cycle.
+			if resp.StatusCode==404 || resp.StatusCode==410 || resp.StatusCode==429 {return nil,lastErr}
 			continue
 		}
 

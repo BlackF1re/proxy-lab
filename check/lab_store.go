@@ -46,6 +46,8 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
 		"CREATE TABLE IF NOT EXISTS sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id,source))",
+		"CREATE TABLE IF NOT EXISTS source_cache(scope TEXT NOT NULL,id TEXT NOT NULL,body BLOB,updated INTEGER NOT NULL,failures INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,id))",
+		"CREATE INDEX IF NOT EXISTS source_cache_age ON source_cache(updated)",
 		"CREATE INDEX IF NOT EXISTS observations_time ON observations(scope,checked)",
 		"CREATE INDEX IF NOT EXISTS observations_node ON observations(scope,id,checked DESC)",
 		"CREATE TABLE IF NOT EXISTS legacy_imports(scope TEXT PRIMARY KEY, digest TEXT NOT NULL, finished INTEGER NOT NULL, total INTEGER NOT NULL, alive INTEGER NOT NULL)",

@@ -27,3 +27,17 @@ func labFetchConcurrency(ctx context.Context, fallback int) int {
 	}
 	return fallback
 }
+
+// LabSourceCache stores only successful subscription bodies and retry metadata.
+// A cached body is parsed again, then its nodes are checked normally.
+type LabSourceCache interface {
+	Lookup(raw string) (body []byte, deferred bool, err error)
+	Record(raw string, body []byte, status string) error
+}
+type labSourceCacheKey struct{}
+func WithLabSourceCache(ctx context.Context, cache LabSourceCache) context.Context {
+	return context.WithValue(ctx,labSourceCacheKey{},cache)
+}
+func labSourceCache(ctx context.Context) LabSourceCache {
+	v,_:=ctx.Value(labSourceCacheKey{}).(LabSourceCache);return v
+}
