@@ -1,0 +1,11 @@
+*.exe
+/proxy-lab
+/config.yaml
+/config/
+/lab-control.json
+/quality.json
+/reports/
+/output/
+/dist/
+*.sqlite*
+*.log
