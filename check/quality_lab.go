@@ -300,6 +300,7 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 			return false
 		}
 	}
+	labProgress.qualityReady.Add(1)
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
 	for _, t := range q.Targets {
 		start := time.Now()

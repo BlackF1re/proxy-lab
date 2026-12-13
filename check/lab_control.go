@@ -261,6 +261,7 @@ func ReadLabControl() (*LabControl, error) {
 }
 
 type labCounters struct {
+	sourceTotal,sourceDone,sourceOK,sourceCached,sourceDeferred,sourceReady,queueReady,forceFull,qualityEnabled,geoDone,geoPass,qualityReady,finished,exported,outcome atomic.Uint64
 	qualityDeferred atomic.Uint64
 	started, parsed, unique, scheduled                                                           atomic.Uint64
 	contentDone, contentPass, stableDone, stablePass, smallDone, smallPass, largeDone, largePass atomic.Uint64
@@ -269,13 +270,17 @@ type labCounters struct {
 var labProgress labCounters
 
 func resetLabProgress() {
-	for _, p := range []*atomic.Uint64{&labProgress.qualityDeferred, &labProgress.parsed, &labProgress.unique, &labProgress.scheduled, &labProgress.contentDone, &labProgress.contentPass, &labProgress.stableDone, &labProgress.stablePass, &labProgress.smallDone, &labProgress.smallPass, &labProgress.largeDone, &labProgress.largePass} {
+	for _, p := range []*atomic.Uint64{&labProgress.sourceTotal,&labProgress.sourceDone,&labProgress.sourceOK,&labProgress.sourceCached,&labProgress.sourceDeferred,&labProgress.sourceReady,&labProgress.queueReady,&labProgress.forceFull,&labProgress.qualityEnabled,&labProgress.geoDone,&labProgress.geoPass,&labProgress.qualityReady,&labProgress.finished,&labProgress.exported,&labProgress.outcome, &labProgress.qualityDeferred, &labProgress.parsed, &labProgress.unique, &labProgress.scheduled, &labProgress.contentDone, &labProgress.contentPass, &labProgress.stableDone, &labProgress.stablePass, &labProgress.smallDone, &labProgress.smallPass, &labProgress.largeDone, &labProgress.largePass} {
 		p.Store(0)
 	}
 	labProgress.started.Store(uint64(time.Now().Unix()))
 }
 func LabProgress() map[string]uint64 {
-	return map[string]uint64{"quality_deferred":labProgress.qualityDeferred.Load(),"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
+	return map[string]uint64{"source_total":labProgress.sourceTotal.Load(),"source_done":labProgress.sourceDone.Load(),"source_ok":labProgress.sourceOK.Load(),"source_cached":labProgress.sourceCached.Load(),"source_deferred":labProgress.sourceDeferred.Load(),"source_ready":labProgress.sourceReady.Load(),"queue_ready":labProgress.queueReady.Load(),"force_full":labProgress.forceFull.Load(),"quality_enabled":labProgress.qualityEnabled.Load(),"geo_done":labProgress.geoDone.Load(),"geo_pass":labProgress.geoPass.Load(),"quality_ready":labProgress.qualityReady.Load(),"finished":labProgress.finished.Load(),"exported":labProgress.exported.Load(),"outcome":labProgress.outcome.Load(), "quality_deferred":labProgress.qualityDeferred.Load(),"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
 }
 
 func lowMemoryProfile()bool{return os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"}
+
+// FinishLabProgress records the result only after the output saver has returned.
+// Outcome 1 = saved, 2 = failed, 3 = stopped or nothing due.
+func FinishLabProgress(count int,outcome uint64){labProgress.exported.Store(uint64(max(0,count)));labProgress.outcome.Store(outcome);labProgress.finished.Store(uint64(time.Now().Unix()))}

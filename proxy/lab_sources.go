@@ -73,3 +73,7 @@ func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request
   return nil
  }
 }
+
+type labSourceCountKey struct{}
+func WithLabSourceCount(ctx context.Context,record func(int))context.Context{return context.WithValue(ctx,labSourceCountKey{},record)}
+func recordLabSourceCount(ctx context.Context,n int){if f,ok:=ctx.Value(labSourceCountKey{}).(func(int));ok{f(n)}}

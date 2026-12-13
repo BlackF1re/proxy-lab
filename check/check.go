@@ -229,6 +229,9 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	local := os.Getenv("SUB_CHECK_LOCAL_INPUT")
 	if audit != nil && audit.control != nil {
 		ctx=proxyutils.WithLabSourceTransport(ctx,audit.control.AllowHTTPSource)
+		if audit.control.ForceFull{labProgress.forceFull.Store(1)}
+		if audit.quality!=nil{labProgress.qualityEnabled.Store(1)}
+		ctx=proxyutils.WithLabSourceCount(ctx,func(n int){labProgress.sourceTotal.Store(uint64(n))})
 		if audit.control.InputMode == "subscriptions" {
 			local = ""
 		}
@@ -245,6 +248,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	}
 	fetchStarted:=time.Now()
 	if local != "" && audit != nil {
+		labProgress.sourceTotal.Store(1)
 		nodes, err := loadQualityInput(local)
 		if err != nil {
 			return nil, err
@@ -270,7 +274,11 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 			return nil, fmt.Errorf("не удалось загрузить узлы: %w", err)
 		}
 	}
-	if audit!=nil {audit.timing[4].record(fetchStarted)}
+	if audit!=nil {audit.timing[4].record(fetchStarted);labProgress.sourceReady.Store(1)}
+	labProgress.parsed.Store(uint64(spool.total))
+	if audit!=nil{labProgress.unique.Store(uint64(len(audit.nodes)))}
+	labProgress.scheduled.Store(uint64(len(spool.records)))
+	labProgress.queueReady.Store(1)
 	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
 	if audit!=nil && len(spool.records)==0 {
 		if len(audit.nodes)>0 {return nil,ErrNoCandidatesDue}
@@ -609,7 +617,7 @@ func (pc *ProxyChecker) startMediaWorkers(
 				}
 				started:=time.Now()
 				res := pc.checkMedia(entry.a)
-				if pc.stats!=nil&&pc.stats.audit!=nil{pc.stats.audit.timing[1].record(started)}
+				if pc.stats!=nil&&pc.stats.audit!=nil{pc.stats.audit.timing[1].record(started);if res!=nil&&res.Country!=""&&res.Country!="XX"&&res.Country!="ZZ"{labProgress.geoPass.Add(1)};labProgress.geoDone.Add(1)}
 				MediaDone.Add(1)
 				if res == nil || (!qualityModeFor(pc) && !MatchesFilter(*res, patterns)) {
 					continue

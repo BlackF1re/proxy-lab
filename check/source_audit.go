@@ -94,6 +94,10 @@ func (a *sourceAudit) source(raw, status string, count int) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if status=="ok"||status=="cached"||status=="empty"{labProgress.sourceOK.Add(1)}
+	if status=="cached"{labProgress.sourceCached.Add(1)}
+	if status=="deferred_source_failure"{labProgress.sourceDeferred.Add(1)}
+	labProgress.sourceDone.Add(1)
 	id := sourceID(raw)
 	display := raw
 	if u, err := url.Parse(raw); err == nil {
@@ -548,7 +552,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if roundErr != nil || checked+deferred != len(ids) || (a.quality!=nil && !a.qualityComplete) {
 		state = "incomplete"
 	}
-	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus, "force_full":a.control!=nil&&a.control.ForceFull,"allow_http_sources":a.control!=nil&&a.control.AllowHTTPSource, "proxy_received_bytes":TotalBytes.Load(),"proxy_sent_bytes":TotalSentBytes.Load(),"source_body_bytes":a.sourceBodyBytes.Load(), "timings":a.timings()}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"state": state, "started": a.start, "finished": time.Now(), "sources": len(sids), "unique": len(ids), "checked": checked, "deferred_previous_failure": deferred, "alive": alive, "speed_measured": measured, "fast": fast, "unidentified": a.unidentified, "invalid_input":a.unidentified, "fast_min_KiB_s": 250, "fast_max_latency_ms": 1500, "parsed": parsed, "failure_reasons": failures, "protocols": protocols, "latency_histogram": latencyHistogram, "source_status": sourceStatus, "progress":LabProgress(), "force_full":a.control!=nil&&a.control.ForceFull,"allow_http_sources":a.control!=nil&&a.control.AllowHTTPSource, "proxy_received_bytes":TotalBytes.Load(),"proxy_sent_bytes":TotalSentBytes.Load(),"source_body_bytes":a.sourceBodyBytes.Load(), "timings":a.timings()}, "", "  ")
 	if err != nil {
 		return err
 	}

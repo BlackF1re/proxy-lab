@@ -54,6 +54,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 
 	// 解析本地与远程订阅清单
 	subUrls, localNum, remoteNum := resolveLabSubUrls(ctx)
+	recordLabSourceCount(ctx,len(subUrls))
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
 	if len(config.GlobalConfig.NodeType) > 0 {

@@ -235,6 +235,7 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 	run.Stats = &check.RoundStats{}
 	nodeCount, err := app.checkProxies(ctx,run.Stats)
 	run.Finish(nodeCount, err)
+	if os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {outcome:=uint64(1);if err!=nil{outcome=2;if errors.Is(err,context.Canceled)||errors.Is(err,check.ErrNoCandidatesDue)||errors.Is(err,proxyutils.ErrSourcesDeferred){outcome=3}};check.FinishLabProgress(nodeCount,outcome)}
 	if err != nil {
 		if errors.Is(err,context.Canceled) || errors.Is(err,check.ErrNoCandidatesDue) || errors.Is(err,proxyutils.ErrSourcesDeferred) {
 			slog.Info("Check stopped or no work currently due")
