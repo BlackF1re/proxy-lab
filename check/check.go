@@ -47,6 +47,7 @@ type Result struct {
 	IP            string
 	IPRisk        string
 	Country       string
+	EgressASN, EgressOtherIP, EgressState, EgressProvider string
 	Speed         int // KB/s
 	SpeedMeasured bool
 	QualityPassed bool
@@ -239,6 +240,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	if audit != nil && audit.quality != nil && config.GlobalConfig.SaveMethod != "local" {
 		return nil, fmt.Errorf("quality lab requires save-method: local; use explicit quality publication")
 	}
+	fetchStarted:=time.Now()
 	if local != "" && audit != nil {
 		nodes, err := loadQualityInput(local)
 		if err != nil {
@@ -265,6 +267,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 			return nil, fmt.Errorf("не удалось загрузить узлы: %w", err)
 		}
 	}
+	if audit!=nil {audit.timing[4].record(fetchStarted)}
 	if audit!=nil && audit.quality!=nil && audit.quality.DirectBaseline && ctx.Err()==nil {audit.measureBaseline()}
 	if audit!=nil && len(spool.records)==0 {
 		if len(audit.nodes)>0 {return nil,ErrNoCandidatesDue}
@@ -557,7 +560,9 @@ func (pc *ProxyChecker) startAliveWorkers(ctx context.Context, n int, in <-chan 
 				if ctx.Err() != nil {
 					return
 				}
+				started:=time.Now()
 				r := pc.checkAlive(t.proxy)
+				if pc.stats!=nil&&pc.stats.audit!=nil{pc.stats.audit.timing[0].record(started)}
 				pc.incrementProgress()
 				if r == nil {
 					continue
@@ -599,14 +604,19 @@ func (pc *ProxyChecker) startMediaWorkers(
 				if ctx.Err() != nil {
 					return
 				}
+				started:=time.Now()
 				res := pc.checkMedia(entry.a)
+				if pc.stats!=nil&&pc.stats.audit!=nil{pc.stats.audit.timing[1].record(started)}
 				MediaDone.Add(1)
 				if res == nil || (!qualityModeFor(pc) && !MatchesFilter(*res, patterns)) {
 					continue
 				}
 				FilterPassed.Add(1)
 				if pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil {
-					if !pc.stats.audit.prepareQuality(res) {
+					started:=time.Now()
+					prepared:=pc.stats.audit.prepareQuality(res)
+					pc.stats.audit.timing[2].record(started)
+					if !prepared {
 						// Content/stability failures stay in the alive output
 						// without taking a scarce bandwidth worker.
 						collectOut <- pipelineItem{idx: entry.idx, r: *res}
@@ -649,7 +659,9 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 				if ctx.Err() != nil {
 					return
 				}
+				started:=time.Now()
 				pc.checkSpeed(&item.r, speedTestURL)
+				if pc.stats!=nil&&pc.stats.audit!=nil{pc.stats.audit.timing[3].record(started)}
 				SpeedDone.Add(1)
 				if (pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil && item.r.QualityPassed) ||
 					((pc.stats == nil || pc.stats.audit == nil || pc.stats.audit.quality == nil) && item.r.SpeedMeasured && item.r.Speed >= config.GlobalConfig.MinSpeed) {
@@ -689,6 +701,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		alive, err = platform.CheckAlive(httpClient.Client)
 	}
 	if err != nil {
+		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
 		reason := probeFailure(err)
 		pc.stats.recordProbe(proxy, reason)
 		slog.Debug("Не пройдена проверка доступности", "reason", reason)
@@ -699,8 +712,8 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return nil
 	}
 
-	pc.stats.recordProbe(proxy, "")
 	latency := time.Since(started)
+	pc.stats.recordProbe(proxy, "")
 	if pc.stats != nil && pc.stats.audit != nil {
 		pc.stats.audit.latency(proxy, latency)
 	}
@@ -757,7 +770,11 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 	}
 	defer httpClient.Close()
 
-	res.Country, res.IP = proxyutils.GetProxyCountry(httpClient.Client)
+	if qualityModeFor(pc) {
+		v,other,state:=resolveEgress(pc.stats.audit.ctx,httpClient.Client)
+		res.Country,res.IP,res.EgressASN,res.EgressProvider=v.Country,v.IP,v.ASN,v.Provider
+		res.EgressOtherIP,res.EgressState=other,state
+	} else {res.Country, res.IP = proxyutils.GetProxyCountry(httpClient.Client)}
 	if config.GlobalConfig.MediaCheck {
 		mediaTimeout := config.GlobalConfig.MediaCheckTimeout
 		if mediaTimeout <= 0 {

@@ -147,7 +147,7 @@ func (s *labStore) latency(id string, ms int64) error {
 	return tx.Commit()
 }
 func (s *labStore) quality(id string, o qualityOutcome) error {
-	raw, e := json.Marshal(map[string]any{"policy": s.policy, "stage": o.stage, "content": o.content, "repeats": o.repeats, "small_mbps": o.small, "large_mbps": o.large, "header_ms": o.ttfbMS, "body_mbps": o.bodyMbps, "total_mbps":o.totalMbps, "secondary_total_mbps":o.secondaryTotal, "speed_metric":"body", "targets": o.targets, "failure": o.failure, "primary_mbps": o.primary, "secondary_mbps": o.secondary, "country": o.country, "egress_ip": o.egressIP, "independent_egress": o.verifiedIP, "asn": o.asn, "egress_verification": o.egressState})
+	raw, e := json.Marshal(map[string]any{"policy": s.policy, "stage": o.stage, "content": o.content, "repeats": o.repeats, "small_mbps": o.small, "large_mbps": o.large, "header_ms": o.ttfbMS, "body_mbps": o.bodyMbps, "total_mbps":o.totalMbps, "secondary_total_mbps":o.secondaryTotal, "speed_metric":"body", "body_duration_ms":o.transferMS,"body_bytes":o.transferBytes,"confirmation_mbps":o.confirmMbps,"geo_provider":o.geoProvider, "targets": o.targets, "failure": o.failure, "primary_mbps": o.primary, "secondary_mbps": o.secondary, "country": o.country, "egress_ip": o.egressIP, "independent_egress": o.verifiedIP, "asn": o.asn, "egress_verification": o.egressState})
 	if e != nil {
 		return e
 	}

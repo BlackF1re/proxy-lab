@@ -19,6 +19,8 @@ type speedDetails struct {
 	TotalMbps float64 `json:"total_mbps"`
 	BodyMbps float64 `json:"body_mbps"`
 	HeaderMS int64 `json:"header_ms"`
+	BodyMS int64 `json:"body_ms"`
+	Bytes int64 `json:"bytes"`
 }
 
 func qualityError(e error) string {
@@ -59,6 +61,7 @@ func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout tim
 		return m, fmt.Errorf("unexpected speed response")
 	}
 	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
+	m.Bytes=n
 	if e != nil {
 		return m, e
 	}
@@ -66,6 +69,7 @@ func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout tim
 		return m, fmt.Errorf("incomplete speed payload")
 	}
 	end := time.Now()
+	m.BodyMS=end.Sub(headers).Milliseconds()
 	m.TotalMbps = float64(n) * 8 / end.Sub(start).Seconds() / 1e6
 	m.BodyMbps = float64(n) * 8 / max(end.Sub(headers).Seconds(), 0.000001) / 1e6
 	return m, nil
