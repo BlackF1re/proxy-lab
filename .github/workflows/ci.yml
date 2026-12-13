@@ -87,8 +87,7 @@ jobs:
         env:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user
+          bash packaging/install-ci-qemu.sh qemu-user
           "qemu-${TARGET_ARCH/mipsle/mipsel}" "dist/check-storage.test" -test.run 'TestLabStoreRecovery|TestLegacyImport'
           rm dist/check-storage.test
       - name: Package OpenWrt APK
@@ -103,8 +102,7 @@ jobs:
         if: matrix.apk == 'aarch64_cortex-a53'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user-static
+          bash packaging/install-ci-qemu.sh qemu-user-static
           sudo systemctl restart systemd-binfmt
           # OpenWrt labels this image linux/aarch64_generic, not linux/arm64.
           # binfmt executes the actual ARM64 ELF irrespective of the image label.
