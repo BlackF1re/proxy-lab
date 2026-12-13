@@ -22,6 +22,8 @@ For an OpenWrt device, use the [BlackF1re APK feed](https://github.com/BlackF1re
 
 New quality settings require two of the three default content targets to pass. Set the minimum to `0` to require every configured target. The standard HTTPS 204 availability probe has a fallback endpoint.
 
+Quality checks download a fixed-size payload through each proxy from the Cloudflare Speed Test endpoint by default. The Mbps threshold uses the time spent receiving the complete response body. When confirmation is enabled and the initial download takes under two seconds, the larger download determines the primary rate. The report also includes the full request time and the speed test's stage, so an unavailable node, a failed download and a measured rate below the threshold have distinct outcomes.
+
 ## Build
 
 Go 1.27.5: `CGO_ENABLED=0 go build -tags=headless -trimpath -o proxy-lab .`. See CI for supported targets and native SQLite builds. No old source checkout is needed after the one-time migration.

@@ -689,7 +689,10 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
-	if pc.stats!=nil && pc.stats.audit!=nil && !isRemoteLabProxy(proxy) {pc.stats.recordProbe(proxy,"non_proxy_type");return nil}
+	if !isRemoteLabProxy(proxy) {
+		pc.stats.recordProbe(proxy, "non_proxy_type")
+		return nil
+	}
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return &aliveResult{Proxy: proxy}
 	}
@@ -709,15 +712,21 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	var err error
 	var qualityProbeURL string
 	var latency time.Duration
-	if pc.stats != nil && pc.stats.audit != nil && pc.stats.audit.quality != nil {
-		qualityProbeURL, latency, err = qualityAvailability(pc.stats.audit.ctx, httpClient.Client, config.GlobalConfig.AliveTestUrl, "")
+	var probeCtx context.Context
+	if pc.stats != nil && pc.stats.audit != nil {
+		probeCtx = pc.stats.audit.ctx
+	}
+	if qualityModeFor(pc) || config.GlobalConfig.AliveTestUrl == config.DefaultAliveTestURL {
+		qualityProbeURL, latency, err = qualityAvailability(probeCtx, httpClient.Client, config.GlobalConfig.AliveTestUrl, "")
 		alive = err == nil
 	} else {
 		alive, err = platform.CheckAlive(httpClient.Client)
 		latency = time.Since(started)
 	}
 	if err != nil {
-		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
+		if probeCtx != nil && probeCtx.Err() != nil {
+			return nil
+		}
 		reason := probeFailure(err)
 		pc.stats.recordProbe(proxy, reason)
 		slog.Debug("Не пройдена проверка доступности", "reason", reason)

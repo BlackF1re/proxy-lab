@@ -152,10 +152,10 @@ func TestQualityRejectsFalsePositive(t *testing.T) {
 	if qualityContent(c, g, time.Second) == nil {
 		t.Fatal("accepted wrong hash")
 	}
-	if _, e := qualitySpeed(c, s.URL+"/short", 1<<20, time.Second); e == nil {
+	if _, e := qualitySpeedDetailed(c, s.URL+"/short", 1<<20, time.Second); e == nil {
 		t.Fatal("accepted partial speed payload")
 	}
-	if v, e := qualitySpeed(c, s.URL+"/short", 5, time.Second); e != nil || v <= 0 {
+	if v, e := qualitySpeedDetailed(c, s.URL+"/short", 5, time.Second); e != nil || v.BodyMbps <= 0 {
 		t.Fatalf("valid speed: %v %v", v, e)
 	}
 }

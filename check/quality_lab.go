@@ -281,22 +281,6 @@ func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, cont
 	}
 	return nil
 }
-func qualitySpeed(c *http.Client, target string, size int64, timeout time.Duration) (float64, error) {
-	start := time.Now()
-	r, e := qualityRequest(c, target, timeout)
-	if e != nil {
-		return 0, e
-	}
-	defer r.Body.Close()
-	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) {
-		return 0, fmt.Errorf("unexpected speed response")
-	}
-	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
-	if e != nil || n != size {
-		return 0, fmt.Errorf("incomplete speed payload")
-	}
-	return float64(n) * 8 / time.Since(start).Seconds() / 1e6, nil
-}
 func qualityWithClient(r *Result, f func(*http.Client) error) error {
 	c := CreateClient(r.Proxy)
 	if c == nil {
@@ -417,43 +401,36 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	}
 	labProgress.smallPass.Add(1)
 	o.stage = "speed_large_failed"
-	e = qualityWithClient(r, func(c *http.Client) error {
-		m, e := qualitySpeedDetailed(c, q.LargeURL, int64(q.LargeMiB)<<20, timeout, a.ctx)
-		o.large = m.BodyMbps
-		o.totalMbps = m.TotalMbps
-		o.ttfbMS = m.HeaderMS
-		o.bodyMbps = m.BodyMbps
-		o.transferMS=m.BodyMS
-		o.transferBytes=m.Bytes
-		if e != nil {
-			o.failure = qualityError(e)
-		}
-		return e
+	initial, confirmation, e := q.primarySpeed(func(target string, size int64) (speedDetails, error) {
+		var result speedDetails
+		err := qualityWithClient(r, func(c *http.Client) error {
+			var err error
+			result, err = qualitySpeedDetailed(c, target, size, timeout, a.ctx)
+			return err
+		})
+		return result, err
 	})
+	o.large, o.bodyMbps, o.totalMbps = initial.BodyMbps, initial.BodyMbps, initial.TotalMbps
+	o.ttfbMS, o.transferMS, o.transferBytes = initial.HeaderMS, initial.BodyMS, initial.Bytes
 	defer labProgress.largeDone.Add(1)
+	if confirmation != nil {
+		o.stage = "confirmation_failed"
+		o.large, o.confirmMbps, o.confirmTotalMbps = confirmation.BodyMbps, confirmation.BodyMbps, confirmation.TotalMbps
+		o.confirmMS, o.confirmBytes = confirmation.BodyMS, confirmation.Bytes
+	}
 	if e != nil {
+		o.failure = qualityError(e)
 		return
 	}
 	r.SpeedMeasured = true
 	r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
-	o.stage = "slow"
 	o.primary = o.large
 	if o.large < q.MinMbps {
+		o.stage = "slow"
+		if o.confirmBytes > 0 {
+			o.stage = "slow_confirmation"
+		}
 		return
-	}
-	// Confirm short successful transfers using a larger supported payload.
-	if q.ConfirmMiB>q.LargeMiB && o.transferMS<2000 && sizedQualityURL(q.LargeURL,q.ConfirmMiB)!=q.LargeURL {
-		o.stage="confirmation_failed"
-		e=qualityWithClient(r,func(c *http.Client)error{
-			m,e:=qualitySpeedDetailed(c,sizedQualityURL(q.LargeURL,q.ConfirmMiB),int64(q.ConfirmMiB)<<20,timeout,a.ctx)
-			o.confirmMbps=m.BodyMbps;o.confirmTotalMbps=m.TotalMbps;o.confirmMS=m.BodyMS;o.confirmBytes=m.Bytes
-			if e==nil{o.large=min(o.large,m.BodyMbps)}
-			return e
-		})
-		if e!=nil{o.failure=qualityError(e);return}
-		r.Speed=int(math.Round(o.large*1e6/8/1024))
-		o.primary=o.large
-		if o.large<q.MinMbps{o.stage="slow_confirmation";return}
 	}
 	if q.SecondaryURL != "" {
 		o.stage = "secondary_speed_failed"
@@ -482,6 +459,19 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	r.QualityPassed = true
 	labProgress.largePass.Add(1)
 
+}
+
+func (q *qualitySettings) primarySpeed(measure func(string, int64) (speedDetails, error)) (speedDetails, *speedDetails, error) {
+	initial, err := measure(q.LargeURL, int64(q.LargeMiB)<<20)
+	if err != nil || q.ConfirmMiB <= q.LargeMiB || initial.BodyMS >= 2000 {
+		return initial, nil, err
+	}
+	target := sizedQualityURL(q.LargeURL, q.ConfirmMiB)
+	if target == q.LargeURL {
+		return initial, nil, nil
+	}
+	confirmation, err := measure(target, int64(q.ConfirmMiB)<<20)
+	return initial, &confirmation, err
 }
 
 func publicEgress(raw string) bool {

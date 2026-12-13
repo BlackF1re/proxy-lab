@@ -12,6 +12,12 @@ func (a *sourceAudit) measureBaseline() {
 	t:=&http.Transport{Proxy:nil,DisableKeepAlives:true,TLSHandshakeTimeout:10*time.Second}
 	defer t.CloseIdleConnections()
 	c:=&http.Client{Transport:t}
-	m,e:=qualitySpeedDetailed(c,q.LargeURL,int64(q.LargeMiB)<<20,time.Duration(q.TimeoutSeconds)*time.Second,a.ctx)
+	timeout := time.Duration(q.TimeoutSeconds) * time.Second
+	m, confirmation, e := q.primarySpeed(func(target string, size int64) (speedDetails, error) {
+		return qualitySpeedDetailed(c, target, size, timeout, a.ctx)
+	})
+	if confirmation != nil {
+		m = *confirmation
+	}
 	a.baseline=map[string]any{"ok":e==nil,"body_mbps":m.BodyMbps,"total_mbps":m.TotalMbps,"header_ms":m.HeaderMS,"body_bytes":m.Bytes,"body_duration_ms":m.BodyMS,"failure":qualityError(e)}
 }

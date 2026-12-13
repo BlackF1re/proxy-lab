@@ -319,7 +319,7 @@ func labQualityPolicy(c *LabControl) string {
 	q.QualityMinPasses=0
 	q.DirectBaseline=false
 	raw, _ := json.Marshal(q)
-	h := sha256.Sum256(append([]byte("body-v1:"),raw...))
+	h := sha256.Sum256(append([]byte("body-v2:"),raw...))
 	return hex.EncodeToString(h[:])
 }
 
