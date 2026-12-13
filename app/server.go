@@ -117,7 +117,7 @@ func (app *App) newRouter() (*gin.Engine, error) {
 
 		// API路由
 		api := router.Group("/api")
-		api.Use(app.authMiddleware(config.GlobalConfig.APIKey)) // 添加认证中间件
+		api.Use(app.authMiddleware(config.GlobalConfig.APIKey,config.GlobalConfig.ListenPort)) // 添加认证中间件
 		{
 			// 配置相关API
 			api.GET("/config", app.getConfig)
@@ -253,10 +253,10 @@ func (app *App) disableExport(c *gin.Context) {
 }
 
 // authMiddleware API认证中间件
-func (app *App) authMiddleware(key string) gin.HandlerFunc {
+func (app *App) authMiddleware(key string, binds ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey := c.GetHeader("X-API-Key")
-		if subtle.ConstantTimeCompare([]byte(apiKey), []byte(key)) != 1 {
+		if (key=="" || subtle.ConstantTimeCompare([]byte(apiKey), []byte(key)) != 1) && !(len(binds)>0 && localBrowserRequest(c.Request,binds[0])) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": uiMessage(c,"Invalid API key","Неверный ключ API")})
 			return
 		}
