@@ -23,8 +23,9 @@ for arch in x86_64 aarch64_cortex-a53 arm_cortex-a7_neon-vfpv4 mipsel_24kc mips_
 done
 sha256sum "${zips[@]}" "${apks[@]}" > SHA256SUMS
 assets=( "${zips[@]}" "${apks[@]}" SHA256SUMS )
-err="$(mktemp)"
-trap 'rm -f "$err"' EXIT
+scratch="$(mktemp -d)"
+err="$scratch/error"
+trap 'rm -rf "$scratch"' EXIT
 # Create a lightweight tag explicitly, only from the verified current main commit.
 # Never move or overwrite a tag.
 if ref="$(gh api "repos/$repo/git/ref/tags/$tag" 2>"$err")"; then
@@ -63,8 +64,21 @@ if [[ "$draft" == true ]]; then
   [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" == "$sha" ]] || { echo "::notice::main advanced; keeping verified draft unpublished"; exit 0; }
   gh release edit "$tag" --repo "$repo" --draft=false --latest
 else
-  # Published releases are immutable to this workflow.
-  verify_assets
+  # Rebuilding the same commit can produce different bytes (temporary APK key,
+  # timestamps). Verify the published manifest against GitHub asset digests
+  # instead of comparing with a new build. Never overwrite published assets.
+  remote="$(gh api "repos/$repo/releases/$id/assets?per_page=100")"
+  [[ "$(jq 'length' <<<"$remote")" -eq ${#assets[@]} ]] || fail "Unexpected release asset count"
+  gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$scratch"
+  manifest="$scratch/SHA256SUMS"
+  expected="sha256:$(sha256sum "$manifest" | cut -d ' ' -f1)"
+  [[ "$(jq -er '.[]|select(.name=="SHA256SUMS" and .state=="uploaded")|.digest' <<<"$remote")" == "$expected" ]] || fail "Published manifest digest mismatch"
+  [[ "$(wc -l < "$manifest")" -eq 16 ]] || fail "Unexpected published manifest length"
+  for name in "${zips[@]}" "${apks[@]}"; do
+    digest="$(awk -v name="$name" '$2==name {print $1}' "$manifest")"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "Missing or duplicate manifest entry $name"
+    [[ "$(jq -er --arg name "$name" '.[]|select(.name==$name and .state=="uploaded")|.digest' <<<"$remote")" == "sha256:$digest" ]] || fail "Published asset digest mismatch: $name"
+  done
   echo "Release $tag already published and verified."
 fi
 echo "Verified publication: https://github.com/$repo/releases/tag/$tag"

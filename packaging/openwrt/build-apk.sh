@@ -20,6 +20,8 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/key.pem"
 openssl pkey -in "$tmp/key.pem" -pubout -out "$tmp/test.pem"
 # Public verification key for the CI-only rootfs installation test.
 cp "$tmp/test.pem" "dist/proxy-lab-test-$APK_ARCH.pem"
+# Create fixture directory as the runner, so cleanup does not need sudo.
+if [[ "$APK_ARCH" == aarch64_cortex-a53 ]]; then mkdir -p dist/.smoke; fi
 # The feed independently re-signs these APKs with its pinned trusted key.
 docker run --rm --platform linux/amd64 \
   -v "$tmp:/work" -v "$PWD/packaging/openwrt:/scripts:ro" -v "$PWD/dist:/out" \
