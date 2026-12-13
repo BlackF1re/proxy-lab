@@ -1,0 +1,24 @@
+# Proxy Lab. Settings are managed in the web console.
+listen-port: "127.0.0.1:18299"
+enable-web-ui: true
+api-key: "__API_KEY__"
+print-progress: true
+concurrent: 16
+media-concurrent: 8
+speed-concurrent: 2
+sub-urls-concurrent: 4
+sub-urls-timeout: 30
+sub-urls-retry: 1
+timeout: 8000
+alive-test-url: "https://cp.cloudflare.com/generate_204"
+speed-test-url: ""
+save-method: local
+output-dir: "./output"
+rename-node: false
+shuffle-test-order: true
+success-limit: 0
+keep-days: 0
+sub-urls: []
+sub-urls-remote: []
+dns:
+  enable: false

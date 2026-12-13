@@ -1,0 +1,388 @@
+package app
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/BlackF1re/proxy-lab/check"
+	"github.com/BlackF1re/proxy-lab/config"
+	"github.com/BlackF1re/proxy-lab/utils"
+	"github.com/gin-gonic/gin"
+)
+
+func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error {
+	if os.Getenv("SUB_CHECK_AUDIT_DIR") == "" {
+		return nil
+	}
+	if os.Getenv("SUB_CHECK_CONTROL_FILE") == "" {
+		path, e := filepath.Abs(filepath.Join(filepath.Dir(app.configPath), "lab-control.json"))
+		if e != nil {
+			return e
+		}
+		if e = os.Setenv("SUB_CHECK_CONTROL_FILE", path); e != nil {
+			return e
+		}
+	}
+	router.GET("/admin/lab", func(c *gin.Context) {
+		name := "static/lab.en.html"
+		if c.Query("lang") == "ru" {
+			name = "static/lab.html"
+		}
+		b, e := configFS.ReadFile(name)
+		if e != nil {
+			c.Status(500)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		c.Data(200, "text/html; charset=utf-8", b)
+	})
+	api.GET("/lab/settings", app.getLabSettings)
+	api.POST("/lab/settings", app.putLabSettings)
+	api.GET("/lab/stats", app.getLabStats)
+	api.GET("/lab/nodes", app.getLabNodes)
+	api.GET("/lab/node-history", app.getLabNodeHistory)
+	api.GET("/lab/database", app.getLabDatabase)
+	api.GET("/lab/sources", app.getLabSources)
+	api.POST("/lab/publish", app.publishLab)
+	return nil
+}
+func (app *App) getLabSettings(c *gin.Context) {
+	x, e := check.ReadLabControl()
+	if e != nil {
+		c.JSON(400, gin.H{"error": e.Error()})
+		return
+	}
+	inherited := x.Sources == nil
+	if inherited {
+		v := append([]string{}, config.GlobalConfig.SubUrls...)
+		x.Sources = &v
+	}
+	if x.InputMode == "" {
+		x.InputMode = "subscriptions"
+		if os.Getenv("SUB_CHECK_LOCAL_INPUT") != "" {
+			x.InputMode = "local"
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"settings": x, "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+}
+func (app *App) putLabSettings(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
+	data, e := io.ReadAll(c.Request.Body)
+	if e != nil {
+		c.JSON(400, gin.H{"error": "Некорректный размер запроса"})
+		return
+	}
+	x, e := check.ParseLabControl(data)
+	if e != nil {
+		c.JSON(400, gin.H{"error": e.Error()})
+		return
+	}
+	if x.InputMode == "local" && os.Getenv("SUB_CHECK_LOCAL_INPUT") == "" {
+		c.JSON(400, gin.H{"error": "Локальный вход не задан при запуске"})
+		return
+	}
+	if x.Quality != nil && config.GlobalConfig.SaveMethod != "local" {
+		c.JSON(400, gin.H{"error": "В лаборатории нужен save-method: local"})
+		return
+	}
+	b, e := json.MarshalIndent(x, "", "  ")
+	if e != nil {
+		c.Status(500)
+		return
+	}
+	if e = utils.WriteFileAtomic(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
+		c.JSON(500, gin.H{"error": "Не удалось сохранить настройки"})
+		return
+	}
+	c.JSON(200, gin.H{"message": "Сохранено. Настройки применятся к следующему прогону.", "settings": x})
+}
+func readLabJSON(path string) (json.RawMessage, bool) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, false
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, (2<<20)+1))
+	return json.RawMessage(b), e == nil && len(b) <= 2<<20 && json.Valid(b)
+}
+func (app *App) getLabStats(c *gin.Context) {
+	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
+	dirs, e := os.ReadDir(base)
+	if e != nil && !os.IsNotExist(e) {
+		c.JSON(500, gin.H{"error": "Не удалось прочитать отчёты"})
+		return
+	}
+	sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name() > dirs[j].Name() })
+	runs := make([]gin.H, 0, 30)
+	for _, d := range dirs {
+		if !d.IsDir() || !strings.HasPrefix(d.Name(), "run-") {
+			continue
+		}
+		p := filepath.Join(base, d.Name())
+		status, ok := readLabJSON(filepath.Join(p, "status.json"))
+		if !ok {
+			continue
+		}
+		q, _ := readLabJSON(filepath.Join(p, "quality-status.json"))
+		runs = append(runs, gin.H{"id": d.Name(), "status": status, "quality": q})
+		if len(runs) >= 30 {
+			break
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": check.LabProgress(), "runs": runs, "next_run": labNext.Load()})
+}
+func safeLabRun(s string) bool {
+	if !strings.HasPrefix(s, "run-") || len(s) > 100 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+func (app *App) publishLab(c *gin.Context) {
+	var req struct {
+		Run     string `json:"run"`
+		Confirm bool   `json:"confirm"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	if c.ShouldBindJSON(&req) != nil || !req.Confirm || !safeLabRun(req.Run) {
+		c.JSON(400, gin.H{"error": "Нужно явное подтверждение и идентификатор прогона"})
+		return
+	}
+	if app.checking.Load() {
+		c.JSON(409, gin.H{"error": "Дождись завершения текущего прогона"})
+		return
+	}
+	settings, e := check.ReadLabControl()
+	if e != nil || settings.PublishURL == "" {
+		c.JSON(400, gin.H{"error": "Не задан адрес публикации"})
+		return
+	}
+	pw := os.Getenv("SUB_CHECK_PUBLISH_PASSWORD")
+	if pw == "" {
+		c.JSON(400, gin.H{"error": "Не задан SUB_CHECK_PUBLISH_PASSWORD"})
+		return
+	}
+	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), req.Run)
+	raw, ok := readLabJSON(filepath.Join(dir, "quality-status.json"))
+	var q struct {
+		Complete bool `json:"complete"`
+		Passed   int  `json:"quality_passed"`
+	}
+	if !ok || json.Unmarshal(raw, &q) != nil || !q.Complete || q.Passed < 1 {
+		c.JSON(409, gin.H{"error": "Публикация пустого или неполного пула запрещена"})
+		return
+	}
+	status, ok := readLabJSON(filepath.Join(dir, "status.json"))
+	var s struct {
+		Finished time.Time `json:"finished"`
+	}
+	if !ok || json.Unmarshal(status, &s) != nil || s.Finished.IsZero() || time.Since(s.Finished) > 24*time.Hour || s.Finished.After(time.Now().Add(time.Minute)) {
+		c.JSON(409, gin.H{"error": "Прогон устарел или не завершён"})
+		return
+	}
+	f, e := os.Open(filepath.Join(dir, "quality-publication.yaml"))
+	if e != nil {
+		c.Status(404)
+		return
+	}
+	defer f.Close()
+	body, e := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if e != nil || len(body) == 0 || len(body) > 16<<20 {
+		c.JSON(400, gin.H{"error": "Некорректный размер манифеста"})
+		return
+	}
+	r, e := http.NewRequestWithContext(c.Request.Context(), http.MethodPut, settings.PublishURL+"publication.yaml", bytes.NewReader(body))
+	if e != nil {
+		c.Status(400)
+		return
+	}
+	r.SetBasicAuth(settings.PublishUser, pw)
+	r.Header.Set("Content-Type", "application/yaml")
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	resp, e := client.Do(r)
+	if e != nil {
+		c.JSON(502, gin.H{"error": "Не удалось связаться с издателем"})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 204 {
+		c.JSON(502, gin.H{"error": fmt.Sprintf("Издатель вернул HTTP %d", resp.StatusCode)})
+		return
+	}
+	c.JSON(200, gin.H{"message": "VPS подтвердил публикацию Global/Preferred", "nodes": q.Passed})
+}
+
+func readLabCSV(path string) ([][]string, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		return nil, e
+	}
+	if info.Size() > 32<<20 {
+		return nil, fmt.Errorf("source report too large")
+	}
+	r := csv.NewReader(io.LimitReader(f, 32<<20))
+	return r.ReadAll()
+}
+func labInt(s string) int { v, _ := strconv.Atoi(s); return v }
+func (app *App) getLabSources(c *gin.Context) {
+	id := c.Query("run")
+	if !safeLabRun(id) {
+		c.Status(400)
+		return
+	}
+	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), id)
+	rows, e := readLabCSV(filepath.Join(dir, "sources.csv"))
+	if e != nil || len(rows) == 0 || len(rows[0]) < 12 {
+		c.JSON(404, gin.H{"error": "Отчёт источников недоступен"})
+		return
+	}
+	quality := map[string][2]int{}
+	if qr, e := readLabCSV(filepath.Join(dir, "quality-sources.csv")); e == nil && len(qr) > 0 && len(qr[0]) >= 3 {
+		for _, r := range qr[1:] {
+			if len(r) >= 3 {
+				quality[r[0]] = [2]int{labInt(r[1]), labInt(r[2])}
+			}
+		}
+	}
+	type entry struct {
+		URL              string `json:"url"`
+		Status           string `json:"status"`
+		Unique           int    `json:"unique"`
+		Checked          int    `json:"checked"`
+		Alive            int    `json:"alive"`
+		Quality          *int   `json:"quality"`
+		ExclusiveQuality *int   `json:"exclusive_quality"`
+	}
+	out := make([]entry, 0)
+	query := strings.ToLower(strings.TrimSpace(c.Query("q")))
+	for _, r := range rows[1:] {
+		if len(r) < 12 || !strings.Contains(strings.ToLower(r[1]), query) {
+			continue
+		}
+		x := entry{URL: r[1], Status: r[2], Unique: labInt(r[4]), Checked: labInt(r[5]), Alive: labInt(r[6])}
+		if v, ok := quality[r[0]]; ok {
+			a, b := v[0], v[1]
+			x.Quality = &a
+			x.ExclusiveQuality = &b
+		}
+		out = append(out, x)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		x, y := out[i], out[j]
+		if x.Quality != nil && y.Quality != nil && *x.Quality != *y.Quality {
+			return *x.Quality > *y.Quality
+		}
+		if x.Alive != y.Alive {
+			return x.Alive > y.Alive
+		}
+		return x.URL < y.URL
+	})
+	total := len(out)
+	if len(out) > 200 {
+		out = out[:200]
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"total": total, "rows": out})
+}
+
+var labNext atomic.Int64
+var labFinished atomic.Int64
+
+// Lab mode has a single scheduler. Do not also start the legacy cron/ticker.
+func (app *App) runLab() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-app.checkChan:
+			go app.triggerCheck()
+		case <-ticker.C:
+			c, e := check.ReadLabControl()
+			if e != nil || !c.Continuous {
+				labNext.Store(0)
+				continue
+			}
+			if app.checking.Load() {
+				labNext.Store(0)
+				continue
+			}
+			last := labFinished.Load()
+			next := time.Now().Unix()
+			if last > 0 {
+				next = last + int64(c.IntervalMinutes)*60
+			}
+			labNext.Store(next)
+			if time.Now().Unix() >= next {
+				go app.triggerCheck()
+			}
+		}
+	}
+}
+func (app *App) getLabDatabase(c *gin.Context) {
+	s, e := check.ReadLabControl()
+	if e != nil {
+		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		return
+	}
+	x, e := check.ReadLabDBStats(os.Getenv("SUB_CHECK_AUDIT_DIR"), s)
+	if e != nil {
+		c.JSON(503, gin.H{"error": "База занята или недоступна"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, x)
+}
+func (app *App) getLabNodes(c *gin.Context) {
+	s, e := check.ReadLabControl()
+	if e != nil {
+		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		return
+	}
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	rows, e := check.ReadLabNodes(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset)
+	if e != nil {
+		c.JSON(503, gin.H{"error": "Не удалось прочитать базу узлов"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"rows": rows})
+}
+
+func (app *App) getLabNodeHistory(c *gin.Context) {
+	s, e := check.ReadLabControl()
+	if e != nil {
+		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		return
+	}
+	h, e := check.ReadLabNodeHistory(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("id"))
+	if e != nil {
+		c.JSON(400, gin.H{"error": "История узла недоступна"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, h)
+}

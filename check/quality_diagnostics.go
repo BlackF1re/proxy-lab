@@ -1,0 +1,70 @@
+package check
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type qualityTargetResult struct {
+	URL    string `json:"url"`
+	OK     bool   `json:"ok"`
+	MS     int64  `json:"ms"`
+	Reason string `json:"reason,omitempty"`
+}
+type speedDetails struct {
+	TotalMbps, BodyMbps float64
+	HeaderMS            int64
+}
+
+func qualityError(e error) string {
+	if e == nil {
+		return ""
+	}
+	s := strings.ToLower(e.Error())
+	switch {
+	case strings.Contains(s, "marker"):
+		return "marker_mismatch"
+	case strings.Contains(s, "hash"):
+		return "hash_mismatch"
+	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline"):
+		return "timeout"
+	case strings.Contains(s, "certificate") || strings.Contains(s, "tls"):
+		return "tls"
+	case strings.Contains(s, "status") || strings.Contains(s, "response"):
+		return "http_response"
+	case strings.Contains(s, "incomplete") || strings.Contains(s, "payload"):
+		return "incomplete_body"
+	case strings.Contains(s, "configuration"):
+		return "invalid_config"
+	default:
+		return "connection_or_io"
+	}
+}
+func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout time.Duration) (speedDetails, error) {
+	var m speedDetails
+	start := time.Now()
+	r, e := qualityRequest(c, target, timeout)
+	if e != nil {
+		return m, e
+	}
+	defer r.Body.Close()
+	headers := time.Now()
+	m.HeaderMS = headers.Sub(start).Milliseconds()
+	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) {
+		return m, fmt.Errorf("unexpected speed response")
+	}
+	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
+	if e != nil {
+		return m, e
+	}
+	if n != size {
+		return m, fmt.Errorf("incomplete speed payload")
+	}
+	end := time.Now()
+	m.TotalMbps = float64(n) * 8 / end.Sub(start).Seconds() / 1e6
+	m.BodyMbps = float64(n) * 8 / max(end.Sub(headers).Seconds(), 0.000001) / 1e6
+	return m, nil
+}

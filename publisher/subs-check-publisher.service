@@ -1,0 +1,25 @@
+[Unit]
+Description=subs-check subscription publisher
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/subs-check-publisher.py
+DynamicUser=yes
+StateDirectory=subs-check-publisher
+StateDirectoryMode=0700
+LoadCredential=upload:/etc/subs-check-publisher/upload
+LoadCredential=read:/etc/subs-check-publisher/read
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

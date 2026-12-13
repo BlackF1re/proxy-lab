@@ -1,0 +1,565 @@
+package check
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+	"gopkg.in/yaml.v3"
+)
+
+type qualityTarget struct {
+	URL      string `json:"url"`
+	Marker   string `json:"marker"`
+	SHA256   string `json:"sha256"`
+	MinBytes int64  `json:"min_bytes"`
+}
+type qualitySettings struct {
+	Targets            []qualityTarget `json:"targets"`
+	SmallURL           string          `json:"small_url"`
+	LargeURL           string          `json:"large_url"`
+	SecondaryURL       string          `json:"secondary_url"`
+	MinMbps            float64         `json:"min_mbps"`
+	TimeoutSeconds     int             `json:"timeout_seconds"`
+	SmallMinMbps       float64         `json:"small_min_mbps"`
+	RepeatCount        int             `json:"repeat_count"`
+	NameTemplate       string          `json:"name_template"`
+	PreferredCountries []string        `json:"preferred_countries"`
+	Profiles           []labProfile    `json:"profiles"`
+}
+type qualityOutcome struct {
+	stage                        string
+	content, repeats             int
+	small, large                 float64
+	ttfbMS                       int64
+	bodyMbps                     float64
+	targets                      []qualityTargetResult
+	failure                      string
+	secondary, primary           float64
+	verifiedIP, asn, egressState string
+	country, egressIP            string
+}
+
+func validQualityURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+}
+func loadQualitySettings(path string) (*qualitySettings, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := readQualityFile(path, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	var q qualitySettings
+	if err = json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &q); err != nil {
+		return nil, err
+	}
+	return validateQuality(&q)
+}
+func validateQuality(q *qualitySettings) (*qualitySettings, error) {
+	if q.RepeatCount == 0 {
+		q.RepeatCount = 2
+	}
+	if q.NameTemplate == "" {
+		q.NameTemplate = "{flag}{country}_{index}"
+	}
+	if q.PreferredCountries == nil {
+		q.PreferredCountries = []string{"EE", "FI", "LV", "LT", "SE", "NL", "CZ", "BE"}
+	}
+	if q.RepeatCount < 1 || q.RepeatCount > 5 || q.SmallMinMbps < 0 || q.SmallMinMbps > q.MinMbps || len(q.NameTemplate) > 160 || !validNameTemplate(q.NameTemplate) || !validCountries(q.PreferredCountries) || !validProfiles(q.Profiles) {
+		return nil, fmt.Errorf("invalid naming, profile or repeat settings")
+	}
+	if len(q.Targets) < 1 || len(q.Targets) > 5 || q.TimeoutSeconds < 3 || q.TimeoutSeconds > 30 || q.MinMbps <= 0 || q.MinMbps > 1000 || !validQualityURL(q.SmallURL) || !validQualityURL(q.LargeURL) || q.SmallURL == q.LargeURL {
+		return nil, fmt.Errorf("invalid quality settings")
+	}
+	if q.SecondaryURL != "" {
+		if !validQualityURL(q.SecondaryURL) {
+			return nil, fmt.Errorf("invalid secondary speed URL")
+		}
+		u, _ := url.Parse(q.LargeURL)
+		v, _ := url.Parse(q.SecondaryURL)
+		if strings.EqualFold(u.Hostname(), v.Hostname()) {
+			return nil, fmt.Errorf("secondary speed host must differ")
+		}
+	}
+	hosts := map[string]bool{}
+	for _, t := range q.Targets {
+		if !validQualityURL(t.URL) || (t.Marker == "" && t.SHA256 == "") || t.MinBytes < 1 || t.MinBytes > 2<<20 {
+			return nil, fmt.Errorf("invalid quality target")
+		}
+		if t.SHA256 != "" {
+			if _, e := hex.DecodeString(t.SHA256); e != nil || len(t.SHA256) != 64 {
+				return nil, fmt.Errorf("invalid SHA256")
+			}
+		}
+		u, _ := url.Parse(t.URL)
+		host := strings.ToLower(u.Hostname())
+		if hosts[host] {
+			return nil, fmt.Errorf("duplicate quality host")
+		}
+		hosts[host] = true
+	}
+	return q, nil
+}
+func readQualityFile(path string, max int64) ([]byte, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, max+1))
+	if e != nil {
+		return nil, e
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("quality input too large")
+	}
+	return b, nil
+}
+func loadQualityInput(path string) ([]map[string]any, error) {
+	b, e := readQualityFile(path, 32<<20)
+	if e != nil {
+		return nil, e
+	}
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if e = yaml.Unmarshal(b, &doc); e != nil {
+		return nil, e
+	}
+	if len(doc.Proxies) == 0 {
+		return nil, fmt.Errorf("local input has no proxies")
+	}
+	for _, p := range doc.Proxies {
+		p["sub_url"] = "local:quality-input"
+	}
+	return doc.Proxies, nil
+}
+func qualityRequest(c *http.Client, target string, timeout time.Duration) (*http.Response, error) {
+	cc := *c
+	cc.Timeout = timeout
+	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, e := http.NewRequest(http.MethodGet, target, nil)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("User-Agent", "subs-check-quality/1.0")
+	req.Close = true
+	return cc.Do(req)
+}
+func quality204(c *http.Client, target string) error {
+	r, e := qualityRequest(c, target, c.Timeout)
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected HTTP status: %d", r.StatusCode)
+	}
+	b, e := io.ReadAll(io.LimitReader(r.Body, 1))
+	if e != nil || len(b) != 0 {
+		return fmt.Errorf("unexpected 204 body")
+	}
+	return nil
+}
+func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration) error {
+	r, e := qualityRequest(c, t.URL, timeout)
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 || (r.ContentLength >= 0 && (r.ContentLength < t.MinBytes || r.ContentLength > 2<<20)) {
+		return fmt.Errorf("unexpected content response")
+	}
+	b, e := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
+	if e != nil || int64(len(b)) < t.MinBytes || len(b) > 2<<20 || (r.ContentLength >= 0 && int64(len(b)) != r.ContentLength) {
+		return fmt.Errorf("incomplete content")
+	}
+	if t.Marker != "" && !bytes.Contains(b, []byte(t.Marker)) {
+		return fmt.Errorf("content marker mismatch")
+	}
+	if t.SHA256 != "" {
+		sum := sha256.Sum256(b)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), t.SHA256) {
+			return fmt.Errorf("content hash mismatch")
+		}
+	}
+	return nil
+}
+func qualitySpeed(c *http.Client, target string, size int64, timeout time.Duration) (float64, error) {
+	start := time.Now()
+	r, e := qualityRequest(c, target, timeout)
+	if e != nil {
+		return 0, e
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) {
+		return 0, fmt.Errorf("unexpected speed response")
+	}
+	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
+	if e != nil || n != size {
+		return 0, fmt.Errorf("incomplete speed payload")
+	}
+	return float64(n) * 8 / time.Since(start).Seconds() / 1e6, nil
+}
+func qualityWithClient(r *Result, f func(*http.Client) error) error {
+	c := CreateClient(r.Proxy)
+	if c == nil {
+		return fmt.Errorf("invalid configuration")
+	}
+	defer c.Close()
+	return f(c.Client)
+}
+func (a *sourceAudit) recordQuality(id string, o qualityOutcome) {
+	a.mu.Lock()
+	a.qualityResults[id] = o
+	if a.store != nil {
+		if e := a.store.quality(id, o); e != nil && a.storeErr == nil {
+			a.storeErr = e
+		}
+	}
+	a.mu.Unlock()
+}
+
+// Content and stability execute in the larger media pool, not in the
+// bandwidth-limited speed pool. Each attempt creates a fresh adapter.
+func (a *sourceAudit) prepareQuality(r *Result) bool {
+	q := a.quality
+	o := qualityOutcome{stage: "content_failed", country: r.Country, egressIP: r.IP}
+	id := proxyutils.ConfigID(r.Proxy)
+	defer func() { a.recordQuality(id, o) }()
+	timeout := time.Duration(q.TimeoutSeconds) * time.Second
+	for _, t := range q.Targets {
+		start := time.Now()
+		e := qualityWithClient(r, func(c *http.Client) error { return qualityContent(c, t, timeout) })
+		result := qualityTargetResult{URL: t.URL, OK: e == nil, MS: time.Since(start).Milliseconds()}
+		if e != nil {
+			result.Reason = qualityError(e)
+			o.failure = result.Reason
+		}
+		o.targets = append(o.targets, result)
+		if e != nil {
+			labProgress.contentDone.Add(1)
+			return false
+		}
+		o.content++
+	}
+	labProgress.contentDone.Add(1)
+	labProgress.contentPass.Add(1)
+	o.stage = "stability_failed"
+	for i := 0; i < q.RepeatCount; i++ {
+		if e := qualityWithClient(r, func(c *http.Client) error { return quality204(c, config.GlobalConfig.AliveTestUrl) }); e != nil {
+			o.failure = qualityError(e)
+			labProgress.stableDone.Add(1)
+			return false
+		}
+		o.repeats++
+	}
+	labProgress.stableDone.Add(1)
+	labProgress.stablePass.Add(1)
+	o.stage = "ready_speed"
+	return true
+}
+func (a *sourceAudit) checkQuality(r *Result) {
+	q := a.quality
+	id := proxyutils.ConfigID(r.Proxy)
+	a.mu.Lock()
+	o, ok := a.qualityResults[id]
+	a.mu.Unlock()
+	if !ok || o.stage != "ready_speed" {
+		return
+	}
+	defer func() { a.recordQuality(id, o) }()
+	timeout := time.Duration(q.TimeoutSeconds) * time.Second
+	o.stage = "speed_small_failed"
+	e := qualityWithClient(r, func(c *http.Client) error { v, e := qualitySpeed(c, q.SmallURL, 1<<20, timeout); o.small = v; return e })
+	labProgress.smallDone.Add(1)
+	if e != nil {
+		o.failure = qualityError(e)
+		return
+	}
+	if o.small < q.SmallMinMbps {
+		o.stage = "slow_small"
+		return
+	}
+	labProgress.smallPass.Add(1)
+	o.stage = "speed_large_failed"
+	e = qualityWithClient(r, func(c *http.Client) error {
+		m, e := qualitySpeedDetailed(c, q.LargeURL, 5<<20, timeout)
+		o.large = m.TotalMbps
+		o.ttfbMS = m.HeaderMS
+		o.bodyMbps = m.BodyMbps
+		if e != nil {
+			o.failure = qualityError(e)
+		}
+		return e
+	})
+	labProgress.largeDone.Add(1)
+	if e != nil {
+		return
+	}
+	r.SpeedMeasured = true
+	r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
+	o.stage = "slow"
+	if o.large < q.MinMbps {
+		return
+	}
+	o.primary = o.large
+	if q.SecondaryURL != "" {
+		o.stage = "secondary_speed_failed"
+		e := qualityWithClient(r, func(c *http.Client) error {
+			m, e := qualitySpeedDetailed(c, q.SecondaryURL, 5<<20, timeout)
+			o.secondary = m.TotalMbps
+			return e
+		})
+		if e != nil {
+			o.failure = qualityError(e)
+			return
+		}
+		if o.secondary < q.MinMbps {
+			o.stage = "slow_secondary"
+			return
+		}
+		o.large = min(o.primary, o.secondary)
+		r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
+	}
+	o.stage = "passed"
+	r.QualityPassed = true
+	labProgress.largePass.Add(1)
+	o.egressState = "unverified"
+	_ = qualityWithClient(r, func(c *http.Client) error {
+		ip, asn, e := qualityEgress(c)
+		if e != nil {
+			return e
+		}
+		o.verifiedIP = ip
+		o.asn = asn
+		if ip == r.IP {
+			o.egressState = "match"
+		} else {
+			o.egressState = "different"
+		}
+		return nil
+	})
+}
+
+func publicEgress(raw string) bool {
+	ip, e := netip.ParseAddr(raw)
+	return e == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+}
+func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
+	ids := make([]string, 0, len(a.qualityResults))
+	for id := range a.qualityResults {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	byID := map[string]Result{}
+	for _, r := range results {
+		byID[proxyutils.ConfigID(r.Proxy)] = r
+	}
+	alive := 0
+	for _, n := range a.nodes {
+		if n.alive {
+			alive++
+		}
+	}
+	complete := roundOK && len(ids) == alive
+	stages := map[string]int{}
+	sourceCounts := map[string]int{}
+	sourceUnique := map[string]int{}
+	sourceAlive := map[string]int{}
+	sourceChecked := map[string]int{}
+	for _, n := range a.nodes {
+		for sid := range n.sources {
+			sourceUnique[sid]++
+			if n.checked {
+				sourceChecked[sid]++
+			}
+			if n.alive {
+				sourceAlive[sid]++
+			}
+		}
+	}
+	exclusive := map[string]int{}
+	good := make([]map[string]any, 0)
+	preferred := make([]int, 0)
+	profileNodes := map[string][]map[string]any{}
+	for _, p := range a.quality.Profiles {
+		profileNodes[p.Name] = make([]map[string]any, 0)
+	}
+	nameCounts := map[string]int{}
+	usedNames := map[string]bool{}
+	histogram := make([]int, 6)
+	countries := map[string]int{}
+	egress := map[string]int{}
+	verifiedEgress := map[string]int{}
+	asns := map[string]int{}
+	egressStates := map[string]int{}
+	entrances := map[string]int{}
+	targetStats := map[string]*[2]int{}
+	qualityReasons := map[string]int{}
+	topSources := make([]map[string]any, 0)
+	f := func(x float64) string {
+		if x <= 0 {
+			return ""
+		}
+		return strconv.FormatFloat(x, 'f', 3, 64)
+	}
+	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification"}, func(write func([]string) error) error {
+		for _, id := range ids {
+			o := a.qualityResults[id]
+			r, ok := byID[id]
+			stages[o.stage]++
+			n := a.nodes[id]
+			for _, t := range o.targets {
+				v := targetStats[t.URL]
+				if v == nil {
+					v = &[2]int{}
+					targetStats[t.URL] = v
+				}
+				v[0]++
+				if t.OK {
+					v[1]++
+				}
+			}
+			if o.failure != "" {
+				qualityReasons[o.failure]++
+			}
+			if n == nil || !n.alive || !ok || o.stage == "ready_speed" {
+				complete = false
+			}
+			if o.large > 0 {
+				idx := 0
+				for _, v := range []float64{5, 10, 20, 50, 100} {
+					if o.large >= v {
+						idx++
+					}
+				}
+				histogram[idx]++
+			}
+			if o.stage == "passed" && ok && n != nil && n.alive {
+				p := make(map[string]any, len(r.Proxy))
+				for k, v := range r.Proxy {
+					if k != "sub_url" && k != "sub_tag" {
+						p[k] = v
+					}
+				}
+				p["name"] = renderLabName(a.quality.NameTemplate, r, id, o.large, nameCounts, usedNames)
+				if containsString(a.quality.PreferredCountries, strings.ToUpper(r.Country)) && publicEgress(r.IP) {
+					preferred = append(preferred, len(good))
+				}
+				good = append(good, p)
+				country := strings.ToUpper(r.Country)
+				if country == "" {
+					country = "unknown"
+				}
+				countries[country]++
+				if publicEgress(r.IP) {
+					egress[r.IP]++
+				}
+				entrances[n.server]++
+				if o.egressState == "match" {
+					verifiedEgress[o.verifiedIP]++
+				}
+				if o.asn != "" {
+					asns[o.asn]++
+				}
+				egressStates[o.egressState]++
+				for _, profile := range a.quality.Profiles {
+					if profile.matches(r, o.large) {
+						profileNodes[profile.Name] = append(profileNodes[profile.Name], p)
+					}
+				}
+				for s := range n.sources {
+					sourceCounts[s]++
+					if len(n.sources) == 1 {
+						exclusive[s]++
+					}
+				}
+			}
+			details, _ := json.Marshal(o.targets)
+			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	sids := make([]string, 0, len(a.sources))
+	for s := range a.sources {
+		sids = append(sids, s)
+	}
+	sort.Strings(sids)
+	if err := writeAuditCSV(filepath.Join(a.dir, "quality-sources.csv"), []string{"source_id", "quality_passed", "exclusive_quality", "unique", "checked", "alive"}, func(write func([]string) error) error {
+		for _, s := range sids {
+			if err := write([]string{s, strconv.Itoa(sourceCounts[s]), strconv.Itoa(exclusive[s]), strconv.Itoa(sourceUnique[s]), strconv.Itoa(sourceChecked[s]), strconv.Itoa(sourceAlive[s])}); err != nil {
+				return err
+			}
+			if sourceCounts[s] > 0 {
+				topSources = append(topSources, map[string]any{"source": a.sources[s].url, "passed": sourceCounts[s], "exclusive": exclusive[s], "unique": sourceUnique[s], "checked": sourceChecked[s], "alive": sourceAlive[s]})
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	sort.Slice(topSources, func(i, j int) bool { return topSources[i]["passed"].(int) > topSources[j]["passed"].(int) })
+	if len(topSources) > 20 {
+		topSources = topSources[:20]
+	}
+	profileCounts := map[string]int{"global": len(good), "preferred": len(preferred)}
+	if complete {
+		data, e := yaml.Marshal(map[string]any{"proxies": good})
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(a.dir, "quality.yaml"), data, 0600); e != nil {
+			return e
+		}
+		manifest, e := yaml.Marshal(map[string]any{"version": 1, "checked-at": time.Now().UTC(), "proxies": good, "preferred": preferred})
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(a.dir, "quality-publication.yaml"), manifest, 0600); e != nil {
+			return e
+		}
+		dir := filepath.Join(a.dir, "profiles")
+		if e = os.MkdirAll(dir, 0700); e != nil {
+			return e
+		}
+		for name, nodes := range profileNodes {
+			profileCounts[name] = len(nodes)
+			b, e := yaml.Marshal(map[string]any{"proxies": nodes})
+			if e != nil {
+				return e
+			}
+			if e = os.WriteFile(filepath.Join(dir, name+".yaml"), b, 0600); e != nil {
+				return e
+			}
+		}
+	}
+	b, e := json.MarshalIndent(map[string]any{"complete": complete, "alive": alive, "quality_tested": len(ids), "quality_passed": len(good), "min_mbps": a.quality.MinMbps, "stages": stages, "speed_histogram": histogram, "top_sources": topSources, "profiles": profileCounts, "progress": LabProgress(), "countries": countries, "egress_count": len(egress), "entrance_count": len(entrances), "egress_groups": egress, "target_stats": targetStats, "failure_details": qualityReasons, "verified_egress_count": len(verifiedEgress), "asn_groups": asns, "egress_verification": egressStates}, "", "  ")
+	if e != nil {
+		return e
+	}
+	return os.WriteFile(filepath.Join(a.dir, "quality-status.json"), b, 0600)
+}

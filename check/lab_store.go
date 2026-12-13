@@ -1,0 +1,404 @@
+package check
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/BlackF1re/proxy-lab/config"
+)
+
+// Each completed primary or quality observation is committed before the worker
+// advances. WAL recovery preserves committed results across process crashes.
+// No API exposes the connection configuration blobs.
+type labStore struct {
+	db                 *sql.DB
+	scope, run, policy string
+	initial, limit     int
+}
+
+func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
+	if c == nil {
+		return nil, fmt.Errorf("missing lab settings")
+	}
+	path := filepath.Join(base, "lab.sqlite")
+	// Create with private permissions before the driver opens it.
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	f.Close()
+	db, e := sql.Open(labSQLiteDriver, path)
+	if e != nil {
+		return nil, e
+	}
+	db.SetMaxOpenConns(1)
+	fail := func(err error) (*labStore, error) { db.Close(); return nil, err }
+	for _, s := range []string{
+		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL",
+		"CREATE TABLE IF NOT EXISTS nodes(scope TEXT NOT NULL,id TEXT NOT NULL,config BLOB NOT NULL,last_check INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,failures INTEGER NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))",
+		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
+		"CREATE TABLE IF NOT EXISTS sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id))",
+		"CREATE TABLE IF NOT EXISTS memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id,source))",
+		"CREATE INDEX IF NOT EXISTS observations_time ON observations(scope,checked)",
+		"CREATE INDEX IF NOT EXISTS observations_node ON observations(scope,id,checked DESC)",
+		"CREATE TABLE IF NOT EXISTS legacy_imports(scope TEXT PRIMARY KEY, digest TEXT NOT NULL, finished INTEGER NOT NULL, total INTEGER NOT NULL, alive INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS legacy_nodes(scope TEXT NOT NULL,id TEXT NOT NULL,protocol TEXT NOT NULL,server TEXT NOT NULL,port TEXT NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL,PRIMARY KEY(scope,id))",
+		"CREATE TABLE IF NOT EXISTS legacy_sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,PRIMARY KEY(scope,id))",
+		"CREATE TABLE IF NOT EXISTS legacy_memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(scope,id,source))",
+	} {
+		if _, e = db.Exec(s); e != nil {
+			return fail(e)
+		}
+	}
+	return &labStore{db: db, scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
+}
+func labScope(c *LabControl) string {
+	// Quality thresholds are deliberately excluded: only primary failures are deferred.
+	v := fmt.Sprintf("%s|%s|strict=%t|timeout=%d", c.NetworkID, config.GlobalConfig.AliveTestUrl, c.Quality != nil, config.GlobalConfig.Timeout)
+	h := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(h[:])
+}
+func (s *labStore) close() { s.db.Close() }
+func retryDelay(initial, limit, failures int) time.Duration {
+	n := initial
+	for i := 1; i < failures && n < limit; i++ {
+		n = min(n*2, limit)
+	}
+	return time.Duration(n) * time.Minute
+}
+func (s *labStore) due(id string, now time.Time) (bool, bool, error) {
+	due, known, _, e := s.classify(id, now)
+	return due, known, e
+}
+
+// Priority 2: last quality pass; 1: last primary pass; 0: new or failed.
+func (s *labStore) classify(id string, now time.Time) (bool, bool, uint8, error) {
+	var alive, failures int
+	var last int64
+	e := s.db.QueryRow("SELECT alive,failures,last_check FROM nodes WHERE scope=? AND id=?", s.scope, id).Scan(&alive, &failures, &last)
+	if e == sql.ErrNoRows {
+		return s.legacyClassify(id, now)
+	}
+	if e != nil {
+		return true, false, 0, e
+	}
+	if alive != 0 {
+		var stage string
+		e = s.db.QueryRow("SELECT coalesce(json_extract(quality,'$.stage'),'') FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 1", s.scope, id).Scan(&stage)
+		if e != nil && e != sql.ErrNoRows {
+			return true, true, 1, e
+		}
+		if stage == "passed" {
+			return true, true, 2, nil
+		}
+		return true, true, 1, nil
+	}
+	return !now.Before(time.Unix(last, 0).Add(retryDelay(s.initial, s.limit, failures))), true, 0, nil
+}
+func (s *labStore) probe(id string, p map[string]any, reason string, now time.Time) error {
+	if id == "" {
+		return nil
+	}
+	// Local DB contains credentials: never export it with diagnostic reports.
+	raw, e := json.Marshal(p)
+	if e != nil {
+		return e
+	}
+	alive := 0
+	if reason == "" {
+		alive = 1
+	}
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	_, e = tx.Exec("INSERT INTO nodes(scope,id,config,last_check,alive,reason,failures) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET config=excluded.config,last_check=excluded.last_check,alive=excluded.alive,reason=excluded.reason,failures=CASE WHEN excluded.alive=1 THEN 0 ELSE nodes.failures+1 END,latency_ms=0", s.scope, id, raw, now.Unix(), alive, reason, 1-alive)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec("INSERT INTO observations(scope,run,id,checked,alive,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(scope,run,id) DO UPDATE SET checked=excluded.checked,alive=excluded.alive,reason=excluded.reason", s.scope, s.run, id, now.Unix(), alive, reason)
+	if e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (s *labStore) latency(id string, ms int64) error {
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("UPDATE nodes SET latency_ms=? WHERE scope=? AND id=?", ms, s.scope, id); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("UPDATE observations SET latency_ms=? WHERE scope=? AND run=? AND id=?", ms, s.scope, s.run, id); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (s *labStore) quality(id string, o qualityOutcome) error {
+	raw, e := json.Marshal(map[string]any{"policy": s.policy, "stage": o.stage, "content": o.content, "repeats": o.repeats, "small_mbps": o.small, "large_mbps": o.large, "header_ms": o.ttfbMS, "body_mbps": o.bodyMbps, "targets": o.targets, "failure": o.failure, "primary_mbps": o.primary, "secondary_mbps": o.secondary, "country": o.country, "egress_ip": o.egressIP, "independent_egress": o.verifiedIP, "asn": o.asn, "egress_verification": o.egressState})
+	if e != nil {
+		return e
+	}
+	_, e = s.db.Exec("UPDATE observations SET quality=? WHERE scope=? AND run=? AND id=?", raw, s.scope, s.run, id)
+	return e
+}
+func (s *labStore) memberships(nodes map[string]*auditNode, sources map[string]*auditSource) error {
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	src, e := tx.Prepare("INSERT INTO sources VALUES(?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET url=excluded.url,status=excluded.status,parsed=excluded.parsed,last_seen=excluded.last_seen")
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	for id, x := range sources {
+		if _, e = src.Exec(s.scope, id, x.url, x.status, x.parsed, now); e != nil {
+			return e
+		}
+	}
+	m, e := tx.Prepare("INSERT INTO memberships VALUES(?,?,?,?) ON CONFLICT(scope,id,source) DO UPDATE SET last_seen=excluded.last_seen")
+	if e != nil {
+		return e
+	}
+	defer m.Close()
+	for id, n := range nodes {
+		for sid := range n.sources {
+			if _, e = m.Exec(s.scope, id, sid, now); e != nil {
+				return e
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+type LabDBStats struct {
+	Known               int   `json:"known"`
+	Alive               int   `json:"alive"`
+	Observations        int   `json:"observations"`
+	QualityObservations int   `json:"quality_observations"`
+	Runs                int   `json:"runs"`
+	Bytes               int64 `json:"bytes"`
+	Historical          int   `json:"historical"`
+	HistoricalAlive     int   `json:"historical_alive"`
+	HistoricalFinished  int64 `json:"historical_finished"`
+}
+
+func ReadLabDBStats(base string, c *LabControl) (LabDBStats, error) {
+	var out LabDBStats
+	path := filepath.Join(base, "lab.sqlite")
+	st, e := os.Stat(path)
+	if os.IsNotExist(e) {
+		return out, nil
+	}
+	if e != nil {
+		return out, e
+	}
+	out.Bytes = st.Size()
+	if st, e := os.Stat(path + "-wal"); e == nil {
+		out.Bytes += st.Size()
+	}
+	db, e := sql.Open(labSQLiteDriver, path)
+	if e != nil {
+		return out, e
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec("PRAGMA busy_timeout=1000"); e != nil {
+		return out, e
+	}
+	scope := labScope(c)
+	if e = db.QueryRow("SELECT count(*),coalesce(sum(alive),0) FROM nodes WHERE scope=?", scope).Scan(&out.Known, &out.Alive); e != nil {
+		return out, e
+	}
+	e = db.QueryRow("SELECT count(*),count(quality),count(DISTINCT run) FROM observations WHERE scope=?", scope).Scan(&out.Observations, &out.QualityObservations, &out.Runs)
+	if e != nil {
+		return out, e
+	}
+	// r12 databases do not have the legacy table before the first r13 round.
+	var exists int
+	if e = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='legacy_imports'").Scan(&exists); e != nil {
+		return out, e
+	}
+	if exists != 0 {
+		e = db.QueryRow("SELECT total,alive,finished FROM legacy_imports WHERE scope=?", scope).Scan(&out.Historical, &out.HistoricalAlive, &out.HistoricalFinished)
+		if e == sql.ErrNoRows {
+			e = nil
+		}
+	}
+	return out, e
+}
+
+type LabNodeRow struct {
+	ID        string          `json:"id"`
+	Server    string          `json:"server"`
+	Protocol  string          `json:"protocol"`
+	Checked   int64           `json:"checked"`
+	Alive     bool            `json:"alive"`
+	Reason    string          `json:"reason"`
+	LatencyMS int64           `json:"latency_ms"`
+	Quality   json.RawMessage `json:"quality"`
+}
+
+func ReadLabNodes(base string, c *LabControl, filter, query string, offset int) ([]LabNodeRow, error) {
+	out := make([]LabNodeRow, 0, 100)
+	path := filepath.Join(base, "lab.sqlite")
+	if _, e := os.Stat(path); os.IsNotExist(e) {
+		return out, nil
+	} else if e != nil {
+		return nil, e
+	}
+	db, e := sql.Open(labSQLiteDriver, path)
+	if e != nil {
+		return nil, e
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec("PRAGMA busy_timeout=2000"); e != nil {
+		return nil, e
+	}
+	condition := ""
+	switch filter {
+	case "alive":
+		condition = " AND n.alive=1"
+	case "failed":
+		condition = " AND n.alive=0"
+	case "quality":
+		condition = " AND json_extract(o.quality,'$.stage')='passed'"
+	case "", "all":
+	default:
+		return nil, fmt.Errorf("invalid node filter")
+	}
+	if offset < 0 || offset > 10000000 {
+		return nil, fmt.Errorf("invalid offset")
+	}
+	rows, e := db.Query("SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY n.last_check DESC,n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v LabNodeRow
+		var q []byte
+		if e = rows.Scan(&v.ID, &v.Server, &v.Protocol, &v.Checked, &v.Alive, &v.Reason, &v.LatencyMS, &q); e != nil {
+			return nil, e
+		}
+		if json.Valid(q) {
+			v.Quality = json.RawMessage(q)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func labQualityPolicy(c *LabControl) string {
+	if c.Quality == nil {
+		return ""
+	}
+	q := *c.Quality
+	q.NameTemplate = ""
+	q.PreferredCountries = nil
+	q.Profiles = nil
+	raw, _ := json.Marshal(q)
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:])
+}
+
+type LabObservation struct {
+	Run       string          `json:"run"`
+	Checked   int64           `json:"checked"`
+	Alive     bool            `json:"alive"`
+	Reason    string          `json:"reason"`
+	LatencyMS int64           `json:"latency_ms"`
+	Quality   json.RawMessage `json:"quality"`
+}
+type LabNodeHistory struct {
+	Rows           []LabObservation `json:"rows"`
+	PrimarySamples int              `json:"primary_samples"`
+	PrimaryPassed  int              `json:"primary_passed"`
+	QualitySamples int              `json:"quality_samples"`
+	QualityPassed  int              `json:"quality_passed"`
+	MedianMbps     float64          `json:"median_mbps"`
+}
+
+func ReadLabNodeHistory(base string, c *LabControl, id string) (LabNodeHistory, error) {
+	out := LabNodeHistory{Rows: make([]LabObservation, 0, 30)}
+	if _, e := hex.DecodeString(id); len(id) != 64 || e != nil {
+		return out, fmt.Errorf("invalid config ID")
+	}
+	path := filepath.Join(base, "lab.sqlite")
+	if _, e := os.Stat(path); os.IsNotExist(e) {
+		return out, nil
+	} else if e != nil {
+		return out, e
+	}
+	db, e := sql.Open(labSQLiteDriver, path)
+	if e != nil {
+		return out, e
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, e = db.Exec("PRAGMA busy_timeout=2000"); e != nil {
+		return out, e
+	}
+	rows, e := db.Query("SELECT run,checked,alive,reason,latency_ms,quality FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 30", labScope(c), id)
+	if e != nil {
+		return out, e
+	}
+	defer rows.Close()
+	policy := labQualityPolicy(c)
+	speeds := make([]float64, 0, 30)
+	for rows.Next() {
+		var v LabObservation
+		var raw []byte
+		if e = rows.Scan(&v.Run, &v.Checked, &v.Alive, &v.Reason, &v.LatencyMS, &raw); e != nil {
+			return out, e
+		}
+		out.PrimarySamples++
+		if v.Alive {
+			out.PrimaryPassed++
+		}
+		if json.Valid(raw) {
+			v.Quality = json.RawMessage(raw)
+			var q struct {
+				Policy string  `json:"policy"`
+				Stage  string  `json:"stage"`
+				Speed  float64 `json:"large_mbps"`
+			}
+			if json.Unmarshal(raw, &q) == nil && q.Policy == policy && policy != "" && q.Stage != "" && q.Stage != "ready_speed" {
+				out.QualitySamples++
+				if q.Stage == "passed" {
+					out.QualityPassed++
+				}
+				if q.Speed > 0 {
+					speeds = append(speeds, q.Speed)
+				}
+			}
+		}
+		out.Rows = append(out.Rows, v)
+	}
+	if e = rows.Err(); e != nil {
+		return out, e
+	}
+	if len(speeds) > 0 {
+		sort.Float64s(speeds)
+		m := len(speeds) / 2
+		out.MedianMbps = speeds[m]
+		if len(speeds)%2 == 0 {
+			out.MedianMbps = (speeds[m-1] + speeds[m]) / 2
+		}
+	}
+	return out, nil
+}

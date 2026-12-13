@@ -1,0 +1,60 @@
+const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { spawn } = require("node:child_process");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blackfire-ui-"));
+const key = "local-smoke-test-key";
+const port = 18793;
+const base = "http://127.0.0.1:" + port;
+const exe = path.resolve(process.argv[2]);
+fs.writeFileSync(path.join(dir,"config.yaml"),[
+  'listen-port: "127.0.0.1:'+port+'"','enable-web-ui: true','api-key: "'+key+'"',
+  'check-interval: 10080','cron-expression: "0 0 1 1 *"','concurrent: 4','sub-urls-concurrent: 2',
+  'media-concurrent: 2','speed-concurrent: 1','timeout: 1000','save-method: local',
+  'alive-test-url: "https://cp.cloudflare.com/generate_204"','output-dir: "./output"',
+  'speed-test-url: ""','sub-urls: []','sub-urls-remote: []','dns:','  enable: false'
+].join("\n")+"\n");
+fs.writeFileSync(path.join(dir,"input.yaml"),"proxies:\n  - name: invalid\n    type: no-such-protocol\n    server: example.com\n    port: 443\n");
+const env={...process.env,SUB_CHECK_AUDIT_DIR:path.join(dir,"reports"),SUB_CHECK_LOCAL_INPUT:path.join(dir,"input.yaml"),SUB_CHECK_CONTROL_FILE:path.join(dir,"lab-control.json")};
+delete env.SUB_CHECK_QUALITY_FILE; delete env.SUB_CHECK_HISTORY_DIR;
+const child=spawn(exe,["-f",path.join(dir,"config.yaml")],{cwd:dir,env,stdio:["ignore","pipe","pipe"]});
+let log="";for(const s of [child.stdout,child.stderr])s.on("data",d=>log=(log+d).slice(-20000));
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function waitFor(fn,ms=20000){const end=Date.now()+ms;while(Date.now()<end){try{if(await fn())return}catch{}if(child.exitCode!==null)throw Error("checker exited "+child.exitCode+"\n"+log);await delay(200)}throw Error("condition timed out\n"+log)}
+async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-API-Key":key}});assert.equal(r.status,200);return r.json()}
+(async()=>{
+ let browser;
+ try{
+  await waitFor(async()=>(await fetch(base+"/admin")).ok);
+  browser=await chromium.launch({channel:"msedge",headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:960}});
+  const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+  await page.goto(base+"/admin");
+  assert.match(page.url(),/\/admin\/lab$/);
+  await page.locator("#key").fill(key);
+  await page.locator("#connect").click();
+  await page.locator("#workspace").waitFor({state:"visible"});
+  await page.locator('[data-tab="sources"]').click();
+  await page.locator("#bulk").fill("https://example.com/test\nhttps://example.net/test");
+  await page.locator("#addSources").click();
+  await page.locator("#save").click();
+  await waitFor(async()=>{const s=await api("lab/settings");return s.settings.sources?.length===2});
+  await page.locator('[data-tab="rules"]').click();
+  assert.equal(await page.locator("#continuous").isChecked(),false);
+  await page.locator('[data-tab="dash"]').click();
+  await page.locator("#start").click();
+  await waitFor(async()=>{const x=await api("lab/stats");return !x.checking&&x.runs.length>0},30000);
+  const db=await api("lab/database");assert.equal(db.known,1);assert.equal(db.observations,1);
+  await page.locator('[data-tab="nodes"]').click();
+  await page.locator("#nodeFilter").selectOption("all");
+  await page.locator("#nodeLoad").click();
+  await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('[data-tab="dash"]').click();
+  assert.equal(await page.locator("#metrics").isVisible(),true);
+  assert.deepEqual(errors,[]);
+  console.log("Browser smoke: login, source save, manual run, durable database, nodes, mobile viewport OK");
+ }finally{if(browser)await browser.close();child.kill();await delay(300);try{fs.rmSync(dir,{recursive:true,force:true})}catch{}}
+})().catch(e=>{console.error(e);console.error(log);process.exitCode=1});
