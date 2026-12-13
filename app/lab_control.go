@@ -36,6 +36,12 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 			return e
 		}
 	}
+	router.GET("/admin/flags.svg",func(c *gin.Context){
+		b,e:=configFS.ReadFile("static/flags.svg");if e!=nil{c.Status(404);return}
+		c.Header("Content-Security-Policy","default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+		c.Header("Cache-Control","public, max-age=86400")
+		c.Data(200,"image/svg+xml",b)
+	})
 	router.GET("/admin/lab", func(c *gin.Context) {
 		name := "static/lab.en.html"
 		if c.Query("lang") == "ru" {
@@ -47,7 +53,7 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		c.Data(200, "text/html; charset=utf-8", b)
 	})
 	api.GET("/lab/settings", app.getLabSettings)
@@ -303,20 +309,29 @@ func (app *App) getLabSources(c *gin.Context) {
 		}
 		out = append(out, x)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		x, y := out[i], out[j]
-		if x.Quality != nil && y.Quality != nil && *x.Quality != *y.Quality {
-			return *x.Quality > *y.Quality
+	sortKey:=c.Query("sort");desc:=c.Query("dir")=="desc"
+	compareInt:=func(a,b int)int{if a<b{return -1};if a>b{return 1};return 0}
+	value:=func(p *int)int{if p==nil{return -1};return *p}
+	sort.SliceStable(out,func(i,j int)bool{
+		x,y:=out[i],out[j];n:=0
+		switch sortKey{
+		case "url":n=strings.Compare(x.URL,y.URL)
+		case "status":n=strings.Compare(x.Status,y.Status)
+		case "unique":n=compareInt(x.Unique,y.Unique)
+		case "checked":n=compareInt(x.Checked,y.Checked)
+		case "alive":n=compareInt(x.Alive,y.Alive)
+		case "quality":n=compareInt(value(x.Quality),value(y.Quality))
+		case "exclusive":n=compareInt(value(x.ExclusiveQuality),value(y.ExclusiveQuality))
+		default:
+			if n=compareInt(value(y.Quality),value(x.Quality));n!=0{return n<0}
+			if x.Alive!=y.Alive{return x.Alive>y.Alive}
+			return x.URL<y.URL
 		}
-		if x.Alive != y.Alive {
-			return x.Alive > y.Alive
-		}
-		return x.URL < y.URL
+		if n==0{return x.URL<y.URL};if desc{return n>0};return n<0
 	})
 	total := len(out)
-	if len(out) > 200 {
-		out = out[:200]
-	}
+	offset,_:=strconv.Atoi(c.Query("offset"));if offset<0{offset=0};if offset>len(out){offset=len(out)}
+	out=out[offset:min(offset+200,len(out))]
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, gin.H{"total": total, "rows": out})
 }
@@ -399,7 +414,7 @@ func (app *App) getLabNodes(c *gin.Context) {
 		return
 	}
 	offset, _ := strconv.Atoi(c.Query("offset"))
-	rows, e := check.ReadLabNodes(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset)
+	rows, e := check.ReadLabNodes(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset, c.Query("sort"),c.Query("dir"))
 	if e != nil {
 		c.JSON(503, gin.H{"error": uiMessage(c,"Could not read node database","Не удалось прочитать базу узлов")})
 		return

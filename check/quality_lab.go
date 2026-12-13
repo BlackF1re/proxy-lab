@@ -86,10 +86,19 @@ func loadQualitySettings(path string) (*qualitySettings, error) {
 	}
 	return validateQuality(&q)
 }
+func (q *qualitySettings) UnmarshalJSON(b []byte)error{
+	type alias qualitySettings
+	var a alias
+	if e:=json.Unmarshal(b,&a);e!=nil{return e}
+	var v map[string]json.RawMessage
+	if e:=json.Unmarshal(b,&v);e!=nil{return e}
+	if _,ok:=v["confirm_mib"];!ok{a.ConfirmMiB=max(16,a.LargeMiB)}
+	*q=qualitySettings(a);return nil
+}
 func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 	if q.SmallMiB == 0 { q.SmallMiB = 1 }
-	if q.ConfirmMiB<0||q.ConfirmMiB>32||(q.ConfirmMiB!=0&&q.ConfirmMiB<q.LargeMiB){return nil,fmt.Errorf("invalid confirmation size")}
 	if q.LargeMiB == 0 { q.LargeMiB = 5 }
+	if q.ConfirmMiB<0||q.ConfirmMiB>32||(q.ConfirmMiB!=0&&q.ConfirmMiB<q.LargeMiB){return nil,fmt.Errorf("invalid confirmation size")}
 	if q.SmallMiB < 1 || q.SmallMiB > 8 || q.LargeMiB < q.SmallMiB || q.LargeMiB > 32 || q.MaxLatencyMS < 0 || q.MaxLatencyMS > 120000 {
 		return nil, fmt.Errorf("invalid transfer size or response time limit")
 	}
@@ -266,6 +275,7 @@ func qualityWithClient(r *Result, f func(*http.Client) error) error {
 func (a *sourceAudit) recordQuality(id string, o qualityOutcome) {
 	a.mu.Lock()
 	a.qualityResults[id] = o
+	if a.ctx!=nil&&a.ctx.Err()!=nil{return}
 	if a.store != nil {
 		if e := a.store.quality(id, o); e != nil && a.storeErr == nil {
 			a.storeErr = e

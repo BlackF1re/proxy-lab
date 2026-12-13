@@ -254,7 +254,7 @@ type LabNodeRow struct {
 	Quality   json.RawMessage `json:"quality"`
 }
 
-func ReadLabNodes(base string, c *LabControl, filter, query string, offset int) ([]LabNodeRow, error) {
+func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, order ...string) ([]LabNodeRow, error) {
 	out := make([]LabNodeRow, 0, 100)
 	path := filepath.Join(base, "lab.sqlite")
 	if _, e := os.Stat(path); os.IsNotExist(e) {
@@ -286,7 +286,9 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int) 
 	if offset < 0 || offset > 10000000 {
 		return nil, fmt.Errorf("invalid offset")
 	}
-	rows, e := db.Query("SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY n.last_check DESC,n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
+	orderBy:="n.last_check DESC"
+	if len(order)>0 {allowed:=map[string]string{"server":"coalesce(json_extract(n.config,'$.server'),'')","protocol":"coalesce(json_extract(n.config,'$.type'),'')","checked":"n.last_check","state":"coalesce(json_extract(o.quality,'$.stage'),n.reason)","speed":"CAST(json_extract(o.quality,'$.large_mbps') AS REAL)","latency":"n.latency_ms","country":"coalesce(json_extract(o.quality,'$.country'),'')"};if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}}
+	rows, e := db.Query("SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY "+orderBy+",n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
 	if e != nil {
 		return nil, e
 	}

@@ -701,7 +701,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		alive, err = platform.CheckAlive(httpClient.Client)
 	}
 	if err != nil {
-		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
+		if pc.stats!=nil&&pc.stats.audit!=nil&&pc.stats.audit.ctx!=nil&&pc.stats.audit.ctx.Err()!=nil{return nil}
 		reason := probeFailure(err)
 		pc.stats.recordProbe(proxy, reason)
 		slog.Debug("Не пройдена проверка доступности", "reason", reason)
