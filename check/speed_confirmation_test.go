@@ -2,20 +2,61 @@ package check
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 )
+
+type speedBody struct{}
+
+func (speedBody) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestCloudflareSpeedLimitsIndividualRequests(t *testing.T) {
+	for _, truncate := range []bool{false, true} {
+		var sizes []int64
+		client := &http.Client{Transport: qualityProbeTransport(func(r *http.Request) (*http.Response, error) {
+			n, err := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			sizes = append(sizes, n)
+			length := n
+			if truncate && len(sizes) == 3 {
+				length--
+			}
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: n,
+				Body:          io.NopCloser(io.LimitReader(speedBody{}, length)),
+			}, nil
+		})}
+		m, err := qualitySpeedDetailed(client, "https://speed.cloudflare.com/__down?bytes=16777216", 16<<20, time.Second)
+		if !slices.Equal(sizes, []int64{10 << 20, 5 << 20, 1 << 20}) {
+			t.Fatalf("unexpected request sizes %v", sizes)
+		}
+		if truncate && (err == nil || m.BodyMbps != 0 || m.Bytes != 16<<20-1) {
+			t.Fatalf("truncated download got %+v, %v", m, err)
+		}
+		if !truncate && (err != nil || m.BodyMbps <= 0 || m.Bytes != 16<<20) {
+			t.Fatalf("complete download got %+v, %v", m, err)
+		}
+	}
+}
 
 func TestPrimarySpeedSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
 		initialMbps, confirmMbps float64
 		initialMS                int64
-		wantConfirmation        bool
-		failConfirmation        bool
+		wantConfirmation         bool
+		failConfirmation         bool
 	}{
 		{"short below threshold recovers", 19, 35, 1900, true, false},
 		{"short burst drops below threshold", 75, 12, 550, true, false},

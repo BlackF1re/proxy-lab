@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -17,10 +18,10 @@ type qualityTargetResult struct {
 }
 type speedDetails struct {
 	TotalMbps float64 `json:"total_mbps"`
-	BodyMbps float64 `json:"body_mbps"`
-	HeaderMS int64 `json:"header_ms"`
-	BodyMS int64 `json:"body_ms"`
-	Bytes int64 `json:"bytes"`
+	BodyMbps  float64 `json:"body_mbps"`
+	HeaderMS  int64   `json:"header_ms"`
+	BodyMS    int64   `json:"body_ms"`
+	Bytes     int64   `json:"bytes"`
 }
 
 func qualityError(e error) string {
@@ -48,29 +49,73 @@ func qualityError(e error) string {
 	}
 }
 func qualitySpeedDetailed(c *http.Client, target string, size int64, timeout time.Duration, contexts ...context.Context) (speedDetails, error) {
+	if size <= 0 {
+		return speedDetails{}, fmt.Errorf("invalid speed payload size")
+	}
+	// The public Cloudflare endpoint can reject larger individual downloads.
+	const maxCloudflareRequest = 10 << 20
+	requestSize := size
+	u, err := url.Parse(target)
+	if err == nil && isCloudflareSpeedURL(u) {
+		requestSize = min(requestSize, maxCloudflareRequest)
+	}
+	parent := context.Background()
+	if len(contexts) > 0 && contexts[0] != nil {
+		parent = contexts[0]
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
 	var m speedDetails
+	var bodyTime time.Duration
 	start := time.Now()
-	r, e := qualityRequest(c, target, timeout, contexts...)
+	for remaining := size; remaining > 0; {
+		n := min(requestSize, remaining)
+		requestURL := target
+		if requestSize < size {
+			if remaining < requestSize {
+				n = min(n, 5<<20)
+			}
+			requestURL = cloudflareDownloadURL(*u, n)
+		}
+		headerTime, transferTime, received, err := speedTransfer(ctx, c, requestURL, n, timeout)
+		if remaining == size {
+			m.HeaderMS = headerTime.Milliseconds()
+		}
+		m.Bytes += received
+		if err != nil {
+			return m, err
+		}
+		bodyTime += transferTime
+		remaining -= n
+	}
+	m.BodyMS = bodyTime.Milliseconds()
+	m.TotalMbps = float64(m.Bytes) * 8 / max(time.Since(start).Seconds(), 0.000001) / 1e6
+	m.BodyMbps = float64(m.Bytes) * 8 / max(bodyTime.Seconds(), 0.000001) / 1e6
+	return m, nil
+}
+
+func speedTransfer(ctx context.Context, c *http.Client, target string, size int64, timeout time.Duration) (time.Duration, time.Duration, int64, error) {
+	start := time.Now()
+	r, e := qualityRequest(c, target, timeout, ctx)
 	if e != nil {
-		return m, e
+		return 0, 0, 0, e
 	}
 	defer r.Body.Close()
 	headers := time.Now()
-	m.HeaderMS = headers.Sub(start).Milliseconds()
-	if r.StatusCode != 200 || (r.ContentLength >= 0 && r.ContentLength != size) || (r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity") {
-		return m, fmt.Errorf("unexpected speed response")
+	headerTime := headers.Sub(start)
+	if r.StatusCode != http.StatusOK {
+		return headerTime, 0, 0, fmt.Errorf("unexpected speed HTTP status: %d", r.StatusCode)
+	}
+	if (r.ContentLength >= 0 && r.ContentLength != size) || (r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity") {
+		return headerTime, 0, 0, fmt.Errorf("unexpected speed response")
 	}
 	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, size+1))
-	m.Bytes=n
 	if e != nil {
-		return m, e
+		return headerTime, 0, n, e
 	}
 	if n != size {
-		return m, fmt.Errorf("incomplete speed payload")
+		return headerTime, 0, n, fmt.Errorf("incomplete speed payload")
 	}
-	end := time.Now()
-	m.BodyMS=end.Sub(headers).Milliseconds()
-	m.TotalMbps = float64(n) * 8 / end.Sub(start).Seconds() / 1e6
-	m.BodyMbps = float64(n) * 8 / max(end.Sub(headers).Seconds(), 0.000001) / 1e6
-	return m, nil
+	return headerTime, time.Since(headers), n, nil
 }

@@ -22,7 +22,7 @@ For an OpenWrt device, use the [BlackF1re APK feed](https://github.com/BlackF1re
 
 New quality settings require two of the three default content targets to pass. Set the minimum to `0` to require every configured target. The standard HTTPS 204 availability probe has a fallback endpoint.
 
-Quality checks download a fixed-size payload through each proxy from the Cloudflare Speed Test endpoint by default. The Mbps threshold uses the time spent receiving the complete response body. When confirmation is enabled and the initial download takes under two seconds, the larger download determines the primary rate. The report also includes the full request time and the speed test's stage, so an unavailable node, a failed download and a measured rate below the threshold have distinct outcomes.
+Quality checks download a fixed-size payload through each proxy from the Cloudflare Speed Test endpoint by default. The Mbps threshold uses the time spent receiving the complete response bodies. When confirmation is enabled and the initial download takes under two seconds, the larger measurement determines the primary rate. Cloudflare measurements above 10 MiB use multiple requests within the same timeout. The report distinguishes an unavailable node, a failed download and a measured rate below the threshold.
 
 ## Build
 

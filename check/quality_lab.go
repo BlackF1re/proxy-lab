@@ -159,11 +159,21 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 }
 func sizedQualityURL(raw string, mib int) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host != "speed.cloudflare.com" || u.Path != "/__down" { return raw }
+	if err != nil || !isCloudflareSpeedURL(u) {
+		return raw
+	}
+	return cloudflareDownloadURL(*u, int64(mib)<<20)
+}
+
+func cloudflareDownloadURL(u url.URL, size int64) string {
 	query := u.Query()
-	query.Set("bytes", strconv.Itoa(mib << 20))
+	query.Set("bytes", strconv.FormatInt(size, 10))
 	u.RawQuery = query.Encode()
 	return u.String()
+}
+
+func isCloudflareSpeedURL(u *url.URL) bool {
+	return u.Scheme == "https" && u.Host == "speed.cloudflare.com" && u.Path == "/__down"
 }
 func readQualityFile(path string, max int64) ([]byte, error) {
 	f, e := os.Open(path)
