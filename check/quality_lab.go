@@ -492,7 +492,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		}
 		return strconv.FormatFloat(x, 'f', 3, 64)
 	}
-	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible", "total_mbps", "secondary_total_mbps", "body_duration_ms", "body_bytes", confirmation_mbps", "geo_provider", "confirmation_total_mbps","confirmation_body_ms","confirmation_bytes"}, func(write func([]string) error) error {
+	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible", "total_mbps", "secondary_total_mbps", "body_duration_ms", "body_bytes", "confirmation_mbps", "geo_provider", "confirmation_total_mbps","confirmation_body_ms","confirmation_bytes"}, func(write func([]string) error) error {
 		for _, id := range ids {
 			o := a.qualityResults[id]
 			r, ok := byID[id]
