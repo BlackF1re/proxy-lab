@@ -87,7 +87,7 @@ func (app *App) newRouter() (*gin.Engine, error) {
 			if apiKey := os.Getenv("API_KEY"); apiKey != "" {
 				config.GlobalConfig.APIKey = apiKey
 			} else {
-				return nil, fmt.Errorf("для веб-интерфейса задайте api-key или API_KEY")
+				return nil, fmt.Errorf("Set api-key or API_KEY for the web interface")
 			}
 		}
 		slog.Info("Web console enabled", "path", "/admin")
@@ -144,8 +144,8 @@ func (app *App) exportHandler(c *gin.Context) {
 			c.String(http.StatusNotFound, err.Error())
 			return
 		}
-		slog.Error(fmt.Sprintf("读取导出订阅 %s 失败: %v", id, err))
-		c.String(http.StatusInternalServerError, "读取导出订阅失败")
+		slog.Error(fmt.Sprintf("Read export %s failed: %v", id, err))
+		c.String(http.StatusInternalServerError, "Read export failed")
 		return
 	}
 	defer served.File.Close()
@@ -162,7 +162,7 @@ func (app *App) getResults(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Ошибка чтения результатов: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf(uiMessage(c,"Read results: %v","Ошибка чтения результатов: %v"), err)})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -191,7 +191,7 @@ func (app *App) generateExport(c *gin.Context) {
 		return
 	}
 	if !export.Enabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Для этого экспорта требуется встроенный Sub-Store"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": uiMessage(c,"This export requires embedded Sub-Store","Для этого экспорта требуется встроенный Sub-Store")})
 		return
 	}
 
@@ -216,13 +216,13 @@ func (app *App) disableExport(c *gin.Context) {
 		return
 	}
 	if t.Preset {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Этот формат автоматически обновляется после каждого цикла"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": uiMessage(c,"This format is refreshed automatically after each run","Этот формат автоматически обновляется после каждого цикла")})
 		return
 	}
 
 	status, err := export.Default().Disable(id)
 	if err != nil {
-		slog.Warn(fmt.Sprintf("停用导出订阅 %s 失败: %v", id, err))
+		slog.Warn(fmt.Sprintf("Disable export %s failed: %v", id, err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": status})
 		return
 	}
@@ -234,7 +234,7 @@ func (app *App) authMiddleware(key string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey := c.GetHeader("X-API-Key")
 		if subtle.ConstantTimeCompare([]byte(apiKey), []byte(key)) != 1 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Неверный ключ API"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": uiMessage(c,"Invalid API key","Неверный ключ API")})
 			return
 		}
 		c.Next()
@@ -245,7 +245,7 @@ func (app *App) authMiddleware(key string) gin.HandlerFunc {
 func (app *App) getConfig(c *gin.Context) {
 	configData, err := os.ReadFile(app.configPath)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Ошибка чтения конфигурации: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf(uiMessage(c,"Read configuration: %v","Ошибка чтения конфигурации: %v"), err)})
 		return
 	}
 
@@ -261,24 +261,24 @@ func (app *App) updateConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Некорректный формат запроса"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": uiMessage(c,"Invalid request format","Некорректный формат запроса")})
 		return
 	}
 	// 验证YAML格式
 	var yamlData map[string]any
 	if err := yaml.Unmarshal([]byte(req.Content), &yamlData); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Некорректный YAML: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf(uiMessage(c,"Invalid YAML: %v","Некорректный YAML: %v"), err)})
 		return
 	}
 
 	// 写入新配置
 	if err := utils.WriteFileAtomic(app.configPath, []byte(req.Content)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Ошибка сохранения конфигурации: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf(uiMessage(c,"Save configuration: %v","Ошибка сохранения конфигурации: %v"), err)})
 		return
 	}
 
 	// 配置文件监听器会自动重新加载配置
-	c.JSON(http.StatusOK, gin.H{"message": "Конфигурация обновлена"})
+	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Configuration updated","Конфигурация обновлена")})
 }
 
 // getStatus 获取应用状态
@@ -320,13 +320,13 @@ func (app *App) getStatus(c *gin.Context) {
 // triggerCheckHandler 手动触发检测
 func (app *App) triggerCheckHandler(c *gin.Context) {
 	app.TriggerCheck()
-	c.JSON(http.StatusOK, gin.H{"message": "Проверка запущена"})
+	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Check started","Проверка запущена")})
 }
 
 // forceCloseHandler 强制关闭
 func (app *App) forceCloseHandler(c *gin.Context) {
 	check.RequestCancel()
-	c.JSON(http.StatusOK, gin.H{"message": "Запрошена остановка проверки"})
+	c.JSON(http.StatusOK, gin.H{"message": uiMessage(c,"Stop requested","Запрошена остановка проверки")})
 }
 
 // getLogs 获取最近日志
@@ -340,7 +340,7 @@ func (app *App) getLogs(c *gin.Context) {
 	}
 	lines, err := ReadLastNLines(logPath, 100)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Ошибка чтения журнала: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf(uiMessage(c,"Read log: %v","Ошибка чтения журнала: %v"), err)})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"logs": lines})

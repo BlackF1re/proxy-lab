@@ -82,7 +82,7 @@ func (app *App) putLabSettings(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
 	data, e := io.ReadAll(c.Request.Body)
 	if e != nil {
-		c.JSON(400, gin.H{"error": "Некорректный размер запроса"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Invalid request size","Некорректный размер запроса")})
 		return
 	}
 	x, e := check.ParseLabControl(data)
@@ -91,11 +91,11 @@ func (app *App) putLabSettings(c *gin.Context) {
 		return
 	}
 	if x.InputMode == "local" && os.Getenv("SUB_CHECK_LOCAL_INPUT") == "" {
-		c.JSON(400, gin.H{"error": "Локальный вход не задан при запуске"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Local input was not configured at startup","Локальный вход не задан при запуске")})
 		return
 	}
 	if x.Quality != nil && config.GlobalConfig.SaveMethod != "local" {
-		c.JSON(400, gin.H{"error": "В лаборатории нужен save-method: local"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Proxy Lab requires save-method: local","В лаборатории нужен save-method: local")})
 		return
 	}
 	b, e := json.MarshalIndent(x, "", "  ")
@@ -104,10 +104,10 @@ func (app *App) putLabSettings(c *gin.Context) {
 		return
 	}
 	if e = utils.WriteFileAtomic(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
-		c.JSON(500, gin.H{"error": "Не удалось сохранить настройки"})
+		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
-	c.JSON(200, gin.H{"message": "Сохранено. Настройки применятся к следующему прогону.", "settings": x})
+	c.JSON(200, gin.H{"message": uiMessage(c,"Saved. Settings take effect on the next run.","Сохранено. Настройки применятся к следующему прогону."), "settings": x})
 }
 func readLabJSON(path string) (json.RawMessage, bool) {
 	f, e := os.Open(path)
@@ -122,7 +122,7 @@ func (app *App) getLabStats(c *gin.Context) {
 	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
 	dirs, e := os.ReadDir(base)
 	if e != nil && !os.IsNotExist(e) {
-		c.JSON(500, gin.H{"error": "Не удалось прочитать отчёты"})
+		c.JSON(500, gin.H{"error": uiMessage(c,"Could not read reports","Не удалось прочитать отчёты")})
 		return
 	}
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name() > dirs[j].Name() })
@@ -163,21 +163,21 @@ func (app *App) publishLab(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	if c.ShouldBindJSON(&req) != nil || !req.Confirm || !safeLabRun(req.Run) {
-		c.JSON(400, gin.H{"error": "Нужно явное подтверждение и идентификатор прогона"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Explicit confirmation and a run ID are required","Нужно явное подтверждение и идентификатор прогона")})
 		return
 	}
 	if app.checking.Load() {
-		c.JSON(409, gin.H{"error": "Дождись завершения текущего прогона"})
+		c.JSON(409, gin.H{"error": uiMessage(c,"The current run must finish before publishing","Дождись завершения текущего прогона")})
 		return
 	}
 	settings, e := check.ReadLabControl()
 	if e != nil || settings.PublishURL == "" {
-		c.JSON(400, gin.H{"error": "Не задан адрес публикации"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Publisher URL is not configured","Не задан адрес публикации")})
 		return
 	}
 	pw := os.Getenv("SUB_CHECK_PUBLISH_PASSWORD")
 	if pw == "" {
-		c.JSON(400, gin.H{"error": "Не задан SUB_CHECK_PUBLISH_PASSWORD"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"SUB_CHECK_PUBLISH_PASSWORD is not configured","Не задан SUB_CHECK_PUBLISH_PASSWORD")})
 		return
 	}
 	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), req.Run)
@@ -188,7 +188,7 @@ func (app *App) publishLab(c *gin.Context) {
 		Exported *int `json:"exported"`
 	}
 	if !ok || json.Unmarshal(raw, &q) != nil || !q.Complete || (q.Exported!=nil&&*q.Exported<1) || (q.Exported==nil&&q.Passed<1) {
-		c.JSON(409, gin.H{"error": "Публикация пустого или неполного пула запрещена"})
+		c.JSON(409, gin.H{"error": uiMessage(c,"An empty or incomplete pool cannot be published","Публикация пустого или неполного пула запрещена")})
 		return
 	}
 	status, ok := readLabJSON(filepath.Join(dir, "status.json"))
@@ -196,7 +196,7 @@ func (app *App) publishLab(c *gin.Context) {
 		Finished time.Time `json:"finished"`
 	}
 	if !ok || json.Unmarshal(status, &s) != nil || s.Finished.IsZero() || time.Since(s.Finished) > 24*time.Hour || s.Finished.After(time.Now().Add(time.Minute)) {
-		c.JSON(409, gin.H{"error": "Прогон устарел или не завершён"})
+		c.JSON(409, gin.H{"error": uiMessage(c,"Run is outdated or incomplete","Прогон устарел или не завершён")})
 		return
 	}
 	f, e := os.Open(filepath.Join(dir, "quality-publication.yaml"))
@@ -207,7 +207,7 @@ func (app *App) publishLab(c *gin.Context) {
 	defer f.Close()
 	body, e := io.ReadAll(io.LimitReader(f, (16<<20)+1))
 	if e != nil || len(body) == 0 || len(body) > 16<<20 {
-		c.JSON(400, gin.H{"error": "Некорректный размер манифеста"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Invalid manifest size","Некорректный размер манифеста")})
 		return
 	}
 	r, e := http.NewRequestWithContext(c.Request.Context(), http.MethodPut, settings.PublishURL+"publication.yaml", bytes.NewReader(body))
@@ -221,15 +221,15 @@ func (app *App) publishLab(c *gin.Context) {
 	defer client.CloseIdleConnections()
 	resp, e := client.Do(r)
 	if e != nil {
-		c.JSON(502, gin.H{"error": "Не удалось связаться с издателем"})
+		c.JSON(502, gin.H{"error": uiMessage(c,"Could not reach publisher","Не удалось связаться с издателем")})
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 204 {
-		c.JSON(502, gin.H{"error": fmt.Sprintf("Издатель вернул HTTP %d", resp.StatusCode)})
+		c.JSON(502, gin.H{"error": fmt.Sprintf(uiMessage(c,"Publisher returned HTTP %d","Издатель вернул HTTP %d"), resp.StatusCode)})
 		return
 	}
-	c.JSON(200, gin.H{"message": "VPS подтвердил публикацию Global/Preferred", "nodes": q.Passed})
+	c.JSON(200, gin.H{"message": uiMessage(c,"Publisher confirmed Global/Preferred","VPS подтвердил публикацию Global/Preferred"), "nodes": publishedCount(q.Passed, q.Exported)})
 }
 
 func readLabCSV(path string) ([][]string, error) {
@@ -258,7 +258,7 @@ func (app *App) getLabSources(c *gin.Context) {
 	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), id)
 	rows, e := readLabCSV(filepath.Join(dir, "sources.csv"))
 	if e != nil || len(rows) == 0 || len(rows[0]) < 12 {
-		c.JSON(404, gin.H{"error": "Отчёт источников недоступен"})
+		c.JSON(404, gin.H{"error": uiMessage(c,"Source report unavailable","Отчёт источников недоступен")})
 		return
 	}
 	quality := map[string][2]int{}
@@ -346,12 +346,12 @@ func (app *App) runLab() {
 func (app *App) getLabDatabase(c *gin.Context) {
 	s, e := check.ReadLabControl()
 	if e != nil {
-		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Settings unavailable","Настройки недоступны")})
 		return
 	}
 	x, e := check.ReadLabDBStats(os.Getenv("SUB_CHECK_AUDIT_DIR"), s)
 	if e != nil {
-		c.JSON(503, gin.H{"error": "База занята или недоступна"})
+		c.JSON(503, gin.H{"error": uiMessage(c,"Database busy or unavailable","База занята или недоступна")})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -360,13 +360,13 @@ func (app *App) getLabDatabase(c *gin.Context) {
 func (app *App) getLabNodes(c *gin.Context) {
 	s, e := check.ReadLabControl()
 	if e != nil {
-		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Settings unavailable","Настройки недоступны")})
 		return
 	}
 	offset, _ := strconv.Atoi(c.Query("offset"))
 	rows, e := check.ReadLabNodes(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset)
 	if e != nil {
-		c.JSON(503, gin.H{"error": "Не удалось прочитать базу узлов"})
+		c.JSON(503, gin.H{"error": uiMessage(c,"Could not read node database","Не удалось прочитать базу узлов")})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -376,12 +376,12 @@ func (app *App) getLabNodes(c *gin.Context) {
 func (app *App) getLabNodeHistory(c *gin.Context) {
 	s, e := check.ReadLabControl()
 	if e != nil {
-		c.JSON(400, gin.H{"error": "Настройки недоступны"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Settings unavailable","Настройки недоступны")})
 		return
 	}
 	h, e := check.ReadLabNodeHistory(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("id"))
 	if e != nil {
-		c.JSON(400, gin.H{"error": "История узла недоступна"})
+		c.JSON(400, gin.H{"error": uiMessage(c,"Node history unavailable","История узла недоступна")})
 		return
 	}
 	c.Header("Cache-Control", "no-store")

@@ -338,12 +338,12 @@ func (a *sourceAudit) checkQuality(r *Result) {
 			o.failure = qualityError(e)
 			return
 		}
+		o.large = min(o.primary, o.secondary)
+		r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
 		if o.secondary < q.MinMbps {
 			o.stage = "slow_secondary"
 			return
 		}
-		o.large = min(o.primary, o.secondary)
-		r.Speed = int(math.Round(o.large * 1e6 / 8 / 1024))
 	}
 	o.stage = "passed"
 	r.QualityPassed = true
