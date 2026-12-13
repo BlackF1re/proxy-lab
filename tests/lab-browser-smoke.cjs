@@ -44,6 +44,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#headerState").hover();
   await page.locator("#runtimeTip").waitFor({state:"visible"});
   await page.locator('[data-tab="sources"]').click();
+  const flags=await fetch(base+"/admin/flags.svg");assert.equal(flags.status,200);assert.ok((await flags.text()).includes('id="fi-de"'));
+  const country=await page.evaluate(()=>countryElement("DE").textContent);assert.equal(country,"Germany");
   await page.locator("#bulk").fill("https://example.com/test\nhttps://example.net/test");
   await page.locator("#addSources").click();
   const catalog=await api("lab/catalog");assert.ok(catalog.text.includes("https://raw.githubusercontent.com/"));
@@ -53,6 +55,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.ok(rowHeights.every(h=>h===40),JSON.stringify(rowHeights));
   assert.equal(await page.locator("#sourceDraft").inputValue(),"");
   await page.locator("#save").click();
+  await page.locator("#notice").waitFor({state:"visible"});
+  await page.locator("#notice").waitFor({state:"hidden",timeout:8000});
   await waitFor(async()=>{const s=await api("lab/settings");return s.settings.sources?.length===3});
   await page.locator('[data-tab="rules"]').click();
   assert.equal(await page.locator("#continuous").isChecked(),false);
@@ -74,6 +78,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#nodeFilter").selectOption("all");
   await page.locator("#nodeLoad").click();
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();
+  await page.locator("#nodeRows th").first().click();
+  await page.locator('#nodeRows th[aria-sort="ascending"]').waitFor();
   await page.setViewportSize({width:390,height:844});
   await page.locator('[data-tab="dash"]').click();
   assert.equal(await page.locator("#metrics").isVisible(),true);

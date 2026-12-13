@@ -122,7 +122,7 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
-	c.JSON(200, gin.H{"message": uiMessage(c,"Saved. Settings take effect on the next run.","Сохранено. Настройки применятся к следующему прогону."), "settings": x})
+	c.JSON(200, gin.H{"message": uiMessage(c,"Settings saved","Настройки сохранены"), "settings": x})
 }
 func readLabJSON(path string) (json.RawMessage, bool) {
 	f, e := os.Open(path)
