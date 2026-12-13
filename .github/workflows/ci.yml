@@ -2,9 +2,9 @@ name: Test, build and release
 on:
   push:
     branches: [main]
-    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'tests/**', '.github/workflows/ci.yml']
+    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
   pull_request:
-    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'tests/**', '.github/workflows/ci.yml']
+    paths: ['**.go', 'go.mod', 'go.sum', 'VERSION', 'app/static/**', 'packaging/**', 'scripts/**', 'tests/**', '.github/workflows/ci.yml']
   workflow_dispatch:
     inputs:
       publish:
@@ -165,15 +165,5 @@ jobs:
           merge-multiple: true
       - name: Create release
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="v$(cat VERSION)"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release already exists; increment VERSION for an update."
-            exit 0
-          fi
-          cd release
-          sha256sum *.zip *.apk > SHA256SUMS
-          gh release create "$tag" --target "$(git rev-parse HEAD)" --title "Proxy Lab $tag" --generate-notes *.zip *.apk SHA256SUMS
+          GH_TOKEN: ${{ secrets.PROXY_LAB_RELEASE_TOKEN || github.token }}
+        run: bash scripts/publish-release.sh release
