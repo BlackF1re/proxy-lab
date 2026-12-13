@@ -6,7 +6,7 @@ import (
 )
 
 func TestSourceCacheRefreshAndRetry(t *testing.T) {
-	c:=&LabControl{NetworkID:"source-cache"}
+	c:=&LabControl{NetworkID:"source-cache",SourceRefreshMinutes:60}
 	if e:=ValidateLabControl(c);e!=nil{t.Fatal(e)}
 	dir:=t.TempDir()
 	s,e:=openLabStore(dir,c,"run-1");if e!=nil{t.Fatal(e)}

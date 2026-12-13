@@ -165,13 +165,13 @@ func newNodeRecord(r check.Result, parts check.NameParts) NodeRecord {
 
 // saveResultsSnapshot writes the round snapshot, even when empty, so the page
 // never shows an older round.
-func saveResultsSnapshot(nodes []NodeRecord) error {
+func saveResultsSnapshot(nodes []NodeRecord,quality ...bool) error {
 	if nodes == nil {
 		nodes = []NodeRecord{}
 	}
 	data, err := json.Marshal(ResultsSnapshot{
 		CheckedAt:  time.Now(),
-		SpeedTest:  config.GlobalConfig.SpeedTestUrl != "",
+		SpeedTest:  config.GlobalConfig.SpeedTestUrl != "" || (len(quality)>0 && quality[0]),
 		MediaCheck: config.GlobalConfig.MediaCheck,
 		Nodes:      nodes,
 	})

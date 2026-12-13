@@ -24,6 +24,6 @@ func SaveLabQuality(dir string,results []check.Result)(int,error){
 	if len(all)==0||len(pub)==0{return 0,fmt.Errorf("empty quality report file")}
 	if e=method.SaveToLocal(all,"all.yaml");e!=nil{return 0,e}
 	if e=method.SaveToLocal(pub,"publication.yaml");e!=nil{return 0,e}
-	if e=saveResultsSnapshot(nodes);e!=nil{return 0,e}
+	if e=saveResultsSnapshot(nodes,true);e!=nil{return 0,e}
 	return len(nodes),nil
 }
