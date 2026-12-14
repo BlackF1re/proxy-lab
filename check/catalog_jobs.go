@@ -90,6 +90,7 @@ const catalogActive = `EXISTS(SELECT 1 FROM catalog_memberships m JOIN catalog_s
 // Backfill previous catalog rows a bounded range at a time. New source
 // snapshots also insert tasks directly, including reappearing configurations.
 func (c *labCatalog) seedJobs(ctx context.Context, limit int) (int,error) {
+	if err:=guardStorageWAL(ctx,c.db,c.path);err!=nil{return 0,err}
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return 0,err}
 	defer tx.Rollback()

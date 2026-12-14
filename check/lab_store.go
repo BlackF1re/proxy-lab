@@ -21,6 +21,7 @@ import (
 type labStore struct {
 	db                 *sql.DB
 	batch              *storageBatch
+	path               string
 	scope, run, policy string
 	initial, limit     int
 }
@@ -45,13 +46,16 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	fail := func(err error) (*labStore, error) { db.Close(); return nil, err }
+	// Recover/truncate an old journal before admitting new work. In
+	// particular this handles a previous version's multi-GiB WAL safely.
+	for _,q:=range []string{"PRAGMA busy_timeout=5000","PRAGMA journal_mode=WAL"}{if _,e=db.Exec(q);e!=nil{return fail(e)}}
+	if e=guardStorageWAL(context.Background(),db,path);e!=nil{return fail(e)}
 	for _, s := range []string{
-		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256", "PRAGMA journal_size_limit=2097152",
+		"PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256", "PRAGMA journal_size_limit=2097152",
 		"CREATE TABLE IF NOT EXISTS nodes(scope TEXT NOT NULL,id TEXT NOT NULL,config BLOB NOT NULL,last_check INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,failures INTEGER NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
 		"CREATE TABLE IF NOT EXISTS round_results(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,result BLOB NOT NULL,PRIMARY KEY(run,scope,id))",
 		"CREATE TABLE IF NOT EXISTS sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id))",
-		"CREATE TABLE IF NOT EXISTS memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(scope,id,source))",
 		"CREATE TABLE IF NOT EXISTS source_cache(scope TEXT NOT NULL,id TEXT NOT NULL,body BLOB,updated INTEGER NOT NULL,failures INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,id))",
 		"CREATE INDEX IF NOT EXISTS source_cache_age ON source_cache(updated)",
 		"CREATE INDEX IF NOT EXISTS observations_time ON observations(scope,checked)",
@@ -59,7 +63,6 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		"CREATE TABLE IF NOT EXISTS legacy_imports(scope TEXT PRIMARY KEY, digest TEXT NOT NULL, finished INTEGER NOT NULL, total INTEGER NOT NULL, alive INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS legacy_nodes(scope TEXT NOT NULL,id TEXT NOT NULL,protocol TEXT NOT NULL,server TEXT NOT NULL,port TEXT NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS legacy_sources(scope TEXT NOT NULL,id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL,parsed INTEGER NOT NULL,PRIMARY KEY(scope,id))",
-		"CREATE TABLE IF NOT EXISTS legacy_memberships(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(scope,id,source))",
 	} {
 		if _, e = db.Exec(s); e != nil {
 			return fail(e)
@@ -73,14 +76,17 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		var pages,size int64
 		if err=db.QueryRow("PRAGMA page_count").Scan(&pages);err!=nil{return fail(err)}
 		if err=db.QueryRow("PRAGMA page_size").Scan(&size);err!=nil{return fail(err)}
-		if size<=0||pages>limit/size{return fail(fmt.Errorf("existing database exceeds configured storage budget"))}
-		if _,err=db.Exec(fmt.Sprintf("PRAGMA max_page_count=%d",limit/size));err!=nil{return fail(err)}
+		// Reserve part of the envelope for WAL, temporary indexes and output.
+		// A SQLite page limit applies to the main file, not its sidecars.
+		pageBudget:=limit*3/4
+		if size<=0||pages>pageBudget/size{return fail(fmt.Errorf("existing database exceeds configured storage budget; select larger storage or explicitly migrate offline"))}
+		if _,err=db.Exec(fmt.Sprintf("PRAGMA max_page_count=%d",pageBudget/size));err!=nil{return fail(err)}
 		// FULL is retained for normal desktop deployments. Managed storage
 		// trades only recent uncheckpointed observations for fewer fsyncs;
 		// WAL still protects database consistency after a power loss.
 		if _,err=db.Exec("PRAGMA synchronous=NORMAL");err!=nil{return fail(err)}
 	}
-	return &labStore{db: db,batch:newStorageBatch(db,delay), scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
+	return &labStore{db: db,path:path,batch:newStorageBatch(db,delay,path), scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
 }
 
 func initSourceCacheUsage(db *sql.DB) error {
@@ -108,7 +114,7 @@ func labScope(c *LabControl) string {
 	h := sha256.Sum256([]byte(v))
 	return hex.EncodeToString(h[:])
 }
-func (s *labStore) close() { s.batch.close(); s.db.Close() }
+func (s *labStore) close() { s.batch.close(); _=guardStorageWAL(context.Background(),s.db,s.path); s.db.Close() }
 func (s *labStore) hasNodeHistory() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE scope=?)
@@ -155,8 +161,10 @@ func (s *labStore) probe(id string, p map[string]any, reason string, now time.Ti
 	if id == "" {
 		return nil
 	}
-	// Local DB contains credentials: never export it with diagnostic reports.
-	raw, e := json.Marshal(p)
+	// The original candidate lives in the resumable queue, not this index.
+	// The round database needs only diagnostic fields, not duplicated
+	// credentials/configuration payloads for hundreds of thousands of nodes.
+	raw, e := json.Marshal(map[string]any{"type":p["type"],"server":p["server"],"port":p["port"]})
 	if e != nil {
 		return e
 	}
@@ -192,36 +200,44 @@ func (s *labStore) quality(id string, o qualityOutcome) error {
 	})
 	return e
 }
-func (s *labStore) memberships(nodes map[string]*auditNode, sources map[string]*auditSource) error {
-	tx, e := s.db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	now := time.Now().Unix()
-	src, e := tx.Prepare("INSERT INTO sources VALUES(?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET url=excluded.url,status=excluded.status,parsed=excluded.parsed,last_seen=excluded.last_seen")
-	if e != nil {
-		return e
-	}
-	defer src.Close()
-	for id, x := range sources {
-		if _, e = src.Exec(s.scope, id, x.url, x.status, x.parsed, now); e != nil {
-			return e
-		}
-	}
-	m, e := tx.Prepare("INSERT INTO memberships VALUES(?,?,?,?) ON CONFLICT(scope,id,source) DO UPDATE SET last_seen=excluded.last_seen")
-	if e != nil {
-		return e
-	}
-	defer m.Close()
-	for id, n := range nodes {
-		for sid := range n.sources {
-			if _, e = m.Exec(s.scope, id, sid, now); e != nil {
-				return e
-			}
-		}
-	}
-	return tx.Commit()
+// Provenance is already streamed to memberships.csv and checkpointed in
+// queue.gob. The old redundant SQLite table has no runtime consumer.
+// Leave any existing table untouched: destructive cleanup/VACUUM is an
+// explicit offline operation, never a surprise multi-GiB startup write.
+func(s *labStore) saveSources(sources map[string]*auditSource)error{
+ ids:=make([]string,0,len(sources))
+ for id:=range sources{ids=append(ids,id)}
+ sort.Strings(ids)
+ now:=time.Now().Unix()
+ for start:=0;start<len(ids);start+=128{
+  if e:=guardStorageWAL(context.Background(),s.db,s.path);e!=nil{return e}
+  _,e:=storageWrite(s.batch,s.db,context.Background(),func(tx *sql.Tx)(bool,error){
+   for _,id:=range ids[start:min(start+128,len(ids))]{
+    x:=sources[id]
+    if _,e:=tx.Exec("INSERT INTO sources VALUES(?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET url=excluded.url,status=excluded.status,parsed=excluded.parsed,last_seen=excluded.last_seen",s.scope,id,x.url,x.status,x.parsed,now);e!=nil{return false,e}
+   }
+   return true,nil
+  })
+  if e!=nil{return e}
+ }
+ return nil
+}
+
+// Keep detailed history for a bounded time, never delete the active
+// checkpoint or the most recent observation per node needed for scheduling.
+func(s *labStore) pruneRoundHistory(ctx context.Context,now time.Time)error{
+ for range 16{
+  if e:=guardStorageWAL(ctx,s.db,s.path);e!=nil{return e}
+  n,e:=storageWrite(s.batch,s.db,ctx,func(tx *sql.Tx)(int64,error){
+   res,e:=tx.ExecContext(ctx,`DELETE FROM observations WHERE rowid IN (
+    SELECT o.rowid FROM observations o WHERE o.scope=? AND o.run<>? AND o.checked<?
+     AND EXISTS(SELECT 1 FROM observations n WHERE n.scope=o.scope AND n.id=o.id AND (n.checked>o.checked OR (n.checked=o.checked AND n.rowid>o.rowid)))
+    ORDER BY o.checked LIMIT 1024)`,s.scope,s.run,now.Add(-7*24*time.Hour).Unix())
+   if e!=nil{return 0,e};return res.RowsAffected()
+  })
+  if e!=nil{return e};if n<1024{break}
+ }
+ return nil
 }
 
 type LabDBStats struct {
@@ -256,24 +272,26 @@ func ReadLabDBStats(base string, c *LabControl) (LabDBStats, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	if _,e=db.ExecContext(ctx,"PRAGMA query_only=ON");e!=nil{return out,e}
 	if _, e = db.Exec("PRAGMA busy_timeout=1000"); e != nil {
 		return out, e
 	}
 	scope := labScope(c)
-	if e = db.QueryRow("SELECT count(*),coalesce(sum(alive),0) FROM nodes WHERE scope=?", scope).Scan(&out.Known, &out.Alive); e != nil {
+	if e = db.QueryRowContext(ctx,"SELECT count(*),coalesce(sum(alive),0) FROM nodes WHERE scope=?", scope).Scan(&out.Known, &out.Alive); e != nil {
 		return out, e
 	}
-	e = db.QueryRow("SELECT count(*),count(quality),count(DISTINCT run) FROM observations WHERE scope=?", scope).Scan(&out.Observations, &out.QualityObservations, &out.Runs)
+	e = db.QueryRowContext(ctx,"SELECT count(*),count(quality),count(DISTINCT run) FROM observations WHERE scope=?", scope).Scan(&out.Observations, &out.QualityObservations, &out.Runs)
 	if e != nil {
 		return out, e
 	}
 	// r12 databases do not have the legacy table before the first r13 round.
 	var exists int
-	if e = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='legacy_imports'").Scan(&exists); e != nil {
+	if e = db.QueryRowContext(ctx,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='legacy_imports'").Scan(&exists); e != nil {
 		return out, e
 	}
 	if exists != 0 {
-		e = db.QueryRow("SELECT total,alive,finished FROM legacy_imports WHERE scope=?", scope).Scan(&out.Historical, &out.HistoricalAlive, &out.HistoricalFinished)
+		e = db.QueryRowContext(ctx,"SELECT total,alive,finished FROM legacy_imports WHERE scope=?", scope).Scan(&out.Historical, &out.HistoricalAlive, &out.HistoricalFinished)
 		if e == sql.ErrNoRows {
 			e = nil
 		}
@@ -307,6 +325,8 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, 
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	if _,e=db.ExecContext(ctx,"PRAGMA query_only=ON");e!=nil{return nil,e}
 	if _, e = db.Exec("PRAGMA busy_timeout=2000"); e != nil {
 		return nil, e
 	}
@@ -327,7 +347,7 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, 
 	}
 	orderBy:="n.last_check DESC"
 	if len(order)>0 {allowed:=map[string]string{"server":"coalesce(json_extract(n.config,'$.server'),'')","protocol":"coalesce(json_extract(n.config,'$.type'),'')","checked":"n.last_check","state":"coalesce(json_extract(o.quality,'$.stage'),n.reason)","speed":"CAST(json_extract(o.quality,'$.large_mbps') AS REAL)","latency":"n.latency_ms","country":"coalesce(json_extract(o.quality,'$.country'),'')"};if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}}
-	rows, e := db.Query("SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY "+orderBy+",n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
+	rows, e := db.QueryContext(ctx,"SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY "+orderBy+",n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
 	if e != nil {
 		return nil, e
 	}
@@ -397,10 +417,12 @@ func ReadLabNodeHistory(base string, c *LabControl, id string) (LabNodeHistory, 
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	if _,e=db.ExecContext(ctx,"PRAGMA query_only=ON");e!=nil{return out,e}
 	if _, e = db.Exec("PRAGMA busy_timeout=2000"); e != nil {
 		return out, e
 	}
-	rows, e := db.Query("SELECT run,checked,alive,reason,latency_ms,quality FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 30", labScope(c), id)
+	rows, e := db.QueryContext(ctx,"SELECT run,checked,alive,reason,latency_ms,quality FROM observations WHERE scope=? AND id=? ORDER BY checked DESC,rowid DESC LIMIT 30", labScope(c), id)
 	if e != nil {
 		return out, e
 	}

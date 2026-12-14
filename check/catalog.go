@@ -26,6 +26,7 @@ import (
 type labCatalog struct {
 	db *sql.DB
 	batch *storageBatch
+	path string
 	scope string
 	control *LabControl
 	lockToken string
@@ -52,7 +53,7 @@ func catalogAcquisitionScope(control *LabControl) (string,error) {
 func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 	scope,err:=catalogAcquisitionScope(control)
 	if err!=nil{return nil,err}
-	c := &labCatalog{db: store.db,batch:store.batch, scope: scope, control: control}
+	c := &labCatalog{db: store.db,batch:store.batch,path:store.path, scope: scope, control: control}
 	tx, err := c.db.Begin()
 	if err != nil {
 		return nil, err
@@ -173,6 +174,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		}
 	}
 	partial:=status=="partial"
+	if err:=guardStorageWAL(ctx,c.db,c.path);err!=nil{return err}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -228,13 +230,24 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	}
 	defer stmt.Close()
 	policyCtx:=proxyutils.WithProtocolPolicy(ctx,c.control.Protocols)
+	// A source is an atomic snapshot; cap the size of that transaction on
+	// managed devices. The bounded partial snapshot never erases missing
+	// members or commits HTTP validators for the unprocessed suffix.
+	maxRows,maxBytes:=catalogSnapshotBudget()
+	rowsStaged,bytesStaged:=0,0
 	stageNode:=func(node map[string]any)error{
 		if !proxyutils.ProtocolAllowed(policyCtx,node){return nil}
 		proxyutils.NormalizeProtocol(node)
 		raw,hash,err:=catalogConfig(node)
 		if err!=nil{return err}
 		name,_:=node["name"].(string)
-		_,err=stmt.ExecContext(ctx,hash[:],raw,name)
+		if maxRows>0&&(rowsStaged>=maxRows||bytesStaged+len(raw)+len(name)>maxBytes){
+			partial=true;status="partial";return nil
+		}
+		res,err:=stmt.ExecContext(ctx,hash[:],raw,name)
+		if err!=nil{return err}
+		n,err:=res.RowsAffected()
+		if n>0{rowsStaged++;bytesStaged+=len(raw)+len(name)}
 		return err
 	}
 	for _,node:=range nodes{if err:=stageNode(node);err!=nil{return err}}
@@ -258,6 +271,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if err := stmt.Close(); err != nil {
 		return err
 	}
+	if partial&&rowsStaged==0&&maxRows>0{return fmt.Errorf("source snapshot exceeds managed transaction budget")}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_configs(hash,config) SELECT hash,config FROM catalog_stage WHERE true ON CONFLICT(hash) DO NOTHING"); err != nil {
 		return err
 	}
@@ -396,6 +410,7 @@ func (c *labCatalog) syncExplicitSources(ctx context.Context)error{
 }
 
 func(c *labCatalog) syncInventory(ctx context.Context,urls []string,authoritative bool)error{
+	if err:=guardStorageWAL(ctx,c.db,c.path);err!=nil{return err}
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
@@ -478,4 +493,12 @@ func cleanCatalogSpools(base string){
  for _,entry:=range entries{
   if entry.IsDir()&&strings.HasPrefix(entry.Name(),".catalog-source-"){_ = os.RemoveAll(filepath.Join(base,entry.Name()))}
  }
+}
+
+// Deliberately bounded per-source snapshot on constrained devices.
+// Desktop catalogs retain full source snapshots.
+func catalogSnapshotBudget()(int,int){
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return 0,0}
+ limit,e:=catalogStorageLimit();if e!=nil{return 128,64<<10}
+ return int(min(int64(2048),max(int64(128),limit/(64<<10)))),int(min(int64(1<<20),max(int64(64<<10),limit/32)))
 }

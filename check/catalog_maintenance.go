@@ -31,6 +31,7 @@ func initCatalogMaintenance(tx *sql.Tx)error{
 // Maintenance is deliberately incremental. It never VACUUMs or removes
 // legacy round data. SQLite reuses freed pages on future inserts.
 func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)error{
+	if err:=guardStorageWAL(ctx,c.db,c.path);err!=nil{return err}
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
@@ -123,7 +124,9 @@ func(r *catalogRuntime) measureStorage(ctx context.Context){
 	used:=(pages-free)*size
 	// Stop acquisition early, but keep revalidating the existing catalog
 	// while actual filesystem reserve remains intact.
-	r.catalogFull.Store(used>=r.storageLimit*8/10)
+	threshold:=r.storageLimit*8/10
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{threshold=r.storageLimit*55/100}
+	r.catalogFull.Store(used>=threshold)
 	if st,err:=os.Stat(filepath.Join(r.base,"lab.sqlite-wal"));err==nil{used+=st.Size()}
 	r.storageBytes.Store(used)
 	r.measureStorageHeadroom()

@@ -4,7 +4,7 @@ umask 077
 fail(){ echo "proxy-lab: $*" >&2; exit 1; }
 requested_mount="$(uci -q get proxy-lab.main.mount || echo auto)"
 requested_root="$(uci -q get proxy-lab.main.directory || echo auto)"
-engine="$(uci -q get proxy-lab.main.engine || echo round)"
+engine="$(uci -q get proxy-lab.main.engine || echo catalog)"
 mem="$(uci -q get proxy-lab.main.memory_mib || echo auto)"
 workers="$(uci -q get proxy-lab.main.workers || echo 4)"
 cpu_ceiling="$(uci -q get proxy-lab.main.cpu_ceiling || echo auto)"
@@ -39,6 +39,7 @@ fi
 plan="$(/usr/libexec/proxy-lab-storage "$selection")" || fail "storage selection failed"
 set -- $plan
 mode="$1"; mount="$2"; free="$3"; reserve="$4"; batch="$5"
+[ "$mode:$engine" != volatile:round ] || fail "round engine requires persistent storage; use engine=catalog on diskless devices"
 # Bounded tmpfs on every device. No writes of telemetry or transient state
 # to the system overlay. Reserve memory for both routing and the checker.
 total="$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)"

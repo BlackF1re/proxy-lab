@@ -22,6 +22,7 @@ type storageBatchRequest struct {
 type storageBatchResult struct{ value any; err error }
 type storageBatch struct {
  db *sql.DB
+ path string
  delay time.Duration
  queue chan storageBatchRequest
  done chan struct{}
@@ -32,15 +33,17 @@ type storageBatch struct {
 
 func storageBatchDelay()(time.Duration,error){
  raw:=os.Getenv("PROXY_LAB_WRITE_BATCH_MS")
- if raw==""||raw=="0"{return 0,nil}
+ if raw==""{return 10*time.Millisecond,nil}
+ if raw=="0"{return 0,nil}
  n,err:=strconv.Atoi(raw)
  if err!=nil||n<10||n>2000{return 0,fmt.Errorf("invalid write batch delay (10..2000 ms)")}
  return time.Duration(n)*time.Millisecond,nil
 }
 
-func newStorageBatch(db *sql.DB, delay time.Duration)*storageBatch{
- if delay==0{return nil}
+func newStorageBatch(db *sql.DB, delay time.Duration,paths ...string)*storageBatch{
+ if delay==0&&len(paths)==0{return nil}
  b:=&storageBatch{db:db,delay:delay,queue:make(chan storageBatchRequest,64),done:make(chan struct{})}
+ if len(paths)>0{b.path=paths[0]}
  go b.loop()
  return b
 }
@@ -59,7 +62,7 @@ func(b *storageBatch)loop(){
   group:=[]storageBatchRequest{first}
   timer:=time.NewTimer(b.delay)
  collect:
-  for len(group)<64{
+  for b.delay>0&&len(group)<64{
    select{
    case req,ok:=<-b.queue:
     if !ok{break collect}
@@ -78,7 +81,9 @@ func(b *storageBatch)execute(group []storageBatchRequest){
  defer cancel()
  var tx *sql.Tx
  var err error
- if !catalogStoragePresent(){err=fmt.Errorf("selected storage mount unavailable")}else{tx,err=b.db.BeginTx(ctx,nil)}
+ if err=guardStorageWAL(ctx,b.db,b.path);err==nil{
+  if !catalogStoragePresent(){err=fmt.Errorf("selected storage mount unavailable")}else{tx,err=b.db.BeginTx(ctx,nil)}
+ }
  committed:=uint64(0)
  if err==nil{
   defer tx.Rollback()
