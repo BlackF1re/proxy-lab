@@ -316,6 +316,14 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	}
 	// Bound parsed results waiting for earlier URLs, while keeping workers busy.
 	window := min(2*concurrency, len(subUrls))
+	snapshot, catalogMode := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, LabSourceVersion) error)
+	if catalogMode {
+		// A catalog snapshot commits independently. Never hold large parsed
+		// results behind a slow earlier download. Low-memory mode has only
+		// one outstanding response, including the committing snapshot.
+		window=concurrency
+		if os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"{window=min(1,len(subUrls));concurrency=window}
+	}
 	jobs := make(chan int, window)
 	results := make(chan sourceResult, concurrency)
 	var workers sync.WaitGroup
@@ -353,6 +361,14 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		case result := <-results:
 			if result.err != nil {
 				return fmt.Errorf("source cache: %w", result.err)
+			}
+			if catalogMode{
+				if err:=ctx.Err();err!=nil{return err}
+				if err:=snapshot(utils.WarpUrl(subUrls[result.index].url),result.status,result.nodes,result.version);err!=nil{return err}
+				if len(result.nodes)>0{if err:=consume(result.nodes);err!=nil{return err}}
+				if next+window<len(subUrls){jobs<-next+window}
+				next++
+				continue
 			}
 			pending[result.index] = result
 		}

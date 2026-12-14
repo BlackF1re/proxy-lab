@@ -47,6 +47,7 @@ type catalogRuntime struct{
 	cpuPressure atomic.Bool
 	cpuPercent atomic.Int32
 	hostCPUPercent atomic.Int32
+	hardCPUQuota bool
 	pressureEpoch atomic.Uint64
 	speedActive atomic.Bool
 	admission catalogAdmission
@@ -221,6 +222,8 @@ func(r *catalogRuntime) adapt(){
  if cpu>=0{r.cpuPercent.Store(int32(cpu*100))}
  if host>=0{r.hostCPUPercent.Store(int32(host*100))}
  target:=float64(r.catalog.control.CPUPercent)/100
+ // A heavily throttled process has biased timeout/throughput observations.
+ if r.resource.throttling>=.25{cpu=max(cpu,target+.026)}
  if pressure>=.85{r.memoryPressure.Store(true)}else if pressure<.73{r.memoryPressure.Store(false)}
  if cpu>=target+.025||host>=.92{r.cpuPressure.Store(true)}else if (cpu<0||cpu<target*.85)&&(host<0||host<.83){r.cpuPressure.Store(false)}
  if r.memoryPressure.Load()||r.cpuPressure.Load(){r.pressureEpoch.Add(1)}
@@ -257,7 +260,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount=time.Now(),current
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":r.catalog.control.CPUPercent,"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":r.catalog.control.CPUPercent,"cpu_hard_limit":r.hardCPUQuota,"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
 }
 
@@ -320,6 +323,8 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	if err!=nil{return err}
 	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
 	r.health.catalog=c
+	r.hardCPUQuota=applyCatalogCPUQuota(control.CPUPercent)
+	if os.Getenv("PROXY_LAB_CPU_MANAGED")=="1"&&!r.hardCPUQuota{slog.Warn("CPU quota unavailable; using adaptive admission")}
 	r.measureStorage(ctx)
 	r.admission=catalogAdmission{probe:min(4,control.AliveWorkers),quality:1}
 	r.probeLimit.Store(int32(r.admission.probe))

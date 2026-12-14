@@ -65,8 +65,10 @@ fi
 test "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" || fail "unsafe state directory"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
 grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
-grep -qw cpu /sys/fs/cgroup/cgroup.controllers || fail "CPU controller unavailable"
-grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control || echo +cpu > /sys/fs/cgroup/cgroup.subtree_control
+# CPU accounting is optional on kernels without CFS bandwidth control.
+if grep -qw cpu /sys/fs/cgroup/cgroup.controllers; then
+ grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control || (echo +cpu > /sys/fs/cgroup/cgroup.subtree_control) || true
+fi
 cg=/sys/fs/cgroup/proxy-lab
 mkdir -p "$cg"
 echo $((mem*1048576)) > "$cg/memory.max"
@@ -74,11 +76,31 @@ echo 0 > "$cg/memory.swap.max"
 cpus="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo || true)"
 test "$cpus" -ge 1 || cpus=1
 quota=$((1000*cpus*cpu_ceiling))
-printf '%s 100000\n' "$quota" > "$cg/cpu.max"
-test "$(cat "$cg/cpu.max")" = "$quota 100000" || fail "CPU ceiling not set"
+cpu_managed=0
+process_group="$cg"
+if [ -f "$cg/cpu.max" ]; then
+ if printf '%s 100000\n' "$quota" > "$cg/cpu.max" && test "$(cat "$cg/cpu.max")" = "$quota 100000"; then
+  # The child may lower its own budget, never exceed the root-owned parent.
+  if mkdir -p "$cg/workload" && (grep -qw cpu "$cg/cgroup.subtree_control" || (echo +cpu > "$cg/cgroup.subtree_control")); then
+   process_group="$cg/workload"
+   if printf '%s 100000\n' "$quota" > "$process_group/cpu.max" && chown 998:998 "$process_group/cpu.max"; then
+    cpu_managed=1
+   fi
+  fi
+ else
+  echo "proxy-lab: hard CPU ceiling unavailable; using adaptive controller" >&2
+ fi
+else
+ echo "proxy-lab: CPU quota unsupported; using adaptive controller" >&2
+fi
+# A previous launch may already have enabled the child controller.
+if grep -qw cpu "$cg/cgroup.subtree_control"; then
+ mkdir -p "$cg/workload"
+ process_group="$cg/workload"
+fi
 test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.swap.max")" = 0 || fail "memory limit not set"
 /usr/libexec/proxy-lab-guard
 cd "$state"
-echo 0 > "$cg/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_LOW_MEMORY=1 PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" TMPDIR="$state/tmp" LOG_LEVEL=info \
+echo 0 > "$process_group/cgroup.procs"
+exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY=1 PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" TMPDIR="$state/tmp" LOG_LEVEL=info \
  nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$state/config.yaml"

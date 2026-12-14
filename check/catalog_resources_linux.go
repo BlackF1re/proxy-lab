@@ -4,6 +4,7 @@ package check
 
 import (
 	"os"
+ "fmt"
 	"strconv"
 	"strings"
  "syscall"
@@ -32,6 +33,25 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 			r.total,r.idle=total,idle
 		}
 	}
+	// CPU quota saturation is visible even when actual usage cannot exceed
+	// its cap. Avoid growing the worker pool into sustained throttling.
+	statPath:="/sys/fs/cgroup/proxy-lab/cpu.stat"
+	if os.Getenv("PROXY_LAB_CPU_MANAGED")=="1"{statPath="/sys/fs/cgroup/proxy-lab/workload/cpu.stat"}
+	if raw,err:=os.ReadFile(statPath);err==nil{
+		var periods,throttled uint64
+		for _,line:=range strings.Split(string(raw),"\n"){
+			fields:=strings.Fields(line)
+			if len(fields)!=2{continue}
+			n,err:=strconv.ParseUint(fields[1],10,64)
+			if err!=nil{continue}
+			switch fields[0]{case "nr_periods":periods=n;case "nr_throttled":throttled=n}
+		}
+		r.throttling=0
+		if r.cpuPeriods>0&&periods>r.cpuPeriods&&throttled>=r.cpuThrottled{
+			r.throttling=float64(throttled-r.cpuThrottled)/float64(periods-r.cpuPeriods)
+		}
+		r.cpuPeriods,r.cpuThrottled=periods,throttled
+	}
 	// OpenWrt launcher places the service in this cgroup. Elsewhere the
 	// Go soft memory limit still controls admissions.
 	a,ea:=os.ReadFile("/sys/fs/cgroup/proxy-lab/memory.current")
@@ -54,4 +74,21 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 		}
 	}
 	return
+}
+
+
+// Only the fixed child cpu.max is writable. Its parent ceiling and memory
+// limits remain root-owned. On unsupported kernels use adaptive admission.
+func applyCatalogCPUQuota(percent int)bool{
+ if os.Getenv("PROXY_LAB_CPU_MANAGED")!="1"{return false}
+ if percent<5||percent>CatalogCPUCeiling(){return false}
+ const path="/sys/fs/cgroup/proxy-lab/workload/cpu.max"
+ file,err:=os.OpenFile(path,os.O_WRONLY,0)
+ if err!=nil{return false}
+ want:=fmt.Sprintf("%d 100000",catalogCPUQuota(percent))
+ _,err=fmt.Fprintln(file,want)
+ closeErr:=file.Close()
+ if err!=nil||closeErr!=nil{return false}
+ raw,err:=os.ReadFile(path)
+ return err==nil&&strings.TrimSpace(string(raw))==want
 }

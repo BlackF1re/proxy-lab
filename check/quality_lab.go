@@ -278,20 +278,42 @@ func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, cont
 	if r.StatusCode != 200 || (r.ContentLength >= 0 && (r.ContentLength < t.MinBytes || r.ContentLength > 2<<20)) {
 		return fmt.Errorf("unexpected content response")
 	}
-	b, e := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
-	if e != nil || int64(len(b)) < t.MinBytes || len(b) > 2<<20 || (r.ContentLength >= 0 && int64(len(b)) != r.ContentLength) {
-		return fmt.Errorf("incomplete content")
-	}
-	if t.Marker != "" && !bytes.Contains(b, []byte(t.Marker)) {
-		return fmt.Errorf("content marker mismatch")
-	}
-	if t.SHA256 != "" {
-		sum := sha256.Sum256(b)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), t.SHA256) {
-			return fmt.Errorf("content hash mismatch")
-		}
-	}
-	return nil
+	return validateQualityBody(r.Body,t,r.ContentLength)
+}
+// Keep only a small streaming window and the marker overlap; exact size,
+// marker and SHA-256 requirements are unchanged.
+func validateQualityBody(body io.Reader,t qualityTarget,declared int64)error{
+ const maxBody=2<<20
+ marker:=[]byte(t.Marker)
+ if len(marker)>maxBody{return fmt.Errorf("content marker mismatch")}
+ buf:=make([]byte,16*1024+max(0,len(marker)-1))
+ reader:=io.LimitReader(body,maxBody+1)
+ hash:=sha256.New()
+ var total int64
+ tail:=0
+ found:=len(marker)==0
+ for{
+  n,err:=reader.Read(buf[tail:])
+  if n>0{
+   chunk:=buf[tail:tail+n]
+   total+=int64(n)
+   if t.SHA256!=""{_,_=hash.Write(chunk)}
+   if !found{
+    found=bytes.Contains(buf[:tail+n],marker)
+    if !found{
+     keep:=min(len(marker)-1,tail+n)
+     copy(buf[:keep],buf[tail+n-keep:tail+n])
+     tail=keep
+    }else{tail=0}
+   }
+  }
+  if err==io.EOF{break}
+  if err!=nil||n==0{return fmt.Errorf("incomplete content")}
+ }
+ if total<t.MinBytes||total>maxBody||(declared>=0&&total!=declared){return fmt.Errorf("incomplete content")}
+ if !found{return fmt.Errorf("content marker mismatch")}
+ if t.SHA256!=""&&!strings.EqualFold(hex.EncodeToString(hash.Sum(nil)),t.SHA256){return fmt.Errorf("content hash mismatch")}
+ return nil
 }
 func qualityWithClient(r *Result, f func(*http.Client) error) error {
 	c := createClientWithTimeout(r.Proxy,true,r.qualityProbeTimeout)

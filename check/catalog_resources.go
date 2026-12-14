@@ -14,6 +14,8 @@ type catalogResource struct{
  total,idle uint64
  lastCPU float64
  lastTime time.Time
+ cpuPeriods,cpuThrottled uint64
+ throttling float64
 }
 
 // The privileged launcher can impose a stricter ceiling; the UI controls the
@@ -23,11 +25,17 @@ func CatalogCPUCeiling()int{
  return 100
 }
 
+func catalogCPUCores()int{
+ if n,err:=strconv.Atoi(os.Getenv("PROXY_LAB_CPU_CORES"));err==nil&&n>0&&n<=4096{return n}
+ return max(1,runtime.NumCPU())
+}
+func catalogCPUQuota(percent int)int64{return int64(catalogCPUCores())*int64(percent)*1000}
+
 func(r *catalogResource) processCPU(now time.Time,seconds float64)float64{
  previous,stamp:=r.lastCPU,r.lastTime
  r.lastCPU,r.lastTime=seconds,now
  if stamp.IsZero()||seconds<previous||!now.After(stamp){return -1}
- return (seconds-previous)/now.Sub(stamp).Seconds()/float64(max(1,runtime.NumCPU()))
+ return (seconds-previous)/now.Sub(stamp).Seconds()/float64(catalogCPUCores())
 }
 
 // The portable runtime estimate includes Go CPU classes, including GC, but
