@@ -23,6 +23,20 @@ Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/st
 
 The catalog service uses a dedicated account, WAN-only IPv4 nftables isolation, nice +10, low cgroup CPU weight and a hard memory cap calculated from Linux MemTotal/MemAvailable at startup. CPU starts at 20% and adapts to measured pressure; the Go soft memory target and concurrency change at runtime. Set `memory_mib`, `cpu_ceiling` and `cpu_initial` to `auto` to enable automatic sizing. Existing numeric settings are retained as optional bounds; the memory cap is clamped to safe startup headroom. The service refuses to start if fewer than 64 MiB can safely be assigned. The [Router Performance Lab](router-performance.md) validates behavior, not a universal optimal profile. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
 
+### Upgrade from 0.1.x
+
+The existing UCI configuration is preserved during package upgrades. Existing numeric CPU and memory settings continue to act as bounds. To explicitly opt into the automatic envelope for catalog mode:
+
+```sh
+uci set proxy-lab.main.memory_mib='auto'
+uci set proxy-lab.main.cpu_ceiling='auto'
+uci set proxy-lab.main.cpu_initial='auto'
+uci commit proxy-lab
+/etc/init.d/proxy-lab restart
+```
+
+Set the optional CPU ceiling in the web panel to 0 (automatic) as well. The legacy round engine remains the default; switching engines is a separate explicit decision.
+
 [Catalog architecture and settings](continuous-catalog.md).
 
 > [!IMPORTANT]

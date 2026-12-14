@@ -4,7 +4,7 @@
 
 1. Enable the catalog engine: `PROXY_LAB_ENGINE=catalog` on desktop or `engine=catalog` on [OpenWrt](openwrt.md).
 2. Select subscription input, local saving, continuous mode and quality rules. Disable full rounds and skipped probes.
-3. Set the CPU budget in the web panel and start.
+3. Leave the CPU budget at 0 (automatic) in the web panel and start. Set a nonzero ceiling only when an explicit administrative limit is needed.
 
 > [!IMPORTANT]
 > Stop the existing service, back up SQLite and upgrade the managed VPS publisher (catalog expiry support) before switching. Use one writer per data directory. The catalog engine is currently opt-in.
@@ -31,14 +31,14 @@ flowchart LR
 
 ## Resources
 
-The CPU slider sets the maximum CPU share (default 75%). The governor starts at 35%, samples Linux every two seconds, decreases quickly under pressure and recovers slowly. It reserves 20% CPU capacity and at least 32 MiB (or 12.5%) system memory when possible. It uses MemAvailable, PSI, softirq, softnet and forwarding counters. Heavy transfers pause during sustained transit traffic; critical pressure cancels running work without failed observations. OpenWrt uses a hard cgroup ceiling, low scheduler weight and a bounded adaptive Go memory target.
+The CPU slider is an optional ceiling (0 = automatic). The governor normally starts at 20%, samples Linux every two seconds, decreases quickly under pressure and recovers slowly. It reserves 20% CPU capacity and at least 32 MiB (or 12.5%) system memory when possible. It uses MemAvailable, PSI, softirq, softnet and forwarding counters. Heavy transfers pause during sustained transit traffic; critical pressure cancels running work without failed observations. On OpenWrt the launcher sizes a hard memory cap from installed and available RAM at startup; runtime adjusts the CPU quota, Go memory target and worker admission. Nice +10 and low cgroup scheduler weight give foreground work priority. A numeric setting is an optional administrative bound, not a benchmark-derived optimum.
 
 | Setting | Environment | Default |
 | --- | --- | --- |
-| `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | 75% |
-| `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | 35% |
-| Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s (router) |
-| `memory_mib` (OpenWrt) | Go memory limit + cgroup | 96 MiB |
+| `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | auto (100% administrative ceiling; runtime reserves capacity) |
+| `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | auto (20% starting target) |
+| Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s per CPU (low-memory mode) |
+| `memory_mib` (OpenWrt) | Go memory limit + cgroup | auto (safe startup envelope, 64–2048 MiB) |
 | `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | 8192 |
 | `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
 | `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
@@ -55,7 +55,7 @@ Low-memory mode uses one in-flight source, a disk spool for common YAML and URI 
 
 `PROXY_LAB_CATALOG_SCALE=1 go test -tags=headless ./check -run '^TestCatalogScale$' -v -timeout=25m`
 
-CI covers one million configurations, ten million memberships, recovery, selection, expiry and resource control. The separate [Router Performance Lab](router-performance.md) selects a feasible starting profile.
+CI covers one million configurations, ten million memberships, recovery, selection, expiry and resource control. The separate [Router Performance Lab](router-performance.md) validates automatic adaptation and forwarding under competing CPU/RAM load; it does not choose a fixed deployment profile.
 
 > [!WARNING]
 > Validate peak memory, WAN throughput, resource contention and recovery on the target router before making the engine the default.

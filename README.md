@@ -15,7 +15,7 @@ Enable the new continuous engine with `PROXY_LAB_ENGINE=catalog`. See [catalog s
 
 - Persistent SQLite catalog, exact deduplication and independent source updates.
 - Availability, content, stability, latency and throughput checks; failure confirmation and adaptive retries in catalog mode.
-- CPU budget slider, adaptive concurrency and low-memory disk spooling in catalog mode.
+- Automatic Linux resource sizing, adaptive CPU/RAM budgets and concurrency, low-memory disk spooling in catalog mode.
 - Country/protocol filters, naming templates, subscription profiles, local and managed VPS publication.
 - English/Russian panel, reports and diagnostics.
 
