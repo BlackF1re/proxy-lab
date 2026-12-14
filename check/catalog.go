@@ -29,7 +29,7 @@ type labCatalog struct {
 	qualityInterval time.Duration
 }
 
-func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
+func catalogAcquisitionScope(control *LabControl) (string,error) {
 	types := slices.Clone(config.GlobalConfig.NodeType)
 	slices.Sort(types)
 	types = slices.Compact(types)
@@ -40,9 +40,15 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		AllowHTTP bool
 	}{control.NetworkID, config.GlobalConfig.SubUrlsGetUA, types, control.AllowHTTPSource})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	c := &labCatalog{db: store.db, scope: fmt.Sprintf("%x", sha256.Sum256(policy)), control: control}
+	return fmt.Sprintf("%x", sha256.Sum256(policy)),nil
+}
+
+func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
+	scope,err:=catalogAcquisitionScope(control)
+	if err!=nil{return nil,err}
+	c := &labCatalog{db: store.db, scope: scope, control: control}
 	tx, err := c.db.Begin()
 	if err != nil {
 		return nil, err
@@ -53,6 +59,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		"CREATE TABLE IF NOT EXISTS catalog_sources(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, last_attempt INTEGER NOT NULL DEFAULT 0, last_success INTEGER, failures INTEGER NOT NULL DEFAULT 0, next_refresh INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,url))",
 		"CREATE INDEX IF NOT EXISTS catalog_source_due ON catalog_sources(scope,next_refresh,id)",
 		"CREATE TABLE IF NOT EXISTS catalog_source_versions(source_id INTEGER PRIMARY KEY, body_hash TEXT NOT NULL CHECK(length(body_hash)=64))",
+		"CREATE TABLE IF NOT EXISTS catalog_source_activity(source_id INTEGER PRIMARY KEY,unchanged INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_http_validators(source_id INTEGER PRIMARY KEY, etag TEXT NOT NULL, last_modified TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
@@ -189,7 +196,12 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 			return fmt.Errorf("catalog snapshot version changed during acquisition")
 		}
 		if err:=saveCatalogValidators(ctx,tx,sid,v);err!=nil{return err}
-		next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
+		if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_source_activity VALUES(?,1) ON CONFLICT(source_id) DO UPDATE SET unchanged=min(unchanged+1,12)",sid);err!=nil{return err}
+		var streak int
+		if err:=tx.QueryRowContext(ctx,"SELECT unchanged FROM catalog_source_activity WHERE source_id=?",sid).Scan(&streak);err!=nil{return err}
+		base:=time.Duration(c.control.SourceRefreshMinutes)*time.Minute
+		delay:=max(base,min(24*time.Hour,base*time.Duration(1<<min(3,streak/3))))
+		next := now.Add(delay).Unix()
 		if _, err := tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 			return err
 		}
@@ -248,6 +260,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		}
 	}
 	if err:=saveCatalogValidators(ctx,tx,sid,v);err!=nil{return err}
+	if _,err:=tx.ExecContext(ctx,"DELETE FROM catalog_source_activity WHERE source_id=?",sid);err!=nil{return err}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 	if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 		return err
@@ -396,10 +409,11 @@ func(c *labCatalog) seedSourceJobs(ctx context.Context,tx *sql.Tx,sid int64,now 
 	if err:=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM catalog_source_job_seed WHERE scope=? AND source_id=?)",scope,sid).Scan(&present);err!=nil{return err}
 	if present!=0{return nil}
 	if _,err:=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_jobs(scope,config_id,class,next_probe,failures)
-		SELECT ?,m.config_id,CASE WHEN t.hash IS NULL THEN 0 ELSE 2 END,coalesce(t.next_probe,0),coalesce(t.failures,0)
+		SELECT ?,m.config_id,CASE WHEN t.hash IS NOT NULL THEN 2 WHEN n.alive=1 THEN 1 ELSE 0 END,coalesce(t.next_probe,0),coalesce(t.failures,0)
 		FROM catalog_memberships m JOIN catalog_configs k ON k.id=m.config_id
 		LEFT JOIN catalog_tombstones t ON t.scope=? AND t.hash=k.hash AND t.expires>?
-		WHERE m.source_id=?`,scope,scope,now.Unix(),sid);err!=nil{return err}
+		LEFT JOIN nodes n ON n.scope=? AND n.id=lower(hex(k.hash))
+		WHERE m.source_id=?`,scope,scope,now.Unix(),labScope(c.control),sid);err!=nil{return err}
 	_,err:=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_source_job_seed VALUES(?,?)",scope,sid)
 	return err
 }

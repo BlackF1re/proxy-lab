@@ -72,12 +72,16 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 		SELECT j.scope,k.hash,max(j.next_probe,?),j.failures,? FROM catalog_gc_ids g JOIN catalog_configs k ON k.id=g.id JOIN catalog_jobs j ON j.config_id=k.id WHERE j.class=2
 		ON CONFLICT(scope,hash) DO UPDATE SET next_probe=excluded.next_probe,failures=excluded.failures,expires=excluded.expires`,stamp+86400,stamp+30*86400);err!=nil{return err}
 	for _,q:=range []string{
+		"DELETE FROM catalog_observations WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_jobs WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_configs WHERE id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_orphans WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_gc_ids",
 	}{if _,err=tx.ExecContext(ctx,q);err!=nil{return err}}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_tombstones WHERE (scope,hash) IN (SELECT scope,hash FROM catalog_tombstones WHERE expires<=? ORDER BY expires LIMIT 4096)",stamp);err!=nil{return err}
+	// Keep detailed observations for 30 days. Incremental deletion
+	// avoids a large blocking transaction on the hot writer.
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_observations WHERE id IN (SELECT id FROM catalog_observations WHERE checked<? ORDER BY checked,id LIMIT 8192)",stamp-30*86400);err!=nil{return err}
 	// Retain previous policy state for rollback for 30 days, then drop it
 	// incrementally. A newly selected old scope can be re-seeded.
 	var stale string

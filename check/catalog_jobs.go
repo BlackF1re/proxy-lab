@@ -47,6 +47,11 @@ func initCatalogJobs(tx *sql.Tx) error {
 	for _, q := range []string{
 		"CREATE TABLE IF NOT EXISTS catalog_jobs(scope TEXT NOT NULL,config_id INTEGER NOT NULL,class INTEGER NOT NULL DEFAULT 0,next_probe INTEGER NOT NULL DEFAULT 0,probe_lease TEXT NOT NULL DEFAULT '',probe_until INTEGER NOT NULL DEFAULT 0,probe_checked INTEGER NOT NULL DEFAULT 0,latency_ms INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,next_quality INTEGER NOT NULL DEFAULT 0,quality_lease TEXT NOT NULL DEFAULT '',quality_until INTEGER NOT NULL DEFAULT 0,quality_checked INTEGER NOT NULL DEFAULT 0,quality_failures INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,result BLOB,samples BLOB,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_job_config ON catalog_jobs(config_id,scope)",
+		"CREATE INDEX IF NOT EXISTS catalog_job_checked ON catalog_jobs(scope,probe_checked DESC,config_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_observations(id INTEGER PRIMARY KEY,scope TEXT NOT NULL,config_id INTEGER NOT NULL,checked INTEGER NOT NULL,kind INTEGER NOT NULL,passed INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL,quality BLOB)",
+		"CREATE INDEX IF NOT EXISTS catalog_observation_node ON catalog_observations(scope,config_id,checked DESC,id DESC)",
+		"CREATE INDEX IF NOT EXISTS catalog_observation_config ON catalog_observations(config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_observation_age ON catalog_observations(checked,id)",
 		"CREATE INDEX IF NOT EXISTS catalog_probe_due ON catalog_jobs(scope,class,next_probe,config_id)",
 		"CREATE INDEX IF NOT EXISTS catalog_quality_due ON catalog_jobs(scope,class,next_quality,config_id)",
 		"CREATE INDEX IF NOT EXISTS catalog_quality_priority ON catalog_jobs(scope,class,eligible,next_quality,config_id)",
@@ -209,7 +214,7 @@ func appendCatalogSample(raw []byte,s catalogSample,window int)([]byte,rollingSc
 	return b,score,err
 }
 
-func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,latency time.Duration,now time.Time)(bool,error){
+func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,latency time.Duration,now time.Time,reasons ...string)(bool,error){
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return false,err}
 	defer tx.Rollback()
@@ -233,6 +238,9 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 			failures,now.Unix(),now.Add(c.failureDelay(failures)).Unix(),samples,scope,j.id)
 	}
 	if err!=nil{return false,err}
+	reason:="failed"
+	if alive{reason="ok"}else if len(reasons)>0&&reasons[0]!=""{reason=reasons[0]}
+	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms) VALUES(?,?,?,0,?,?,?)",scope,j.id,now.Unix(),alive,reason,latency.Milliseconds());err!=nil{return false,err}
 	return true,tx.Commit()
 }
 
@@ -271,6 +279,9 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 	_,err=tx.ExecContext(ctx,`UPDATE catalog_jobs SET quality_checked=?,quality_failures=?,next_quality=?,quality_lease='',quality_until=0,eligible=?,result=?,samples=? WHERE scope=? AND config_id=?`,
 		now.Unix(),failures,next.Unix(),eligible,result,samples,scope,j.id)
 	if err!=nil{return false,err}
+	diagnostic,err:=json.Marshal(map[string]any{"policy":labQualityPolicy(c.control),"stage":o.stage,"large_mbps":o.large,"country":o.country,"egress_state":o.egressState,"content_passes":o.content})
+	if err!=nil{return false,err}
+	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms,quality) VALUES(?,?,?,1,?,?,?,?)",scope,j.id,now.Unix(),passed,o.stage,j.latency.Milliseconds(),diagnostic);err!=nil{return false,err}
 	return true,tx.Commit()
 }
 

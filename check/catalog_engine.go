@@ -134,7 +134,9 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		}
 		var latency time.Duration
 		if result!=nil{latency=result.Latency}
-		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now())
+		reason:=""
+		if n:=a.nodes[proxyutils.ConfigID(j.node)];n!=nil{reason=n.reason}
+		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now(),reason)
 		cancel()
 		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{r.probes.Add(1)}
 	}

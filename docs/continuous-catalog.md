@@ -21,6 +21,8 @@ The legacy engine remains selectable; rollback is not a database downgrade.
   configurations, memberships, HTTP validators and refresh/backoff state.
   Failed fetches preserve the previous snapshot. 304 and matching body hashes
   skip parsing; random UA and dual-variant representations disable unsafe reuse.
+  Unchanged snapshots progressively slow refresh (up to 8x base, capped at
+  24h unless the configured base is longer). A change restores the base cadence.
 * Availability and quality workers claim indexed SQLite jobs with fenced leases.
   The engine owns a renewable directory lease; a new owner recovers unfinished
   jobs. Network and policy identity fence observations. Primary scheduling
@@ -28,7 +30,10 @@ The legacy engine remains selectable; rollback is not a database downgrade.
   Quality alternates between eligible working nodes and other candidates.
 * A direct connectivity check guards negative results; it is a heuristic,
   not a proof of connectivity to all test endpoints. Cancellation releases jobs.
-  Rolling quality samples and timestamps determine eligibility.
+  Rolling quality samples and timestamps determine eligibility. Legacy known
+  working nodes receive priority on acquisition but must pass new observations.
+  The node/history API reads catalog observations in catalog mode; detailed
+  observations are retained for 30 days and never include connection credentials.
 * Every minute the engine can publish a bounded generation (512 nodes on
   low-memory, otherwise 4096; additional serialized size limit). Freshness
   expires independently for sources, availability and quality. After the
@@ -79,5 +84,6 @@ Before making this the default, verify sustained operation on actual OpenWrt
 with real subscriptions, repeated abrupt power loss, WAN outages, high arrival
 rates, disk exhaustion and resource contention. The parser still materializes
 one source response at a time; malformed URI lists may be partially parsed.
-The catalog does not yet offer full legacy historical-report parity. Do not
+The catalog node/history API does not combine previous round reports with
+current observations; full cross-engine historical-report parity remains open. Do not
 treat successful cross-builds or synthetic storage tests as hardware approval.
