@@ -123,7 +123,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			}
 			if partial{
 				status="partial"
-				if len(nodes)==0&&version.Count==0{status="invalid_catalog_snapshot"}
+				if len(nodes)==0&&version.Count==0&&!version.Windowed{status="invalid_catalog_snapshot"}
 			}
 			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
 				started := time.Now()
@@ -210,13 +210,20 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				return
 			}
 		}
+		var window *LabSourceWindow
+		if lookup,ok:=ctx.Value(labSourceWindowKey{}).(func(string)(LabSourceWindow,error));ok&&!cached{
+			w,e:=lookup(url);if e!=nil{cacheErr=e;return}
+			window=&w
+			version.Windowed,version.Offset=true,w.Offset
+		}
 		if spoolDir!=""&&!cached{
 			start:=time.Now()
-			path,count,incomplete,handled,err:=spoolCatalogSource(ctx,spoolDir,data)
+			path,count,incomplete,handled,err:=spoolCatalogSource(ctx,spoolDir,data,window)
 			if err!=nil{cacheErr=err;return}
 			if handled{
 				recordSourceTiming(ctx,SourceDecode,start)
 				version.Spool,version.Count=path,count
+				if window!=nil{version.NextOffset=window.NextOffset}
 				rawCount=count
 				partial=incomplete
 				parsed[i]=true
@@ -283,7 +290,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			needsRealitySubscriptionVariant(proxyList) {
 			// The second representation can change independently of the first.
 			// Never mark a dual-variant snapshot reusable by primary hash alone.
-			version = LabSourceVersion{}
+			version.Hash,version.ETag,version.LastModified="","",""
 			variant, err := downloadSubscription(ctx, client, url, realitySubscriptionUserAgent, 1)
 			if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
 				if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {

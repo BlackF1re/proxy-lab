@@ -65,6 +65,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		"CREATE INDEX IF NOT EXISTS catalog_source_due ON catalog_sources(scope,next_refresh,id)",
 		"CREATE TABLE IF NOT EXISTS catalog_source_versions(source_id INTEGER PRIMARY KEY, body_hash TEXT NOT NULL CHECK(length(body_hash)=64))",
 		"CREATE TABLE IF NOT EXISTS catalog_source_activity(source_id INTEGER PRIMARY KEY,unchanged INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_source_cursor(source_id INTEGER PRIMARY KEY,next_offset INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_http_validators(source_id INTEGER PRIMARY KEY, etag TEXT NOT NULL, last_modified TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
@@ -173,7 +174,8 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 			nodes=valid
 		}
 	}
-	partial:=status=="partial"
+	partial:=status=="partial"||v.Offset>0
+	if partial&&success{status="partial"}
 	if err:=guardStorageWAL(ctx,c.db,c.path);err!=nil{return err}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -237,9 +239,13 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	saturated,err:=catalogAtCapacity(ctx,tx)
 	if err!=nil{return err}
 	rowsStaged,bytesStaged:=0,0
+	ordinal,nextOffset:=0,v.NextOffset
+	windowedSpool:=v.Windowed&&v.Spool!=""
 	stageNode:=func(node map[string]any)error{
 		if !proxyutils.ProtocolAllowed(policyCtx,node){return nil}
 		proxyutils.NormalizeProtocol(node)
+		pos:=ordinal;ordinal++
+		if !windowedSpool&&(pos<v.Offset||nextOffset>0){return nil}
 		raw,hash,err:=catalogConfig(node)
 		if err!=nil{return err}
 		name,_:=node["name"].(string)
@@ -249,7 +255,12 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 			if !existing{partial=true;status="partial";return nil}
 		}
 		if maxRows>0&&(rowsStaged>=maxRows||bytesStaged+len(raw)+len(name)>maxBytes){
-			partial=true;status="partial";return nil
+			partial=true;status="partial"
+			if !windowedSpool{
+				nextOffset=pos
+				if rowsStaged==0{nextOffset=pos+1}
+			}
+			return nil
 		}
 		res,err:=stmt.ExecContext(ctx,hash[:],raw,name)
 		if err!=nil{return err}
@@ -277,6 +288,12 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	}
 	if err := stmt.Close(); err != nil {
 		return err
+	}
+	if v.Windowed||maxRows>0{
+		if nextOffset>0{
+			partial=true;status="partial"
+			if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_source_cursor VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET next_offset=excluded.next_offset",sid,nextOffset);err!=nil{return err}
+		}else if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_source_cursor WHERE source_id=?",sid);err!=nil{return err}
 	}
 	if partial&&rowsStaged==0&&maxRows>0{
 		// Do not spin forever on the first oversized/overflowing source.
@@ -326,6 +343,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _,err:=tx.ExecContext(ctx,"DELETE FROM catalog_source_activity WHERE source_id=?",sid);err!=nil{return err}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 	if partial{
+		if maxRows>0{next=now.Add(min(15*time.Minute,time.Duration(c.control.SourceRefreshMinutes)*time.Minute)).Unix()}
 		if _,err=tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),next,sid);err!=nil{return err}
 		return tx.Commit()
 	}
@@ -380,7 +398,16 @@ func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 	ctx = proxyutils.WithProtocolPolicy(ctx,control.Protocols)
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
-	if lowMemoryProfile(){ctx=proxyutils.WithLabSourceSpool(ctx,catalogSpoolDirectory(os.Getenv("SUB_CHECK_AUDIT_DIR")))}
+	if lowMemoryProfile()||os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{ctx=proxyutils.WithLabSourceSpool(ctx,catalogSpoolDirectory(os.Getenv("SUB_CHECK_AUDIT_DIR")))}
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+		ctx=proxyutils.WithLabSourceWindow(ctx,func(url string)(proxyutils.LabSourceWindow,error){
+			rows,bytes:=catalogSnapshotBudget()
+			w:=proxyutils.LabSourceWindow{MaxRows:rows,MaxBytes:bytes}
+			err:=catalog.db.QueryRowContext(ctx,`SELECT coalesce(c.next_offset,0) FROM catalog_sources s LEFT JOIN catalog_source_cursor c ON c.source_id=s.id WHERE s.scope=? AND s.url=?`,catalog.scope,url).Scan(&w.Offset)
+			if err==sql.ErrNoRows{err=nil}
+			return w,err
+		})
+	}
 	if override!=nil{
 		ctx=proxyutils.WithLabSources(ctx,*override,control.FetchWorkers)
 	}else if control.Sources != nil {

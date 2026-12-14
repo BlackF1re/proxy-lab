@@ -66,3 +66,5 @@ CI covers one million configurations, ten million memberships, recovery, selecti
 
 ## Bounded router catalogs
 Managed OpenWrt deployments limit one source transaction and retain at most three detailed observations per kind per configuration on subsequent writes. The rolling quality window is independent. Source snapshots truncated by the storage budget are partial, not authoritative; a full catalog can continue refreshing existing members and revalidating its pool. Aged confirmed failures and superseded acquisition scopes are reclaimed incrementally under pressure. This is a bounded working set, not a complete copy of the Internet's public configurations.
+
+Managed source windows persist a per-source ordinal cursor and wrap after the tail. The source may change between windows; the cursor is a best-effort exploration position, not a proof of complete snapshot coverage. Only a complete untruncated snapshot can renew its HTTP validators or remove absent members.

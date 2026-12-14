@@ -6,6 +6,7 @@ import (
  "fmt"
  "testing"
  "time"
+ proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 func TestStorageBoundedSnapshotKeepsOldMembership(t *testing.T){
@@ -35,4 +36,24 @@ func TestStorageObservationWindow(t *testing.T){
  if e=initCatalogJobs(tx);e!=nil{t.Fatal(e)}
  for i:=range 10{if e=writeCatalogObservation(context.Background(),tx,"a",1,int64(i),0,true,"ok",1,nil);e!=nil{t.Fatal(e)}}
  var n int;if e=tx.QueryRow("SELECT count(*) FROM catalog_observations").Scan(&n);e!=nil||n!=3{t.Fatal(n,e)}
+}
+
+func TestStorageSourceWindowAdvances(t *testing.T){
+ t.Setenv("PROXY_LAB_STORAGE_MANAGED","1")
+ t.Setenv("PROXY_LAB_CATALOG_MAX_MIB","8")
+ t.Setenv("PROXY_LAB_WRITE_BATCH_MS","0")
+ control:=&LabControl{NetworkID:"test",SourceRefreshMinutes:5,SourceRetryMinutes:5,SourceRetryMaxMinutes:60,FailureRetryMinutes:5,FailureMaxMinutes:60}
+ s,e:=openLabStore(t.TempDir(),control,"test");if e!=nil{t.Fatal(e)};defer s.close()
+ c,e:=openLabCatalog(s,control);if e!=nil{t.Fatal(e)}
+ rows,_:=catalogSnapshotBudget()
+ nodes:=make([]map[string]any,0,rows+5)
+ for i:=range rows+5{nodes=append(nodes,map[string]any{"type":"ss","server":fmt.Sprintf("node-%d.example",i)})}
+ now:=time.Now()
+ if e=c.record(context.Background(),"source","ok",nodes,now);e!=nil{t.Fatal(e)}
+ var offset int
+ if e=s.db.QueryRow("SELECT next_offset FROM catalog_source_cursor").Scan(&offset);e!=nil||offset!=rows{t.Fatal(offset,e)}
+ if e=c.recordVersion(context.Background(),"source","ok",nodes,now.Add(time.Minute),proxyutils.LabSourceVersion{Windowed:true,Offset:offset});e!=nil{t.Fatal(e)}
+ var n int
+ if e=s.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n);e!=nil||n!=rows+5{t.Fatal(n,e)}
+ if e=s.db.QueryRow("SELECT count(*) FROM catalog_source_cursor").Scan(&n);e!=nil||n!=0{t.Fatal(n,e)}
 }

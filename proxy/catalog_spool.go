@@ -23,7 +23,11 @@ var errCatalogSpoolLimit=errors.New("catalog spool exceeds size limit")
 // Parse common line-based URI subscriptions and standalone block YAML lists
 // one node at a time. Complex YAML is handled by the canonical parser;
 // never infer an empty snapshot from an ambiguous document.
-func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,count int,partial,handled bool,err error){
+func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*LabSourceWindow)(path string,count int,partial,handled bool,err error){
+ var window *LabSourceWindow
+ if len(windows)>0{window=windows[0]}
+ ordinal:=0
+ if window!=nil{window.NextOffset=0;partial=window.Offset>0}
  file,e:=os.CreateTemp(dir,"nodes-")
  if e!=nil{return "",0,false,false,e}
  filename:=file.Name()
@@ -35,6 +39,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
  writer:=bufio.NewWriterSize(file,32<<10)
  limit:=int64(32<<20)
  if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{limit=2<<20}
+ if window!=nil&&window.MaxBytes>0{limit=min(limit,int64(window.MaxBytes))}
  bounded:=&catalogSpoolWriter{w:writer,limit:limit}
  encoder:=json.NewEncoder(bounded)
  writeNode:=func(node map[string]any,uri bool)error{
@@ -49,7 +54,20 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   if t,ok:=node["type"].(string);ok{
    if t=="hysteria2"||t=="hy2"{if v,ok:=node["obfs_password"];ok{node["obfs-password"]=v;delete(node,"obfs_password")}}
   }
-  if e:=encoder.Encode(node);e!=nil{return e}
+  if window!=nil{
+   pos:=ordinal;ordinal++
+   if pos<window.Offset{return nil}
+   if window.MaxRows>0&&count>=window.MaxRows{window.NextOffset=pos;return errCatalogSpoolLimit}
+   if e:=encoder.Encode(node);e!=nil{
+    if errors.Is(e,errCatalogSpoolLimit){
+     window.NextOffset=pos
+     // Oversized individual entry: advance past it rather than retrying
+     // the very same entry indefinitely.
+     if count==0{window.NextOffset=pos+1}
+    }
+    return e
+   }
+  }else if e:=encoder.Encode(node);e!=nil{return e}
   count++
   return nil
  }
