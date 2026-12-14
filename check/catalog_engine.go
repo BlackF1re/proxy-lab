@@ -41,6 +41,7 @@ type catalogRuntime struct{
 	workerError atomic.Bool
 	memoryPressure atomic.Bool
 	diskPressure atomic.Bool
+	catalogFull atomic.Bool
 	storageBytes atomic.Int64
 	freeBytes atomic.Int64
 	storageLimit int64
@@ -247,7 +248,7 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 	for ctx.Err()==nil{
 		// An existing source pass is bounded by the configured fetch worker
 		// limit and byte limit. Do not launch new passes under memory pressure.
-		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load()||r.catalogFull.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
 		if time.Since(discovered)>=10*time.Minute{
 			if err:=r.catalog.discover(ctx);err!=nil{r.sourceError.Store(true);if !catalogWait(ctx,10*time.Second){return};continue}
 			discovered=time.Now()
@@ -265,14 +266,17 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 		if err!=nil{slog.Warn("Catalog source pass incomplete; committed snapshots retained")}
 		delay:=time.Second
 		if n==0{delay=30*time.Second}
-		if err!=nil{delay=5*time.Second}
+		if err!=nil{
+			delay=5*time.Second
+			if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{delay=time.Minute}
+		}
 		if !catalogWait(ctx,delay){return}
 	}
 }
 
 func(r *catalogRuntime) seedLoop(ctx context.Context){
 	for ctx.Err()==nil{
-		if r.diskPressure.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		if r.diskPressure.Load()||r.catalogFull.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
 		n,err:=r.catalog.seedJobs(ctx,4096)
 		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
 		delay:=time.Second
@@ -292,6 +296,7 @@ type catalogGovernorSample struct{
 }
 
 func(r *catalogRuntime) adapt(){
+ r.measureStorageHeadroom()
  var m runtime.MemStats
  runtime.ReadMemStats(&m)
  limit:=debug.SetMemoryLimit(-1)
@@ -390,7 +395,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount=time.Now(),current
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}
 }
 
@@ -497,7 +502,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 				raw,_:=json.Marshal(latest)
 				if !bytes.Equal(settingsJSON,raw){return errCatalogReload}
 			}
-			if err:=c.maintain(ctx,now);err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
+			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
 			r.measureStorage(ctx)
 		}
 		if now.Sub(lastPublish)>=time.Minute&&!r.diskPressure.Load()&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){

@@ -15,5 +15,9 @@ func catalogStoragePresent()bool{
  id:=os.Getenv("PROXY_LAB_STORAGE_MOUNT_ID")
  if id==""{return true}
  raw,e:=os.ReadFile("/proc/self/mountinfo")
- return e==nil&&mountIdentityMatches(string(raw),os.Getenv("PROXY_LAB_STORAGE_MOUNT"),id)
+ if e!=nil||!mountIdentityMatches(string(raw),os.Getenv("PROXY_LAB_STORAGE_MOUNT"),id){return false}
+ if anchor:=os.Getenv("PROXY_LAB_STORAGE_BIND_ID");anchor!=""{
+  return mountIdentityMatches(string(raw),"/tmp/proxy-lab-runtime/disk",anchor)
+ }
+ return true
 }

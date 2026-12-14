@@ -30,7 +30,7 @@ func initCatalogMaintenance(tx *sql.Tx)error{
 
 // Maintenance is deliberately incremental. It never VACUUMs or removes
 // legacy round data. SQLite reuses freed pages on future inserts.
-func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
+func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)error{
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
@@ -85,6 +85,11 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 	// Keep detailed observations for 30 days. Incremental deletion
 	// avoids a large blocking transaction on the hot writer.
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_observations WHERE id IN (SELECT id FROM catalog_observations WHERE checked<? ORDER BY checked,id LIMIT 8192)",stamp-30*86400);err!=nil{return err}
+	// On a bounded catalog reclaim history earlier, not active configuration
+	// identities or current eligibility. Rolling samples live in jobs.
+	if len(compact)>0&&compact[0]{
+		if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_observations WHERE id IN (SELECT id FROM catalog_observations WHERE checked<? ORDER BY checked,id LIMIT 4096)",stamp-3600);err!=nil{return err}
+	}
 	// Retain previous policy state for rollback for 30 days, then drop it
 	// incrementally. A newly selected old scope can be re-seeded.
 	var stale string
@@ -114,19 +119,29 @@ func(r *catalogRuntime) measureStorage(ctx context.Context){
 	for _,q:=range []struct{dst *int64;query string}{{&pages,"PRAGMA page_count"},{&free,"PRAGMA freelist_count"},{&size,"PRAGMA page_size"}}{
 		if err:=r.catalog.db.QueryRowContext(ctx,q.query).Scan(q.dst);err!=nil{return}
 	}
+
 	used:=(pages-free)*size
+	// Stop acquisition early, but keep revalidating the existing catalog
+	// while actual filesystem reserve remains intact.
+	r.catalogFull.Store(used>=r.storageLimit*8/10)
 	if st,err:=os.Stat(filepath.Join(r.base,"lab.sqlite-wal"));err==nil{used+=st.Size()}
 	r.storageBytes.Store(used)
-	available:=catalogDiskFree(r.base)
-	r.freeBytes.Store(available)
-	// Stop new catalog intake before the disk is full, preserving headroom
-	// for state and publication writes. Do not delete active/legacy data.
-	reserve:=int64(128<<20)
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
-		reserve=8<<20
-		if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_STORAGE_RESERVE_MIB"),10,64);e==nil&&n>=4&&n<=1048576{reserve=n<<20}
-	}
-	pressure:=!catalogStoragePresent()||used>=r.storageLimit*9/10||(available>=0&&available<reserve)
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&available<0{pressure=true}
-	r.diskPressure.Store(pressure)
+	r.measureStorageHeadroom()
+}
+
+func catalogStorageReserve()int64{
+ reserve:=int64(128<<20)
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  reserve=8<<20
+  if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_STORAGE_RESERVE_MIB"),10,64);e==nil&&n>=4&&n<=1048576{reserve=n<<20}
+ }
+ return reserve
+}
+
+func(r *catalogRuntime) measureStorageHeadroom(){
+ available:=catalogDiskFree(r.base)
+ r.freeBytes.Store(available)
+ pressure:=!catalogStoragePresent()||(available>=0&&available<catalogStorageReserve())
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&available<0{pressure=true}
+ r.diskPressure.Store(pressure)
 }

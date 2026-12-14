@@ -73,6 +73,9 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	now:=time.Now().UTC()
 	limit:=4096
 	if lowMemoryProfile(){limit=512}
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+		limit=min(limit,max(16,int(r.storageLimit/(256<<10))))
+	}
 	pool,err:=r.catalog.pool(ctx,now,limit)
 	if err!=nil{return previous,0,err}
 	m,results:=buildCatalogManifest(r.catalog.control.Quality,pool,now)

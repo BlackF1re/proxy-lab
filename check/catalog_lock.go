@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -70,6 +71,7 @@ func(c *labCatalog) lock(parent context.Context)(context.Context,func(),error){
 }
 
 func(c *labCatalog) checkLock(ctx context.Context,tx *sql.Tx)error{
+	if !catalogStoragePresent(){return fmt.Errorf("selected storage mount unavailable")}
 	if c.lockToken==""{return nil} // Isolated storage tests.
 	var valid int
 	err:=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM catalog_engine_lock WHERE singleton=1 AND token=? AND expires>?)",c.lockToken,time.Now().Unix()).Scan(&valid)

@@ -396,6 +396,7 @@ var labFinished atomic.Int64
 func (app *App) startLabCheck(manual bool) bool {
 	app.labMu.Lock()
 	defer app.labMu.Unlock()
+	if !check.StorageAvailable(){msg:="Selected storage is unavailable; reconnect and restart service";app.labError.Store(&msg);return false}
 	if app.shuttingDown.Load()||(!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
 	if manual {
 		app.labPaused.Store(false)
@@ -470,6 +471,15 @@ func (app *App) runLab() {
 		case <-app.checkChan:
 			app.startLabCheck(true)
 		case <-ticker.C:
+			if !check.StorageAvailable(){
+				app.labMu.Lock()
+				if app.labCancel!=nil{app.labCancel()}
+				app.labMu.Unlock()
+				msg:="Selected storage is unavailable; reconnect and restart service"
+				app.labError.Store(&msg)
+				labNext.Store(0)
+				continue
+			}
 			c,e:=check.ReadLabControl()
 			if e!=nil || !c.Continuous || app.labPaused.Load() || app.checking.Load() {
 				labNext.Store(0)

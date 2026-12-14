@@ -28,7 +28,15 @@ case "$mem:$workers" in *[!0-9:]*) fail "invalid limits";; esac
 test "$mem" -ge 64 && test "$mem" -le 2048 || fail "invalid memory limit"
 test "$workers" -ge 1 && test "$workers" -le 16 || fail "invalid worker limit"
 test "$(id -u proxylab)" = 998 && test "$(id -g proxylab)" = 998 || fail "dedicated account required"
-plan="$(/usr/libexec/proxy-lab-storage "$requested_mount")" || fail "storage selection failed"
+runtime=/tmp/proxy-lab-runtime
+# Within a boot, do not silently select a different disk because another
+# device appeared or the original mount went away.
+selection="$requested_mount"
+if [ "$selection" = auto ] && [ -f "$runtime/layout" ] && [ ! -L "$runtime/layout" ]; then
+ read -r previous_mode previous_mount < "$runtime/layout"
+ if [ "$previous_mode" != volatile ]; then selection="$previous_mount"; fi
+fi
+plan="$(/usr/libexec/proxy-lab-storage "$selection")" || fail "storage selection failed"
 set -- $plan
 mode="$1"; mount="$2"; free="$3"; reserve="$4"; batch="$5"
 # Bounded tmpfs on every device. No writes of telemetry or transient state
@@ -66,6 +74,7 @@ if awk -v p="$anchor" '$2==p{ok=1} END{exit !ok}' /proc/mounts; then
  umount "$anchor" || fail "previous data mount still in use"
 fi
 mount_id=""
+bind_id=""
 if [ "$mode" = volatile ]; then
  [ "$requested_root" = auto ] || fail "volatile mode requires directory=auto"
  root="$runtime/volatile"
@@ -87,6 +96,8 @@ if [ "$mode" != volatile ]; then
  [ "$(find "$anchor" -maxdepth 0 -type d -user 0 -print)" = "$anchor" ] || fail "unsafe bind target owner"
  mount --bind "$root" "$anchor" || fail "cannot pin selected filesystem"
  [ "$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)" = "$mount_id" ] || fail "storage changed during startup"
+ bind_id="$(awk -v p="$anchor" '$5==p{print $1;exit}' /proc/self/mountinfo)"
+ [ -n "$bind_id" ] || fail "data bind mount missing"
  root="$anchor"
 fi
 state="$root/state"
@@ -204,7 +215,11 @@ test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.s
 if [ "$mode" != volatile ]; then
  [ "$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)" = "$mount_id" ] || fail "storage disappeared during initialization"
 fi
+# The runtime root is root-owned; neither the worker nor network data may
+# change the selected persistent mount record.
+[ ! -L "$runtime/layout" ] || fail "unsafe layout marker"
+printf '%s %s\n' "$mode" "$mount" > "$runtime/layout"
 cd "$state"
 echo 0 > "$process_group/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE="$mode" PROXY_LAB_STORAGE_RESERVE_MIB="$reserve" PROXY_LAB_WRITE_BATCH_MS="$batch" PROXY_LAB_STORAGE_MOUNT="$mount" PROXY_LAB_STORAGE_MOUNT_ID="$mount_id" SUB_CHECK_AUDIT_DIR="$state/reports" SUB_CHECK_CONTROL_FILE="$configdir/lab-control.json" SUB_CHECK_QUALITY_FILE="$configdir/quality.json" PROXY_LAB_SPOOL_DIR="$hot" PROXY_LAB_CACHE_DIR="$hot/cache" PROXY_LAB_OUTPUT_DIR="$hot/output" PROXY_LAB_STATUS_FILE="$hot/catalog-status.json" TMPDIR="$hot" LOG_LEVEL=info \
+exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE="$mode" PROXY_LAB_STORAGE_RESERVE_MIB="$reserve" PROXY_LAB_WRITE_BATCH_MS="$batch" PROXY_LAB_STORAGE_MOUNT="$mount" PROXY_LAB_STORAGE_MOUNT_ID="$mount_id" PROXY_LAB_STORAGE_BIND_ID="$bind_id" SUB_CHECK_AUDIT_DIR="$state/reports" SUB_CHECK_CONTROL_FILE="$configdir/lab-control.json" SUB_CHECK_QUALITY_FILE="$configdir/quality.json" PROXY_LAB_SPOOL_DIR="$hot" PROXY_LAB_CACHE_DIR="$hot/cache" PROXY_LAB_OUTPUT_DIR="$hot/output" PROXY_LAB_STATUS_FILE="$hot/catalog-status.json" TMPDIR="$hot" LOG_LEVEL=info \
  nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$configdir/config.yaml"

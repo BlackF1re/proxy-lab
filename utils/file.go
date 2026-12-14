@@ -69,5 +69,8 @@ func WritePreference(path string,data []byte)error{
  if st,e:=os.Stat(path);e==nil&&st.Size()==int64(len(data)){
   if old,e:=os.ReadFile(path);e==nil&&bytes.Equal(old,data){return nil}
  }
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  if free:=preferenceFree(filepath.Dir(path));free>=0&&free<int64(len(data))+(1<<20){return fmt.Errorf("system configuration storage reserve would be exhausted")}
+ }
  return WriteFileAtomic(path,data)
 }

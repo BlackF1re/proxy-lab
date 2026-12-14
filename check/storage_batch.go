@@ -76,7 +76,9 @@ func(b *storageBatch)execute(group []storageBatchRequest){
  results:=make([]storageBatchResult,len(group))
  ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
  defer cancel()
- tx,err:=b.db.BeginTx(ctx,nil)
+ var tx *sql.Tx
+ var err error
+ if !catalogStoragePresent(){err=fmt.Errorf("selected storage mount unavailable")}else{tx,err=b.db.BeginTx(ctx,nil)}
  committed:=uint64(0)
  if err==nil{
   defer tx.Rollback()
@@ -101,6 +103,7 @@ func(b *storageBatch)execute(group []storageBatchRequest){
 
 func storageWrite[T any](b *storageBatch,db *sql.DB,ctx context.Context,fn func(*sql.Tx)(T,error))(T,error){
  var zero T
+ if !catalogStoragePresent(){return zero,fmt.Errorf("selected storage mount unavailable")}
  if b==nil{
   tx,err:=db.BeginTx(ctx,nil)
   if err!=nil{return zero,err}

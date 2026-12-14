@@ -24,7 +24,7 @@ while read -r dev point fs flags rest; do
   *) continue;;
  esac
  if [ "$requested" = auto ]; then
-  case "$point" in /overlay|/|/mnt/*|/media/*) ;; *) continue;; esac
+  case "$point" in /overlay|/|/mnt|/mnt/*|/media|/media/*) ;; *) continue;; esac
   # Never put the hot catalog on SPI NOR automatically. Large NAND may
   # be selected, but only with much stricter admission and write batching.
   [ "$fs" != jffs2 ] || continue

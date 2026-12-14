@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"time"
 
@@ -319,7 +320,7 @@ func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalog
 		var probe,quality,source int64
 		if err:=rows.Scan(&raw,&probe,&quality,&source);err!=nil{return nil,err}
 		bytesUsed+=len(raw)
-		if bytesUsed>8<<20{break}
+		if bytesUsed>catalogPoolByteLimit(){break}
 		var p catalogPoolResult
 		decoder:=json.NewDecoder(bytes.NewReader(raw))
 		if err:=decoder.Decode(&p);err!=nil{return nil,err}
@@ -331,4 +332,14 @@ func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalog
 		out=append(out,p)
 	}
 	return out,rows.Err()
+}
+
+// Small catalogs must not serialize a publication larger than their working
+// storage. This bounds raw pool bytes; profile files are additionally
+// constrained by the bounded runtime filesystem.
+func catalogPoolByteLimit()int{
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  if n,e:=catalogStorageLimit();e==nil{return int(min(int64(8<<20),max(int64(128<<10),n/16)))}
+ }
+ return 8<<20
 }
