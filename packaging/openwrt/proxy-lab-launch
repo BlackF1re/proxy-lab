@@ -73,6 +73,9 @@ cg=/sys/fs/cgroup/proxy-lab
 mkdir -p "$cg"
 echo $((mem*1048576)) > "$cg/memory.max"
 echo 0 > "$cg/memory.swap.max"
+# Soft reclaim boundary and low scheduler weight protect the router.
+if [ -f "$cg/memory.high" ]; then echo $((mem*1048576*9/10)) > "$cg/memory.high"; fi
+if [ -f "$cg/cpu.weight" ]; then echo 10 > "$cg/cpu.weight"; fi
 cpus="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo || true)"
 test "$cpus" -ge 1 || cpus=1
 quota=$((1000*cpus*cpu_ceiling))

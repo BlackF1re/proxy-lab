@@ -11,7 +11,10 @@ import (
 )
 
 type catalogResource struct{
- total,idle uint64
+ total,idle,softIRQ uint64
+ signals routerSignals
+ netDrops,netSqueeze uint64
+ netSampled bool
  lastCPU float64
  lastTime time.Time
  cpuPeriods,cpuThrottled uint64

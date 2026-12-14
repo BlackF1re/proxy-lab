@@ -1,0 +1,72 @@
+package check
+
+import (
+ "os"
+ "strconv"
+)
+
+// CPU percentages are fractions of all device CPUs, not a core count.
+// Missing optional kernel telemetry is represented by -1.
+type routerSignals struct {
+ available, total int64
+ cpuPSI, memoryPSI, ioPSI, softIRQ float64
+ networkCongested bool
+}
+
+type routerDecision struct {
+ cpuTarget int
+ memoryPressure, cpuPressure, ioPressure, critical bool
+ reason string
+}
+
+type routerGovernor struct {
+ target, quiet int
+}
+
+func catalogInitialCPU(ceiling int) int {
+ initial:=35
+ if n,err:=strconv.Atoi(os.Getenv("PROXY_LAB_INITIAL_CPU_PERCENT"));err==nil&&n>=5&&n<=100{initial=n}
+ return max(5,min(initial,ceiling))
+}
+
+func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s routerSignals) routerDecision {
+ if g.target==0{g.target=catalogInitialCPU(ceiling)}
+ g.target=max(5,min(g.target,ceiling))
+ reserve:=max(int64(32<<20),s.total/8)
+ criticalReserve:=max(int64(16<<20),s.total/16)
+ hostMemory:=s.available>=0&&s.available<reserve
+ criticalMemory:=s.available>=0&&s.available<criticalReserve
+ d:=routerDecision{
+  memoryPressure:memory>=.85||hostMemory||s.memoryPSI>=2,
+  cpuPressure:host>=.90||s.networkCongested||(host>=.75&&(s.cpuPSI>=20||s.softIRQ>=.18)),
+  ioPressure:s.ioPSI>=5,
+  critical:criticalMemory||memory>=.95||s.memoryPSI>=10||host>=.98,
+ }
+ // Separate a busy checker from competing system work. Keep at least
+ // 20% aggregate capacity free whenever Linux exposes both measurements.
+ headroom:=ceiling
+ if cpu>=0&&host>=0{
+  external:=max(0.,host-cpu)
+  headroom=max(5,min(ceiling,int((.80-external)*100)))
+ }
+ switch{
+ case d.critical:
+  g.target=5;g.quiet=0;d.reason="critical"
+ case d.memoryPressure||d.cpuPressure||d.ioPressure:
+  g.target=max(5,min(headroom,g.target*7/10));g.quiet=0
+  switch{case d.memoryPressure:d.reason="memory";case s.networkCongested:d.reason="network";case d.ioPressure:d.reason="io";default:d.reason="cpu"}
+ case g.target>headroom:
+  g.target=headroom;g.quiet=0;d.reason="system-reserve"
+ default:
+  d.reason="stable"
+  healthy:=memory<.73&&(host<0||host<.75)&&(s.available<0||s.available>=reserve+(8<<20))&&s.memoryPSI<1&&s.ioPSI<2
+  demand:=cpu>=float64(g.target)*.0065||throttling>=.05
+  if healthy&&demand{g.quiet++}else{g.quiet=0}
+  // Slow recovery (at least 10 seconds); no quota inflation when idle.
+  if g.quiet>=5&&g.target<headroom{
+   g.target=min(headroom,g.target+5);g.quiet=0;d.reason="increase"
+  }
+ }
+ d.cpuTarget=g.target
+ return d
+}

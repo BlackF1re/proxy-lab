@@ -13,6 +13,22 @@ import (
 
 func(r *catalogResource)sample()(cpu,host,memory float64){
 	cpu,host,memory=-1,-1,-1
+	r.signals.available,r.signals.total=-1,-1
+	r.signals.cpuPSI,r.signals.memoryPSI,r.signals.ioPSI,r.signals.softIRQ=-1,-1,-1,-1
+	r.signals.networkCongested=false
+	if raw,err:=os.ReadFile("/proc/meminfo");err==nil{r.signals.available,r.signals.total=parseRouterMeminfo(string(raw))}
+	r.signals.cpuPSI=readRouterPSI("/proc/pressure/cpu","some")
+	r.signals.memoryPSI=readRouterPSI("/proc/pressure/memory","some")
+	r.signals.ioPSI=readRouterPSI("/proc/pressure/io","full")
+	if raw,err:=os.ReadFile("/proc/net/softnet_stat");err==nil{
+		drops,squeeze,ok:=parseRouterSoftnet(string(raw))
+		if ok{
+			if r.netSampled&&drops>=r.netDrops&&squeeze>=r.netSqueeze{
+				r.signals.networkCongested=drops>r.netDrops||squeeze>r.netSqueeze
+			}
+			r.netDrops,r.netSqueeze,r.netSampled=drops,squeeze,true
+		}
+	}
 	var usage syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF,&usage)==nil{
 		seconds:=float64(usage.Utime.Sec)+float64(usage.Utime.Usec)/1e6+float64(usage.Stime.Sec)+float64(usage.Stime.Usec)/1e6
@@ -22,15 +38,18 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 		line,_,_:=strings.Cut(string(raw),"\n")
 		fields:=strings.Fields(line)
 		if len(fields)>=5&&fields[0]=="cpu"{
-			var total,idle uint64
+			var total,idle,soft uint64
 			for i,s:=range fields[1:min(len(fields),9)]{
 				n,err:=strconv.ParseUint(s,10,64)
 				if err!=nil{break}
 				total+=n
-				if i==3{idle=n}
+				if i==3||i==4{idle+=n}
+				if i==6{soft=n}
 			}
 			if r.total>0&&total>r.total&&idle>=r.idle&&idle-r.idle<=total-r.total{host=1-float64(idle-r.idle)/float64(total-r.total)}
-			r.total,r.idle=total,idle
+			r.signals.softIRQ=-1
+			if r.total>0&&total>r.total&&soft>=r.softIRQ{r.signals.softIRQ=float64(soft-r.softIRQ)/float64(total-r.total)}
+			r.total,r.idle,r.softIRQ=total,idle,soft
 		}
 	}
 	// CPU quota saturation is visible even when actual usage cannot exceed
@@ -91,4 +110,46 @@ func applyCatalogCPUQuota(percent int)bool{
  if err!=nil||closeErr!=nil{return false}
  raw,err:=os.ReadFile(path)
  return err==nil&&strings.TrimSpace(string(raw))==want
+}
+
+
+func parseRouterMeminfo(raw string)(available,total int64){
+ available,total=-1,-1
+ for _,line:=range strings.Split(raw,"\n"){
+  fields:=strings.Fields(line)
+  if len(fields)<2{continue}
+  if fields[0]!="MemAvailable:"&&fields[0]!="MemTotal:"{continue}
+  n,err:=strconv.ParseInt(fields[1],10,64)
+  if err!=nil||n<0{continue}
+  if fields[0]=="MemAvailable:"{available=n*1024}else{total=n*1024}
+ }
+ return
+}
+func parseRouterPSI(raw,kind string)float64{
+ for _,line:=range strings.Split(raw,"\n"){
+  fields:=strings.Fields(line)
+  if len(fields)<2||fields[0]!=kind{continue}
+  for _,field:=range fields[1:]{
+   if value,ok:=strings.CutPrefix(field,"avg10=");ok{
+    if n,err:=strconv.ParseFloat(value,64);err==nil&&n>=0&&n<=100{return n}
+   }
+  }
+ }
+ return -1
+}
+func readRouterPSI(path,kind string)float64{
+ raw,err:=os.ReadFile(path)
+ if err!=nil{return -1}
+ return parseRouterPSI(string(raw),kind)
+}
+func parseRouterSoftnet(raw string)(drops,squeeze uint64,ok bool){
+ for _,line:=range strings.Split(strings.TrimSpace(raw),"\n"){
+  fields:=strings.Fields(line)
+  if len(fields)<3{return 0,0,false}
+  d,e:=strconv.ParseUint(fields[1],16,64)
+  s,f:=strconv.ParseUint(fields[2],16,64)
+  if e!=nil||f!=nil{return 0,0,false}
+  drops+=d;squeeze+=s;ok=true
+ }
+ return
 }

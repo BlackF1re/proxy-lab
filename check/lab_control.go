@@ -168,7 +168,10 @@ func ValidateLabControl(c *LabControl) error {
 	if c.InputMode != "" && c.InputMode != "local" && c.InputMode != "subscriptions" {
 		return fmt.Errorf("invalid input mode")
 	}
-	if c.CPUPercent==0{c.CPUPercent=min(35,CatalogCPUCeiling())}
+	if c.CPUPercent==0{
+		c.CPUPercent=min(35,CatalogCPUCeiling())
+		if CatalogEngineEnabled(){c.CPUPercent=min(75,CatalogCPUCeiling())}
+	}
 	if c.CPUPercent<5||c.CPUPercent>CatalogCPUCeiling(){return fmt.Errorf("CPU budget must be between 5 and %d percent",CatalogCPUCeiling())}
 	if CatalogEngineEnabled(){
 		// Resource envelopes are internal, not user-tuned pool sizes.

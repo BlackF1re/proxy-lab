@@ -1,0 +1,14 @@
+//go:build linux
+
+package check
+
+import "testing"
+
+func TestRouterLinuxTelemetry(t *testing.T){
+ a,b:=parseRouterMeminfo("MemTotal: 262144 kB\nMemAvailable: 32768 kB\n")
+ if a!=32<<20||b!=256<<20{t.Fatal(a,b)}
+ if v:=parseRouterPSI("some avg10=1.23 avg60=0.10 total=123\nfull avg10=0.42 avg60=0.0 total=21","full");v!=.42{t.Fatal(v)}
+ if v:=parseRouterPSI("malformed","some");v!=-1{t.Fatal(v)}
+ d,s,ok:=parseRouterSoftnet("00001000 00000001 00000002 0000\n00001000 00000003 00000004 0000")
+ if !ok||d!=4||s!=6{t.Fatal(d,s,ok)}
+}
