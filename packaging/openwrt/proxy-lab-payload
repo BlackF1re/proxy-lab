@@ -32,7 +32,14 @@ if [ -n "$local_archive" ]; then
  head -c "$zsize" "$local_archive" | gzip -dc | head -c "$((bsize+1))" > "$pending"
 else
  url="https://github.com/BlackF1re/proxy-lab/releases/download/v$version/proxy-lab-$version-$target-router.gz"
- uclient-fetch --timeout=20 --tries=2 -O - "$url" | head -c "$zsize" | gzip -dc | head -c "$((bsize+1))" > "$pending"
+ # uclient-fetch is not GNU wget: it has no --tries option. Retry the
+ # complete bounded transfer ourselves and never install partial output.
+ for attempt in 1 2; do
+  uclient-fetch -T 20 -O - "$url" | head -c "$zsize" | gzip -dc | head -c "$((bsize+1))" > "$pending"
+  if verified "$pending" "$bsize" "$bhash"; then break; fi
+  [ "$attempt" = 1 ] || fail "binary verification failed after two downloads"
+  sleep 1
+ done
 fi
 verified "$pending" "$bsize" "$bhash" || fail "binary verification failed"
 chmod 0755 "$pending"

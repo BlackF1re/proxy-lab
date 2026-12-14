@@ -71,5 +71,23 @@ class TestPayload(unittest.TestCase):
             self.assertEqual(dest.read_bytes(),b"old")
             self.assertEqual(list(root.glob(".binary.*")),[])
 
+    def test_online_retry_uses_uclient_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            data=b"verified network payload"*4096
+            gz=gzip.compress(data,mtime=0)
+            (root/"source.gz").write_bytes(gz)
+            meta=root/"payload.meta"
+            meta.write_text(f"0.3.0 linux-mipsle {len(gz)} {len(data)} {hashlib.sha256(gz).hexdigest()} {hashlib.sha256(data).hexdigest()}\n")
+            mock=root/"uclient-fetch"
+            mock.write_text('#!/bin/sh\n[ "$1 $2 $3 $4" = "-T 20 -O -" ] || exit 99\n[ "$5" = "https://github.com/BlackF1re/proxy-lab/releases/download/v0.3.0/proxy-lab-0.3.0-linux-mipsle-router.gz" ] || exit 99\nif [ ! -e "$FIXTURE/attempt" ]; then touch "$FIXTURE/attempt"; printf broken; exit 1; fi\ncat "$FIXTURE/source.gz"\n')
+            mock.chmod(0o755)
+            env=dict(os.environ,PATH=str(root)+":"+os.environ["PATH"],FIXTURE=str(root))
+            dest=root/"proxy-lab"
+            result=subprocess.run(["sh",str(PAYLOAD),str(dest),str(meta)],env=env,capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(dest.read_bytes(),data)
+            self.assertTrue((root/"attempt").exists())
+
 if __name__=="__main__":
     unittest.main()
