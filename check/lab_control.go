@@ -19,6 +19,7 @@ import (
 type LabControl struct {
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
+	CPUPercent          int              `json:"cpu_percent"`
 	AliveWorkers        int              `json:"alive_workers"`
 	FetchWorkers        int              `json:"fetch_workers"`
 	ContentWorkers      int              `json:"content_workers"`
@@ -166,6 +167,13 @@ func ValidateLabControl(c *LabControl) error {
 	if c.QualityRetryMinutes<5 || c.QualityRetryMaxMinutes<c.QualityRetryMinutes || c.QualityRetryMaxMinutes>10080 {return fmt.Errorf("invalid quality retry interval")}
 	if c.InputMode != "" && c.InputMode != "local" && c.InputMode != "subscriptions" {
 		return fmt.Errorf("invalid input mode")
+	}
+	if c.CPUPercent==0{c.CPUPercent=min(35,CatalogCPUCeiling())}
+	if c.CPUPercent<5||c.CPUPercent>CatalogCPUCeiling(){return fmt.Errorf("CPU budget must be between 5 and %d percent",CatalogCPUCeiling())}
+	if CatalogEngineEnabled(){
+		// Resource envelopes are internal, not user-tuned pool sizes.
+		c.AliveWorkers,c.FetchWorkers,c.ContentWorkers,c.SpeedWorkers=128,6,4,1
+		if lowMemoryProfile(){c.AliveWorkers,c.FetchWorkers,c.ContentWorkers,c.SpeedWorkers=16,1,2,1}
 	}
 	if c.AliveWorkers == 0 {
 		c.AliveWorkers = 32

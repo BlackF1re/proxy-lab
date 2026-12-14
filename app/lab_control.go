@@ -108,7 +108,7 @@ func (app *App) getLabSettings(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"settings": x, "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+	c.JSON(200, gin.H{"settings": x, "catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)

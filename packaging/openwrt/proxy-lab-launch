@@ -5,7 +5,10 @@ fail(){ echo "proxy-lab: $*" >&2; exit 1; }
 mount="$(uci -q get proxy-lab.main.mount)"
 root="$(uci -q get proxy-lab.main.directory)"
 mem="$(uci -q get proxy-lab.main.memory_mib)"
-workers="$(uci -q get proxy-lab.main.workers)"
+workers="$(uci -q get proxy-lab.main.workers || echo 4)"
+cpu_ceiling="$(uci -q get proxy-lab.main.cpu_ceiling || echo 75)"
+case "$cpu_ceiling" in ''|*[!0-9]*) fail "invalid CPU ceiling";; esac
+test "$cpu_ceiling" -ge 5 && test "$cpu_ceiling" -le 100 || fail "CPU ceiling outside 5–100%"
 engine="$(uci -q get proxy-lab.main.engine || echo round)"
 storage="$(uci -q get proxy-lab.main.catalog_max_mib || echo 8192)"
 quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 2048)"
@@ -62,13 +65,20 @@ fi
 test "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" || fail "unsafe state directory"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
 grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
+grep -qw cpu /sys/fs/cgroup/cgroup.controllers || fail "CPU controller unavailable"
+grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control || echo +cpu > /sys/fs/cgroup/cgroup.subtree_control
 cg=/sys/fs/cgroup/proxy-lab
 mkdir -p "$cg"
 echo $((mem*1048576)) > "$cg/memory.max"
 echo 0 > "$cg/memory.swap.max"
+cpus="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo || true)"
+test "$cpus" -ge 1 || cpus=1
+quota=$((1000*cpus*cpu_ceiling))
+printf '%s 100000\n' "$quota" > "$cg/cpu.max"
+test "$(cat "$cg/cpu.max")" = "$quota 100000" || fail "CPU ceiling not set"
 test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.swap.max")" = 0 || fail "memory limit not set"
 /usr/libexec/proxy-lab-guard
 cd "$state"
 echo 0 > "$cg/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 GOMAXPROCS=2 PROXY_LAB_LOW_MEMORY=1 PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" TMPDIR="$state/tmp" LOG_LEVEL=info \
+exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_LOW_MEMORY=1 PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" TMPDIR="$state/tmp" LOG_LEVEL=info \
  nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$state/config.yaml"

@@ -3,12 +3,62 @@ package check
 import (
 	"fmt"
 	"os"
+ "runtime"
+ "runtime/metrics"
 	"strconv"
 	"sync"
 	"time"
 )
 
-type catalogResource struct{total,idle uint64}
+type catalogResource struct{
+ total,idle uint64
+ lastCPU float64
+ lastTime time.Time
+}
+
+// The privileged launcher can impose a stricter ceiling; the UI controls the
+// process's adaptive admission target within this envelope.
+func CatalogCPUCeiling()int{
+ if n,err:=strconv.Atoi(os.Getenv("PROXY_LAB_CPU_CEILING"));err==nil&&n>=5&&n<=100{return n}
+ return 100
+}
+
+func(r *catalogResource) processCPU(now time.Time,seconds float64)float64{
+ previous,stamp:=r.lastCPU,r.lastTime
+ r.lastCPU,r.lastTime=seconds,now
+ if stamp.IsZero()||seconds<previous||!now.After(stamp){return -1}
+ return (seconds-previous)/now.Sub(stamp).Seconds()/float64(max(1,runtime.NumCPU()))
+}
+
+// The portable runtime estimate includes Go CPU classes, including GC, but
+// not all native execution. Linux uses process accounting instead.
+func runtimeCPUSeconds()float64{
+ values:=[]metrics.Sample{{Name:"/cpu/classes/total:cpu-seconds"},{Name:"/cpu/classes/idle:cpu-seconds"}}
+ metrics.Read(values)
+ return max(0.,values[0].Value.Float64()-values[1].Value.Float64())
+}
+
+type catalogAdmission struct{probe,quality int; pressured bool}
+func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,host,memory,target float64)catalogAdmission{
+ high:=memory>=.85||host>=.92||cpu>=target+.025
+ low:=memory<.73&&(host<0||host<.83)&&(cpu<0||cpu<target*.85)
+ if high{
+  current.pressured=true
+  current.probe=current.probe/2
+  current.quality=0
+  // Even if memory accounting remains elevated, allow a single small probe
+  // below the critical watermark; stop all admission at critical pressure.
+  if memory<.94&&host<.97&&cpu<target+.025{current.probe=max(1,current.probe)}
+ }else if low{
+  current.pressured=false
+  current.probe=min(probeMax,current.probe+max(1,current.probe/8))
+  current.quality=min(qualityMax,current.quality+1)
+ }else if !current.pressured{
+  current.probe=max(1,current.probe)
+  current.quality=max(1,current.quality)
+ }
+ return current
+}
 
 func catalogQualityInterval()(time.Duration,error){
 	value:=os.Getenv("PROXY_LAB_QUALITY_REFRESH_MINUTES")

@@ -2,4 +2,8 @@
 
 package check
 
-func(r *catalogResource)sample()(float64,float64){return -1,-1}
+import "time"
+
+func(r *catalogResource)sample()(float64,float64,float64){
+ return r.processCPU(time.Now(),runtimeCPUSeconds()),-1,-1
+}

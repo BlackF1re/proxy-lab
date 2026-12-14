@@ -6,10 +6,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
+ "syscall"
+ "time"
 )
 
-func(r *catalogResource)sample()(cpu,memory float64){
-	cpu,memory=-1,-1
+func(r *catalogResource)sample()(cpu,host,memory float64){
+	cpu,host,memory=-1,-1,-1
+	var usage syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF,&usage)==nil{
+		seconds:=float64(usage.Utime.Sec)+float64(usage.Utime.Usec)/1e6+float64(usage.Stime.Sec)+float64(usage.Stime.Usec)/1e6
+		cpu=r.processCPU(time.Now(),seconds)
+	}
 	if raw,err:=os.ReadFile("/proc/stat");err==nil{
 		line,_,_:=strings.Cut(string(raw),"\n")
 		fields:=strings.Fields(line)
@@ -21,7 +28,7 @@ func(r *catalogResource)sample()(cpu,memory float64){
 				total+=n
 				if i==3{idle=n}
 			}
-			if r.total>0&&total>r.total&&idle>=r.idle&&idle-r.idle<=total-r.total{cpu=1-float64(idle-r.idle)/float64(total-r.total)}
+			if r.total>0&&total>r.total&&idle>=r.idle&&idle-r.idle<=total-r.total{host=1-float64(idle-r.idle)/float64(total-r.total)}
 			r.total,r.idle=total,idle
 		}
 	}
@@ -32,7 +39,19 @@ func(r *catalogResource)sample()(cpu,memory float64){
 	if ea==nil&&eb==nil{
 		current,e1:=strconv.ParseUint(strings.TrimSpace(string(a)),10,64)
 		limit,e2:=strconv.ParseUint(strings.TrimSpace(string(b)),10,64)
-		if e1==nil&&e2==nil&&limit>0{memory=float64(current)/float64(limit)}
+		if e1==nil&&e2==nil&&limit>0{
+			// Reclaimable page cache should not halt useful work. The hard
+			// cgroup memory.max continues to account for the complete usage.
+			if stats,err:=os.ReadFile("/sys/fs/cgroup/proxy-lab/memory.stat");err==nil{
+				for _,line:=range strings.Split(string(stats),"\n"){
+					parts:=strings.Fields(line)
+					if len(parts)==2&&parts[0]=="inactive_file"{
+						if cached,err:=strconv.ParseUint(parts[1],10,64);err==nil{current-=min(current,cached)}
+					}
+				}
+			}
+			memory=float64(current)/float64(limit)
+		}
 	}
 	return
 }
