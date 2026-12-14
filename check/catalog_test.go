@@ -126,3 +126,22 @@ func TestCatalogValidatorsCommitWithSnapshot(t *testing.T){
 	var n int
 	if err:=store.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n);err!=nil||n!=1{t.Fatal(n,err)}
 }
+
+func TestCatalogAdaptiveSourceRefresh(t *testing.T){
+ ctx:=context.Background()
+ control:=&LabControl{NetworkID:"cadence",SourceRefreshMinutes:60,SourceRetryMinutes:15,SourceRetryMaxMinutes:60}
+ store,err:=openLabStore(t.TempDir(),control,"test")
+ if err!=nil{t.Fatal(err)}
+ defer store.close()
+ c,err:=openLabCatalog(store,control)
+ if err!=nil{t.Fatal(err)}
+ now:=time.Now()
+ hash:="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ node:=map[string]any{"server":"example.org","type":"ss"}
+ if err=c.record(ctx,"a","ok",[]map[string]any{node},now,hash);err!=nil{t.Fatal(err)}
+ for i:=0;i<3;i++{now=now.Add(time.Hour);if err=c.record(ctx,"a","unchanged",nil,now,hash);err!=nil{t.Fatal(err)}}
+ if due,err:=c.due(ctx,"a",now.Add(time.Hour));err!=nil||due{t.Fatal("unchanged cadence not reduced",due,err)}
+ if due,err:=c.due(ctx,"a",now.Add(2*time.Hour));err!=nil||!due{t.Fatal(due,err)}
+ if err=c.record(ctx,"a","ok",[]map[string]any{node},now);err!=nil{t.Fatal(err)}
+ if due,err:=c.due(ctx,"a",now.Add(time.Hour));err!=nil||!due{t.Fatal("change did not restore cadence",due,err)}
+}

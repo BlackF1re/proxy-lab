@@ -55,7 +55,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
   if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}
  }
  rows,err:=c.db.QueryContext(ctx,`SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
- CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,o.quality
+ CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END
  FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
  LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
  LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)

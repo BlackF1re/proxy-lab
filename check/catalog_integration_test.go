@@ -44,6 +44,10 @@ func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  if err!=nil||q==nil{t.Fatal(q,err)}
  result:=Result{Proxy:q.node,QualityPassed:true,Latency:q.latency}
  if ok,err:=c.completeQuality(ctx,q,result,qualityOutcome{stage:"passed",large:20},now);err!=nil||!ok{t.Fatal(ok,err)}
+ rows,err:=ReadCatalogNodes(base,control,"quality","example.org",0)
+ if err!=nil||len(rows)!=1||!rows[0].Alive{t.Fatal(rows,err)}
+ history,err:=ReadCatalogNodeHistory(base,control,rows[0].ID)
+ if err!=nil||history.PrimaryPassed!=1||history.QualityPassed!=1||history.MedianMbps!=20{t.Fatal(history,err)}
  r:=&catalogRuntime{catalog:c,base:base}
  save:=func(dir string,results []Result)(int,error){
   raw,err:=os.ReadFile(filepath.Join(dir,"quality-managed.json"))
@@ -62,6 +66,8 @@ func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  if ok,err:=c.completeProbe(ctx,job,false,0,time.Now());err!=nil||!ok{t.Fatal(ok,err)}
  next,count,err:=r.publish(ctx,save,sig)
  if err!=nil||count!=0||next==sig{t.Fatal(next,count,err)}
+ rows,err=ReadCatalogNodes(base,control,"failed","",0)
+ if err!=nil||len(rows)!=1||rows[0].Alive||len(rows[0].Quality)!=0{t.Fatal(rows,err)}
 }
 
 // Opt-in storage scale test, using synthetic SQL rows rather than remote
