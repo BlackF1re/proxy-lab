@@ -19,7 +19,12 @@ def run(nodes, cert, key):
         entries.append("  - " + json.dumps(dict(
             name=f"fixture-{i}", type="http", server=IP, port=8888,
             username=f"{kind}-{i}", password="fixture")))
-    source = ("proxies:\n" + "\n".join(entries) + "\n").encode()
+    # Small independently committed snapshots model many subscriptions.
+    # Three preflight entries cover every ground-truth category.
+    sources = {"/preflight": ("proxies:\n" + "\n".join(entries[:3]) + "\n").encode()}
+    for lo in range(0, nodes, 100):
+        sources[f"/sources/{lo // 100:04d}"] = (
+            "proxies:\n" + "\n".join(entries[lo:lo+100]) + "\n").encode()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
 
@@ -35,8 +40,9 @@ def run(nodes, cert, key):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if self.path == "/sources":
-                body = source
+            if self.path in sources:
+                body = sources[self.path]
+                print(f"SOURCE {self.path} {len(body)} bytes", flush=True)
             elif self.path == "/content":
                 body = (b"router-fixture-content" if self.server.server_port == 8443
                         else b"wrong-fixture-content")

@@ -57,6 +57,7 @@ type catalogRuntime struct{
 	memoryTarget atomic.Int64
 	memoryTick int
 	criticalPressure atomic.Bool
+	criticalMemory atomic.Bool
 	probeCancels map[int]context.CancelFunc
 	sourceCancel context.CancelFunc
 	targetCPU atomic.Int32
@@ -113,13 +114,16 @@ func(r *catalogRuntime) trackSource(cancel context.CancelFunc){
  r.qualityCancelMu.Lock()
  defer r.qualityCancelMu.Unlock()
  r.sourceCancel=cancel
- if cancel!=nil&&r.criticalPressure.Load(){cancel()}
+ if cancel!=nil&&r.criticalMemory.Load(){cancel()}
 }
 func(r *catalogRuntime) cancelCritical(){
  r.qualityCancelMu.Lock()
  defer r.qualityCancelMu.Unlock()
  for _,cancel:=range r.probeCancels{cancel()}
- if r.sourceCancel!=nil{r.sourceCancel()}
+ // A CPU quota already protects routing; do not repeatedly discard an
+ // entire parsed snapshot due only to CPU contention. Memory emergencies
+ // still abort the transaction and preserve the previous snapshot.
+ if r.criticalMemory.Load()&&r.sourceCancel!=nil{r.sourceCancel()}
 }
 
 func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
@@ -303,16 +307,21 @@ func(r *catalogRuntime) adapt(){
  r.pressureReason.Store(d.reason)
  r.memoryPressure.Store(d.memoryPressure||d.critical)
  r.criticalPressure.Store(d.critical)
+ r.criticalMemory.Store(d.criticalMemory)
  r.cpuPressure.Store(d.cpuPressure)
  r.ioPressure.Store(d.ioPressure)
  target:=float64(d.cpuTarget)/100
- localOverload:=cpu>=target+.025||r.resource.stallRatio>=.20
+ // Deliberate CFS quota saturation is expected. Only overshooting a
+ // software-only CPU ceiling is a resource fault; host pressure remains
+ // separately evaluated. Otherwise every failed check during CPU-limited
+ // parsing would remain inconclusive forever.
+ localOverload:=!r.hardCPUQuota.Load()&&cpu>=target+.025
  if d.memoryPressure||d.cpuPressure||d.ioPressure||d.critical||localOverload{r.pressureEpoch.Add(1)}
  effectiveCPU,effectiveHost,effectiveMemory:=cpu,host,pressure
  if d.cpuPressure||d.ioPressure{effectiveHost=max(effectiveHost,.95)}
  if d.memoryPressure{effectiveMemory=max(effectiveMemory,.85)}
  if d.critical{effectiveMemory=max(effectiveMemory,.96)}
- if r.resource.stallRatio>=.20{effectiveCPU=max(effectiveCPU,target+.026)}
+ if r.hardCPUQuota.Load()&&effectiveCPU>=target+.025{effectiveCPU=target}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  r.probeLimit.Store(int32(r.admission.probe))
  qualityLimit:=r.admission.quality

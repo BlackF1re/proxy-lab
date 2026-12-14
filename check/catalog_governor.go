@@ -17,7 +17,7 @@ type routerSignals struct {
 
 type routerDecision struct {
  cpuTarget int
- memoryPressure, cpuPressure, ioPressure, critical bool
+ memoryPressure, cpuPressure, ioPressure, critical, criticalMemory bool
  reason string
 }
 
@@ -42,6 +42,7 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
   memoryPressure:memory>=.85||hostMemory||s.memoryPSI>=2,
   cpuPressure:host>=.90||s.networkCongested||(host>=.75&&(s.cpuPSI>=20||s.softIRQ>=.18)),
   ioPressure:s.ioPSI>=5,
+  criticalMemory:criticalMemory||memory>=.95||s.memoryPSI>=10,
   critical:criticalMemory||memory>=.95||s.memoryPSI>=10||host>=.98,
  }
  // Separate a busy checker from competing system work. Keep at least

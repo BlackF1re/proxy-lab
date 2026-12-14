@@ -86,6 +86,9 @@ phase(){
  if [ "$stresspid" -gt 0 ]; then kill "$stresspid" 2>/dev/null || true; wait "$stresspid" 2>/dev/null || true; stresspid=0; fi
  rm -f /tmp/bench-pressure
 }
+# Fail before measuring if the real parser, SQLite, TLS or adapter is broken.
+env PROXY_LAB_ROUTER_BENCH=1 SUB_CHECK_TRUST_PRIVATE_NETWORK=1 SSL_CERT_FILE=/root/fixture.crt \
+ /root/check-storage.test -test.run '^TestRouterFixturePreflight$' -test.v -test.timeout=3m || fail "fixture preflight"
 phase baseline-light 20 0
 phase baseline-busy 24 1
 mkdir -p /root/bench-data
@@ -96,15 +99,38 @@ mkdir -p /root/bench-data
  env GOMEMLIMIT="$((MEM*2/3))MiB" GOGC=50 PROXY_LAB_LOW_MEMORY=1 \
  PROXY_LAB_ENGINE=catalog PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
  PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$CPU" \
- PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=145 \
+ PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=360 ROUTER_BENCH_NODES="$NODES" \
  SUB_CHECK_AUDIT_DIR=/root/bench-data SUB_CHECK_TRUST_PRIVATE_NETWORK=1 \
  SSL_CERT_FILE=/root/fixture.crt PROXY_LAB_QUALITY_MIB_PER_HOUR=2048 \
  nice -n 10 /root/check-storage.test -test.run '^TestRouterPerformance$' -test.v -test.timeout=8m
 ) &
 pid=$!
+echo "BENCH_PHASE warmup"
+# Real elapsed cold-start time and resource peaks remain in the report.
+end=$(( $(date +%s)+155 ))
+while [ "$(date +%s)" -lt "$end" ]; do
+ sample warmup
+ if [ -r /root/bench-data/catalog-status.json ] && grep -q '"published":[1-9]' /root/bench-data/catalog-status.json; then break; fi
+ if ! kill -0 "$pid" 2>/dev/null; then break; fi
+ sleep 2
+done
+# The Go watcher confirms a complete publication and prints its own marker.
+if ! grep -q '"published":[1-9]' /root/bench-data/catalog-status.json 2>/dev/null; then
+ touch /root/bench-data/bench-stop
+ set +e
+ wait "$pid"
+ code=$?
+ set -e
+ pid=0
+ sample final
+ reported=1
+ echo "BENCH_FINISH $code"
+ exit 1
+fi
 phase light 42 0
 phase busy 30 1
 phase recovery 72 0
+touch /root/bench-data/bench-stop
 set +e
 wait "$pid"
 code=$?

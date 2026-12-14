@@ -48,3 +48,13 @@ func TestRouterSoftMemoryLimit(t *testing.T){
  s.available=100<<20;s.memoryPSI=0
  if n=nextRouterMemoryLimit(64<<20,48<<20,20<<20,s,true);n!=50<<20{t.Fatal("slow recovery",n)}
 }
+
+func TestRouterCriticalCPUDoesNotImplyCriticalMemory(t *testing.T){
+ g:=routerGovernor{target:35}
+ s:=routerSignals{available:128<<20,total:256<<20,cpuPSI:0,memoryPSI:0,ioPSI:0}
+ d:=g.step(75,.35,.99,.50,0,s)
+ if !d.critical||d.criticalMemory{t.Fatal(d)}
+ s.available=8<<20
+ d=g.step(75,.05,.20,.50,0,s)
+ if !d.criticalMemory{t.Fatal(d)}
+}

@@ -362,16 +362,19 @@ func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 		return catalog.matchesBody(ctx,url,digest)
 	})
 	ctx=proxyutils.WithLabSourceValidators(ctx,func(url string)(proxyutils.LabSourceVersion,error){return catalog.validators(ctx,url)})
-	processed := 0
+	processed,successful := 0,0
+	statuses:=map[string]int{}
 	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any,v proxyutils.LabSourceVersion) error {
 		if err := catalog.recordVersion(ctx,url,status,nodes,time.Now(),v); err != nil {
 			return err
 		}
 		processed++
+		statuses[status]++
+		switch status{case "ok","empty","cached","unchanged","partial":successful++}
 		return nil
 	})
 	err := proxyutils.GetProxies(ctx,func([]map[string]any)error{return nil})
-	slog.Info("Catalog source pass finished","committed_sources",processed)
+	slog.Info("Catalog source pass finished","recorded_sources",processed,"successful_sources",successful,"statuses",statuses,"interrupted",ctx.Err()!=nil)
 	return err
 }
 

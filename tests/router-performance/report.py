@@ -19,7 +19,7 @@ def evaluate(r):
         reasons.append("false acceptance")
     if r.get("availability_fn", 1) or r.get("quality_fn", 1):
         reasons.append("false rejection")
-    if not r.get("probes") or not r.get("eligible") or not r.get("published") or not r.get("checked_good") or not r.get("checked_dead") or not r.get("checked_poor"):
+    if not r.get("ready") or not r.get("probes") or not r.get("eligible") or not r.get("published") or not r.get("checked_good") or not r.get("checked_dead") or not r.get("checked_poor"):
         reasons.append("no completed eligible pool")
     if r.get("average_cpu_percent", 101)>r["cpu_ceiling"]+3:
         reasons.append("CPU budget exceeded")
@@ -73,10 +73,10 @@ def main():
         result="PASS" if not why else "; ".join(why).replace("|","/")
         lines.append(f"| {r['cpu_ceiling']}% | {r['memory_limit_mib']} | {fmt(r.get('average_memory_mib'))} / {fmt(r.get('peak_memory_mib'))} / {fmt(r.get('peak_rss_mib'))} | {fmt(r.get('min_available_mib'))} | {fmt(r.get('average_cpu_percent'))} / {fmt(r.get('peak_cpu_percent'))} | {fmt(rate)} | {fmt(cost)} | {r.get('eligible','—')} | {errors} | {targets} | {result} |")
     lines.extend(["","## Classification coverage","",
-                  "| CPU / RAM | Discovered | Tested good / poor / dead | Quality-tested good | Published |",
-                  "|---|---:|---|---:|---:|"])
+                  "| CPU / RAM | Cold start (s) | Discovered | Tested good / poor / dead | Quality-tested good | Published | Source status |",
+                  "|---|---:|---:|---|---:|---:|---|"])
     for r in rows:
-        lines.append(f"| {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {r.get('configs','—')} | {r.get('checked_good','—')} / {r.get('checked_poor','—')} / {r.get('checked_dead','—')} | {r.get('quality_good','—')} | {r.get('published','—')} |")
+        lines.append(f"| {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {fmt(r.get('warmup_seconds'),0)} | {r.get('configs','—')} | {r.get('checked_good','—')} / {r.get('checked_poor','—')} / {r.get('checked_dead','—')} | {r.get('quality_good','—')} | {r.get('published','—')} | {r.get('source_status','—')} |")
     lines.extend(["","## Forwarded traffic","",
                   "| CPU / RAM | Phase | p95 / p99 ms | ICMP loss % | UDP Mbps | UDP loss % |",
                   "|---|---|---:|---:|---:|---:|"])

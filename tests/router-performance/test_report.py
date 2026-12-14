@@ -7,7 +7,7 @@ class TestSelection(unittest.TestCase):
         return dict(cpu_ceiling=35,memory_limit_mib=96,exit_code=0,oom_kill=0,
                     min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
                     availability_fp=0,quality_fp=0,availability_fn=0,quality_fn=0,
-                    probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
+                    ready=True,probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
                     routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","light","busy","recovery")})
 
     def test_feasible(self):

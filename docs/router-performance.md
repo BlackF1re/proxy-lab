@@ -6,14 +6,16 @@ Run **Router Performance Lab** in GitHub Actions. The workflow also runs on rele
 
 OpenWrt 25.12.6, QEMU Malta MIPS32 little-endian, 256 MiB RAM, one emulated CPU, persistent ext4. The benchmark uses the hEX toolchain and actual catalog engine. An isolated LAN/WAN fixture forwards traffic through the guest firewall; no external proxy or test service is used.
 
-Profiles on the same runner: CPU 25/35/50/75% at 96 MiB; RAM 80/96/112 MiB at 35%. Each starts with a fresh guest and a deterministic 10,000-node source (5% eligible, 5% available but wrong content, 90% unavailable). A 2,000-node quick run is available.
+Profiles on the same runner: CPU 25/35/50/75% at 96 MiB; RAM 80/96/112 MiB at 35%. Each starts with a fresh guest and 100 deterministic 100-node source snapshots (5% eligible, 5% available but wrong content, 90% unavailable). A 2,000-node quick run is available.
 
 ## Phases
 
-1. Light and busy routing baselines, checker stopped.
-2. Light routing, checker running.
-3. Competing CPU and RAM load + higher routed traffic.
-4. Recovery to light traffic.
+1. End-to-end fixture preflight (HTTPS, streaming parser, SQLite, availability, quality).
+2. Light and busy routing baselines, checker stopped.
+3. Bounded cold start until the real engine publishes an eligible node; record startup time and resource peaks.
+4. Light routing, checker running.
+5. Competing CPU and RAM load + higher routed traffic.
+6. Recovery to light traffic.
 
 The summary reports cgroup peak/mean memory, RSS, system memory reserve, CPU time, rate, classification coverage and errors, dynamic target, p95/p99 RTT, packet loss and throughput. CSV samples and raw traces are Actions artifacts.
 

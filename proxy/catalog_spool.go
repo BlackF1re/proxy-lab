@@ -7,6 +7,7 @@ import (
  "encoding/json"
  "errors"
  "fmt"
+ "io"
  "os"
  "regexp"
  "slices"
@@ -33,7 +34,8 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   if !keep{_ = os.Remove(filename)}
  }()
  writer:=bufio.NewWriterSize(file,32<<10)
- encoder:=json.NewEncoder(writer)
+ bounded:=&catalogSpoolWriter{w:writer,limit:32<<20}
+ encoder:=json.NewEncoder(bounded)
  writeNode:=func(node map[string]any,uri bool)error{
   if e:=ctx.Err();e!=nil{return e}
   if server,ok:=node["server"].(string);!ok||strings.TrimSpace(server)==""{partial=true;return nil}
@@ -46,7 +48,6 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   }
   if e:=encoder.Encode(node);e!=nil{return e}
   count++
-  if n,e:=file.Seek(0,1);e!=nil{return e}else if n+int64(writer.Buffered())>32<<20{return fmt.Errorf("catalog spool exceeds size limit")}
   return nil
  }
  decoded:=bytes.TrimPrefix(convert.DecodeBase64(data),[]byte{0xef,0xbb,0xbf})
@@ -129,4 +130,11 @@ func walkCatalogYAML(ctx context.Context,data []byte,yield func(map[string]any)e
  }
  if !header||start<0{return errComplexCatalog}
  return flush(len(data))
+}
+
+// Count serialized bytes without one seek syscall for every proxy.
+type catalogSpoolWriter struct{w io.Writer;size,limit int64}
+func(w *catalogSpoolWriter) Write(p []byte)(int,error){
+ if int64(len(p))>w.limit-w.size{return 0,fmt.Errorf("catalog spool exceeds size limit")}
+ n,err:=w.w.Write(p);w.size+=int64(n);return n,err
 }

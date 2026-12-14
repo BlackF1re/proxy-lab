@@ -5,7 +5,10 @@ import (
  "encoding/json"
  "errors"
  "fmt"
+ "net/http"
  "os"
+ "sync/atomic"
+ "log/slog"
  "path/filepath"
  "strconv"
  "strings"
@@ -13,6 +16,9 @@ import (
  "time"
 
  "github.com/BlackF1re/proxy-lab/config"
+ proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+ "github.com/juju/ratelimit"
+ "math"
 )
 
 // Runs the actual catalog engine in the isolated, booted OpenWrt guest.
@@ -28,27 +34,12 @@ func TestRouterPerformance(t *testing.T){
  base:=os.Getenv("SUB_CHECK_AUDIT_DIR")
  if base==""{t.Fatal("missing persistent fixture directory")}
  if err=os.MkdirAll(base,0700);err!=nil{t.Fatal(err)}
- original:=*config.GlobalConfig
- defer func(){*config.GlobalConfig=original}()
- const endpoint="https://198.51.100.1:8443"
- config.GlobalConfig.AliveTestUrl=endpoint+"/204"
- config.GlobalConfig.Timeout=3000
- config.GlobalConfig.SubUrlsTimeout=30
- config.GlobalConfig.SubUrlsReTry=1
- config.GlobalConfig.SubUrlsGetUA="router-bench"
- config.GlobalConfig.SubUrls=[]string{endpoint+"/sources"}
- config.GlobalConfig.SubUrlsRemote=nil
- config.GlobalConfig.NodeType=nil
- config.GlobalConfig.DNS.Enable=false
- config.GlobalConfig.MediaCheck=false
- config.GlobalConfig.TotalSpeedLimit=0
- config.GlobalConfig.SaveMethod="local"
- c:=&LabControl{CPUPercent:n,NetworkID:"isolated-router-bench",Continuous:true,IntervalMinutes:5,
-  FailureRetryMinutes:5,FailureMaxMinutes:60,SourceRefreshMinutes:180,
-  Quality:&qualitySettings{Targets:[]qualityTarget{{URL:endpoint+"/content",Marker:"router-fixture-content",MinBytes:20}},
-   SmallURL:endpoint+"/small",LargeURL:endpoint+"/large",SmallMiB:1,LargeMiB:2,MinMbps:.1,
-   TimeoutSeconds:15,RepeatCount:1,QualityWindow:1,QualityMinPasses:1,NameTemplate:"{id}"}}
- if err=ValidateLabControl(c);err!=nil{t.Fatal(err)}
+ nodes,err:=strconv.Atoi(os.Getenv("ROUTER_BENCH_NODES"))
+ if err!=nil||(nodes!=2000&&nodes!=10000){t.Fatal("invalid fixture size")}
+ sources:=make([]string,0,nodes/100)
+ for i:=0;i<nodes/100;i++{sources=append(sources,fmt.Sprintf("%s/sources/%04d",routerFixtureURL(),i))}
+ c:=configureRouterFixture(t,n,sources)
+ slog.SetLogLoggerLevel(slog.LevelInfo)
  raw,err:=json.Marshal(c)
  if err!=nil{t.Fatal(err)}
  path:=filepath.Join(base,"control.json")
@@ -57,12 +48,43 @@ func TestRouterPerformance(t *testing.T){
  ctx,cancel:=context.WithTimeout(t.Context(),time.Duration(seconds)*time.Second)
  defer cancel()
  started:=time.Now()
- published:=0
+ var published atomic.Int64
+ // A bounded watchdog prevents an empty catalog from masquerading as
+ // a low-resource success. Stop only after the shell's measured phases.
+ watcherDone:=make(chan struct{})
+ var ready atomic.Bool
+ go func(){
+  defer close(watcherDone)
+  ticker:=time.NewTicker(time.Second)
+  defer ticker.Stop()
+  for{
+   select{case <-ctx.Done():return;case <-ticker.C:}
+   if _,e:=os.Stat(filepath.Join(base,"bench-stop"));e==nil{cancel();return}
+   if ready.Load(){continue}
+   if time.Since(started)>150*time.Second{
+    fmt.Println("BENCH_WARMUP_TIMEOUT")
+    cancel();return
+   }
+   raw,e:=os.ReadFile(filepath.Join(base,"catalog-status.json"))
+   if e!=nil{continue}
+   var status struct{
+    Configs int64 `json:"catalog_configs"`
+    Probes int64 `json:"probes"`
+    Quality int64 `json:"quality_checks"`
+   }
+   if json.Unmarshal(raw,&status)==nil&&status.Configs>=100&&status.Probes>0&&status.Quality>0&&published.Load()>0{
+    ready.Store(true)
+    fmt.Printf("BENCH_WORK_READY configs=%d probes=%d quality=%d published=%d\n",status.Configs,status.Probes,status.Quality,published.Load())
+   }
+  }
+ }()
  err=RunLabCatalog(ctx,func(dir string,results []Result)(int,error){
   if _,err:=os.Stat(filepath.Join(dir,"quality-managed.json"));err!=nil{return 0,err}
-  published=len(results)
-  return published,nil
+  published.Store(int64(len(results)))
+  return len(results),nil
  })
+ cancel()
+ <-watcherDone
  if !errors.Is(err,context.DeadlineExceeded)&&!errors.Is(err,context.Canceled){t.Fatal("engine stopped early",err)}
  elapsed:=time.Since(started).Seconds()
  store,err:=openLabStore(base,c,"bench-report")
@@ -70,7 +92,29 @@ func TestRouterPerformance(t *testing.T){
  defer store.close()
  catalog,err:=openLabCatalog(store,c)
  if err!=nil{t.Fatal(err)}
- report:=map[string]any{"seconds":elapsed,"published":published}
+ report:=map[string]any{"seconds":elapsed,"published":published.Load(),"ready":ready.Load()}
+ var states []string
+ statusRows,err:=store.db.Query("SELECT status,count(*) FROM catalog_sources GROUP BY status ORDER BY status")
+ if err!=nil{t.Fatal(err)}
+ for statusRows.Next(){
+  var state string;var count int
+  if err=statusRows.Scan(&state,&count);err!=nil{statusRows.Close();t.Fatal(err)}
+  states=append(states,fmt.Sprintf("%s=%d",state,count))
+ }
+ if err=statusRows.Err();err!=nil{statusRows.Close();t.Fatal(err)}
+ statusRows.Close()
+ report["source_status"]=strings.Join(states,",")
+ reasons,err:=store.db.Query("SELECT kind,reason,count(*) FROM catalog_observations GROUP BY kind,reason ORDER BY kind,reason")
+ if err!=nil{t.Fatal(err)}
+ var observations []string
+ for reasons.Next(){
+  var kind,count int;var reason string
+  if err=reasons.Scan(&kind,&reason,&count);err!=nil{reasons.Close();t.Fatal(err)}
+  observations=append(observations,fmt.Sprintf("%d:%s=%d",kind,reason,count))
+ }
+ if err=reasons.Err();err!=nil{reasons.Close();t.Fatal(err)}
+ reasons.Close()
+ report["observations"]=strings.Join(observations,",")
  var configs,probes,quality int
  for _,q:=range []struct{dest *int; sql string}{
   {&configs,"SELECT count(*) FROM catalog_configs"},
@@ -113,6 +157,90 @@ func TestRouterPerformance(t *testing.T){
  raw,err=json.Marshal(report)
  if err!=nil{t.Fatal(err)}
  fmt.Printf("BENCH_RESULT %s\n",raw)
- if configs==0||probes==0{t.Fatal("no catalog progress")}
+ if !ready.Load()||configs==0||probes==0{t.Fatal("no end-to-end catalog progress",report["source_status"],report["observations"])}
  if aliveFP+qualityFP>0{t.Fatal("incorrect acceptance")}
+}
+
+
+// The endpoint is fixed to the isolated WAN namespace. The native preflight
+// can use the same fixture on loopback, without touching production settings.
+func routerFixtureURL()string{
+ if os.Getenv("PROXY_LAB_ROUTER_NATIVE_PREFLIGHT")=="1"{return "https://127.0.0.1:8443"}
+ return "https://198.51.100.1:8443"
+}
+
+func configureRouterFixture(t *testing.T,n int,sources []string)*LabControl{
+ t.Helper()
+ original:=*config.GlobalConfig
+ t.Cleanup(func(){*config.GlobalConfig=original})
+ endpoint:=routerFixtureURL()
+ config.GlobalConfig.AliveTestUrl=endpoint+"/204"
+ config.GlobalConfig.Timeout=8000
+ config.GlobalConfig.SubUrlsTimeout=60
+ config.GlobalConfig.SubUrlsReTry=1
+ config.GlobalConfig.SubUrlsGetUA="router-bench"
+ config.GlobalConfig.SubUrls=sources
+ config.GlobalConfig.SubUrlsRemote=nil
+ config.GlobalConfig.NodeType=nil
+ config.GlobalConfig.DNS.Enable=false
+ config.GlobalConfig.MediaCheck=false
+ config.GlobalConfig.TotalSpeedLimit=0
+ config.GlobalConfig.SaveMethod="local"
+ c:=&LabControl{CPUPercent:n,NetworkID:"isolated-router-bench",Continuous:true,IntervalMinutes:5,
+  FailureRetryMinutes:5,FailureMaxMinutes:60,SourceRefreshMinutes:180,
+  Quality:&qualitySettings{Targets:[]qualityTarget{{URL:endpoint+"/content",Marker:"router-fixture-content",MinBytes:20}},
+   SmallURL:endpoint+"/small",LargeURL:endpoint+"/large",SmallMiB:1,LargeMiB:2,MinMbps:.1,
+   TimeoutSeconds:30,RepeatCount:1,QualityWindow:1,QualityMinPasses:1,NameTemplate:"{id}"}}
+ if err:=ValidateLabControl(c);err!=nil{t.Fatal(err)}
+ return c
+
+}
+
+// Verify the exact download/spool/commit/adapter path before timing six VMs.
+// No synthetic rows and no skip-probe flags.
+func TestRouterFixturePreflight(t *testing.T){
+ if os.Getenv("PROXY_LAB_ROUTER_BENCH")!="1"{t.Skip("isolated fixture only")}
+ if os.Getenv("SUB_CHECK_TRUST_PRIVATE_NETWORK")!="1"{t.Fatal("fixture network not enabled")}
+ base:=t.TempDir()
+ t.Setenv("SUB_CHECK_AUDIT_DIR",base)
+ t.Setenv("PROXY_LAB_LOW_MEMORY","1")
+ t.Setenv("PROXY_LAB_ENGINE","catalog")
+ endpoint:=routerFixtureURL()
+ c:=configureRouterFixture(t,35,[]string{endpoint+"/preflight"})
+ ctx,cancel:=context.WithTimeout(t.Context(),90*time.Second)
+ defer cancel()
+ if err:=quality204(&http.Client{Timeout:15*time.Second},endpoint+"/204",ctx);err!=nil{t.Fatal("direct HTTPS",err)}
+ store,err:=openLabStore(base,c,"fixture-preflight")
+ if err!=nil{t.Fatal(err)}
+ defer store.close()
+ catalog,err:=openLabCatalog(store,c)
+ if err!=nil{t.Fatal(err)}
+ locked,unlock,err:=catalog.lock(ctx)
+ if err!=nil{t.Fatal(err)}
+ defer unlock()
+ if err=catalog.refresh(locked);err!=nil{t.Fatal("fixture import",err)}
+ var count int
+ if err=catalog.db.QueryRow("SELECT count(*) FROM catalog_configs").Scan(&count);err!=nil||count!=3{t.Fatal("fixture snapshot",count,err)}
+ Bucket=ratelimit.NewBucketWithRate(float64(math.MaxInt64),math.MaxInt64)
+ // The real adapter must distinguish good/poor availability and reject dead.
+ for i:=0;i<3;i++{
+  j,err:=catalog.claimJob(locked,false,catalogNew,time.Now())
+  if err!=nil||j==nil{t.Fatal("claim",err)}
+  user,_:=j.node["username"].(string)
+  dead:=strings.HasPrefix(user,"dead-")
+  poor:=strings.HasPrefix(user,"poor-")
+  audit:=catalogAudit(locked,c,j.node)
+  pc:=&ProxyChecker{stats:&RoundStats{audit:audit}}
+  alive:=pc.checkAliveWithHint(j.node,"",8*time.Second)
+  if (alive==nil)!=dead{t.Fatalf("fixture availability %s: got alive=%t",user,alive!=nil)}
+  if ok,err:=catalog.completeProbe(locked,j,alive!=nil,0,time.Now());err!=nil||!ok{t.Fatal("probe commit",ok,err)}
+  if dead{continue}
+  // Quality uses the same adapter, content and speed settings as the engine.
+  result:=pc.checkMedia(*alive)
+  ready:=audit.prepareQuality(result)
+  if ready{audit.checkQuality(result)}
+  outcome:=audit.qualityResults[proxyutils.ConfigID(j.node)]
+  if result.QualityPassed==poor{t.Fatalf("fixture quality %s: %s %s",user,outcome.stage,outcome.failure)}
+ }
+ fmt.Println("BENCH_PREFLIGHT_OK")
 }

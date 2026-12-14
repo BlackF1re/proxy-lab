@@ -70,7 +70,7 @@ def cleanup_network():
         sp.run(["sudo", "ip", "netns", "del", "plbench-" + name], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
-def inject(work, binary, cpu, mem):
+def inject(work, binary, cpu, mem, nodes):
     image = work / "rootfs.img"
     with image.open("wb") as out:
         cmd("gzip", "-dc", work / "rootfs-ext4.img.gz", stdout=out)
@@ -85,7 +85,7 @@ def inject(work, binary, cpu, mem):
     root("mount", "-o", "loop", image, mount)
     try:
         settings = work / "settings"
-        settings.write_text(f"CPU={cpu}\nMEM={mem}\n")
+        settings.write_text(f"CPU={cpu}\nMEM={mem}\nNODES={nodes}\n")
         rc = work / "rc.local"
         rc.write_text("#!/bin/sh\n(/root/router-bench.sh >/dev/console 2>&1) &\nexit 0\n")
         for src, dest, mode in [
@@ -165,7 +165,7 @@ def run(args, work, out, summary):
     cmd("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
         "-subj", "/CN=router-fixture", "-addext", "subjectAltName=IP:198.51.100.1",
         "-keyout", work / "fixture.key", "-out", work / "fixture.crt")
-    image = inject(work, args.binary, args.cpu, args.mem)
+    image = inject(work, args.binary, args.cpu, args.mem, args.nodes)
     network("lan", "192.0.2")
     network("wan", "198.51.100")
     serial = out / "serial.log"
@@ -190,6 +190,8 @@ def run(args, work, out, summary):
                            stdout=qemu_log, stderr=sp.STDOUT)
             routes = {}
             for phase in PHASES:
+                if phase == "light":
+                    wait_marker(serial, qemu, "BENCH_WORK_READY ", 200)
                 wait_marker(serial, qemu, "BENCH_PHASE " + phase, 300)
                 routes[phase] = route_measure(phase, out)
                 summary["routes"] = routes
@@ -208,7 +210,9 @@ def run(args, work, out, summary):
                          for a,b in zip(active,active[1:]) if b["time"]>a["time"] and b["cpu_usec"]>=a["cpu_usec"]]
             elapsed=max(1,summary.get("seconds",active[-1]["time"]-active[0]["time"]))
             system=re.findall(r"BENCH_SYSTEM [^\r\n]+",text)
+            warm = [r for r in active if r["phase"]=="warmup"]
             summary.update(exit_code=int(finish[-1]),
+                           warmup_seconds=(warm[-1]["time"]-warm[0]["time"] if warm else None),
                            system=system[-1] if system else "",
                            average_memory_mib=statistics.mean(r["memory_bytes"] for r in active)/2**20,
                            average_cpu_percent=max(r["cpu_usec"] for r in active)/1e4/elapsed,
