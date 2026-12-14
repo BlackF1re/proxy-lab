@@ -18,3 +18,9 @@ func TestRouterForwardCounter(t *testing.T){
  if !ok||n!=456{t.Fatal(n,ok)}
  if _,ok:=parseRouterForward("Ip: ForwDatagrams\nIp: broken\n");ok{t.Fatal("invalid counter accepted")}
 }
+
+func TestCatalogCgroupPath(t *testing.T){
+ if got:=catalogCgroupPath("0::/proxy-lab/workload\n");got!="/sys/fs/cgroup/proxy-lab/workload"{t.Fatal(got)}
+ if got:=catalogCgroupPath("0::/\n");got!="/sys/fs/cgroup"{t.Fatal(got)}
+ if got:=catalogCgroupPath("0::/../unsafe\n");got!=""{t.Fatal(got)}
+}

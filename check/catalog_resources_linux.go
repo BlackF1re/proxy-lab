@@ -126,6 +126,8 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 // limits remain root-owned. On unsupported kernels use adaptive admission.
 func applyCatalogCPUQuota(percent int)bool{
  if os.Getenv("PROXY_LAB_CPU_MANAGED")!="1"{return false}
+ rawMembership,e:=os.ReadFile("/proc/self/cgroup")
+ if e!=nil||catalogCgroupPath(string(rawMembership))!="/sys/fs/cgroup/proxy-lab/workload"{return false}
  if percent<5||percent>CatalogCPUCeiling(){return false}
  const path="/sys/fs/cgroup/proxy-lab/workload/cpu.max"
  file,err:=os.OpenFile(path,os.O_WRONLY,0)
@@ -239,4 +241,11 @@ func platformCatalogMemoryEnvelope()int64{
   if n:=readCatalogLimit(filepath.Join(dir,"memory.max"));n>0{envelope=min(envelope,n)}
  }
  return envelope
+}
+
+func platformCatalogAvailableMemory()(int64,int64){
+ raw,e:=os.ReadFile("/proc/meminfo")
+ if e!=nil{return -1,-1}
+ available,total:=parseRouterMeminfo(string(raw))
+ return available,total
 }

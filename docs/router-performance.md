@@ -1,31 +1,23 @@
 # Router Performance Lab
 
-Run **Router Performance Lab** in GitHub Actions. The workflow also runs on relevant pull requests.
+Run **Router Performance Lab** in GitHub Actions. It also runs on relevant pull requests. No universal CPU/RAM optimum is selected or applied.
 
 ## Test environment
 
-OpenWrt 25.12.6, QEMU Malta MIPS32 little-endian, 256 MiB RAM, one emulated CPU, persistent ext4. The benchmark uses the hEX toolchain and actual catalog engine. An isolated LAN/WAN fixture forwards traffic through the guest firewall; no external proxy or test service is used.
-
-Profiles on the same runner: CPU 25/35/50/75% at 96 MiB; RAM 80/96/112 MiB at 35%. Each starts with a fresh guest and 100 deterministic 100-node source snapshots (5% eligible, 5% available but wrong content, 90% unavailable). A 2,000-node quick run is available.
+OpenWrt 25.12.6, QEMU Malta MIPS32 little-endian, one emulated CPU and fresh persistent ext4. Actual catalog engine, hEX toolchain, isolated LAN/WAN fixture and real forwarded packets. Three automatic configurations (192, 256, 512 MiB guest RAM) and one manual safety ceiling (256 MiB guest, 35% CPU, 80 MiB RAM). Each uses the exact packaged Linux sizing helper and starts at an automatically chosen conservative CPU target. Deterministic subscriptions: 5% good, 5% available but wrong content, 90% dead. 
 
 ## Phases
 
-1. End-to-end fixture preflight (HTTPS, streaming parser, SQLite, availability, quality).
-2. Light and busy routing baselines, checker stopped.
-3. Cold start (up to 300 s) until the real engine publishes an eligible node and atomically writes the shared readiness marker. Record startup time and resource peaks.
-4. Light routing, checker running.
-5. Competing CPU and RAM load + higher routed traffic.
-6. Recovery to light traffic.
+1. End-to-end fixture preflight (HTTPS, parser, SQLite, availability, quality).
+2. Baseline light/busy routing with checker stopped.
+3. Bounded cold start until first real publication.
+4. Light load, competing CPU and RAM pressure plus busy forwarded traffic, and recovery.
+5. Record effective CPU ceiling and target per phase, actual guest memory, cgroup usage, RSS, CPU time, classification, throughput and routing latency/loss.
 
-The summary reports cgroup peak/mean memory, RSS, system memory reserve, CPU time, rate, classification coverage and errors, dynamic target, p95/p99 RTT, packet loss and throughput. CSV samples and raw traces are Actions artifacts.
+All cases must pass. A controller that never grows, fails to yield or fails to recover cannot pass the suite. Incomplete measurements, OOM, unsafe memory envelopes, classification errors and routing regression fail CI; raw artifacts are retained. Deterministic unit tests also cover memory pressure and insufficient startup headroom.
 
-## Select a profile
+The hard memory cap is set by the privileged launcher and bounds all process memory; runtime adapts Go's soft target and admission within that cap. Manual caps are optional overrides, not recommended profiles. The parent CPU cgroup and nice +10 protect competing processes.
 
-Reject incomplete, OOM, misclassification, insufficient RAM reserve and routing-regression cases. A rejected profile does not stop the remaining profiles. An infrastructure error invalidates the final recommendation. Among feasible profiles within 10% of the highest measured probe rate, choose the smallest memory and CPU ceiling. The report exports `recommendation.json`.
+> Malta is not a cycle-accurate MT7621A model. Actual throughput and behavior under physical WAN saturation and hardware offload require device validation. No software controller can guarantee against arbitrary competing memory allocations, kernel failures or traffic bursts. 
 
-Apply the candidate initial target via `proxy-lab.main.cpu_initial`, ceiling via `proxy-lab.main.cpu_ceiling`, and memory via `proxy-lab.main.memory_mib`; restart the service. The runtime adjusts from that point using Linux pressure and transit counters.
-
-> [!IMPORTANT]
-> Malta is not a cycle-accurate MT7621A model. The benchmark validates the MIPS engine, resource envelope and forwarding behavior in an emulated system. Calibrate throughput and final limits on the physical hEX. Offloaded traffic may bypass Linux forwarding counters.
-
-[Kernel PSI](https://docs.kernel.org/accounting/psi.html) · [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) · [OpenWrt Malta images](https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/).
+[Kernel PSI](https://docs.kernel.org/accounting/psi.html) · [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).

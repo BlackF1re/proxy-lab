@@ -29,6 +29,23 @@ def evaluate(r):
         reasons.append("no completed eligible pool")
     if r.get("average_cpu_percent", 101)>r["cpu_ceiling"]+3:
         reasons.append("CPU budget exceeded")
+    # Safety is necessary but insufficient: the real controller must
+    # yield to competition and subsequently recover useful capacity.
+    light, busy, recovery = (r.get("target_"+phase) for phase in ("light","busy","recovery"))
+    if any(v is None for v in (light,busy,recovery)):
+        reasons.append("missing controller telemetry")
+    elif busy>=light or recovery<=busy:
+        reasons.append("controller did not yield and recover")
+    if r.get("target_max",0)>r["cpu_ceiling"]:
+        reasons.append("controller exceeded ceiling")
+    if r.get("requested_cpu")=="auto" and r.get("target_max",0)<=r.get("initial_cpu_percent",100):
+        reasons.append("automatic controller never increased")
+    if r.get("requested_memory")=="auto":
+        actual=r.get("actual_ram_mib")
+        if actual is None or actual < r["guest_ram_mib"]*.75:
+            reasons.append("guest RAM configuration not verified")
+        elif r["memory_limit_mib"]>actual/2:
+            reasons.append("automatic memory envelope unsafe")
     routes = r.get("routes", {})
     for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light")):
         a, b = routes.get(phase, {}), routes.get(baseline, {})
@@ -54,15 +71,15 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("root", type=pathlib.Path)
     p.add_argument("--output", type=pathlib.Path, required=True)
-    p.add_argument("--expected", type=int, default=6)
+    p.add_argument("--expected", type=int, default=4)
     args = p.parse_args()
     rows = [json.loads(x.read_text()) for x in args.root.rglob("result.json")]
-    rows.sort(key=lambda r:(r["cpu_ceiling"],r["memory_limit_mib"]))
+    rows.sort(key=lambda r:(r.get("guest_ram_mib",0),r["cpu_ceiling"],r["memory_limit_mib"]))
     lines = ["# Router Performance Lab", "",
-             "OpenWrt 25.12.6 · MIPS32 LE (Malta / QEMU TCG) · 256 MiB · 1 vCPU",
+             "OpenWrt 25.12.6 · MIPS32 LE (Malta / QEMU TCG) · 1 vCPU",
              "", "CPU percentages are measured against guest capacity. Absolute throughput is not a physical hEX prediction.",
-             "", "| CPU ceiling | RAM cap | Avg / peak cgroup / RSS MiB | Min free MiB | CPU avg / peak % | Probes/min | CPU s/1k probes | Eligible | FN / FP (availability, quality) | CPU target light / busy / recovery | Result |",
-             "|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
+             "", "| Guest RAM | CPU ceiling | RAM cap | Avg / peak cgroup / RSS MiB | Min free MiB | CPU avg / peak % | Probes/min | CPU s/1k probes | Eligible | FN / FP (availability, quality) | CPU target light / busy / recovery | Result |",
+             "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
     feasible = []
     for r in rows:
         why = evaluate(r)
@@ -77,44 +94,31 @@ def main():
         targets=" / ".join(fmt(r.get("target_"+phase),0) for phase in ("light","busy","recovery"))
         errors=f"{r.get('availability_fn','—')}/{r.get('availability_fp','—')}, {r.get('quality_fn','—')}/{r.get('quality_fp','—')}"
         result="PASS" if not why else "; ".join(why).replace("|","/")
-        lines.append(f"| {r['cpu_ceiling']}% | {r['memory_limit_mib']} | {fmt(r.get('average_memory_mib'))} / {fmt(r.get('peak_memory_mib'))} / {fmt(r.get('peak_rss_mib'))} | {fmt(r.get('min_available_mib'))} | {fmt(r.get('average_cpu_percent'))} / {fmt(r.get('peak_cpu_percent'))} | {fmt(rate)} | {fmt(cost)} | {r.get('eligible','—')} | {errors} | {targets} | {result} |")
+        lines.append(f"| {r.get('guest_ram_mib','—')} | {r['cpu_ceiling']}% | {r['memory_limit_mib']} | {fmt(r.get('average_memory_mib'))} / {fmt(r.get('peak_memory_mib'))} / {fmt(r.get('peak_rss_mib'))} | {fmt(r.get('min_available_mib'))} | {fmt(r.get('average_cpu_percent'))} / {fmt(r.get('peak_cpu_percent'))} | {fmt(rate)} | {fmt(cost)} | {r.get('eligible','—')} | {errors} | {targets} | {result} |")
     lines.extend(["","## Classification coverage","",
-                  "| CPU / RAM | Cold start (s) | Discovered | Tested good / poor / dead | Quality-tested good | Published | Source status |",
+                  "| Guest RAM / CPU / cap | Cold start (s) | Discovered | Tested good / poor / dead | Quality-tested good | Published | Source status |",
                   "|---|---:|---:|---|---:|---:|---|"])
     for r in rows:
-        lines.append(f"| {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {fmt(r.get('warmup_seconds'),0)} | {r.get('configs','—')} | {r.get('checked_good','—')} / {r.get('checked_poor','—')} / {r.get('checked_dead','—')} | {r.get('quality_good','—')} | {r.get('published','—')} | {r.get('source_status','—')} |")
+        lines.append(f"| {r.get('guest_ram_mib','—')} / {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {fmt(r.get('warmup_seconds'),0)} | {r.get('configs','—')} | {r.get('checked_good','—')} / {r.get('checked_poor','—')} / {r.get('checked_dead','—')} | {r.get('quality_good','—')} | {r.get('published','—')} | {r.get('source_status','—')} |")
     lines.extend(["","## Forwarded traffic","",
-                  "| CPU / RAM | Phase | p95 / p99 ms | ICMP loss % | UDP Mbps | UDP loss % |",
+                  "| Guest RAM / CPU / cap | Phase | p95 / p99 ms | ICMP loss % | UDP Mbps | UDP loss % |",
                   "|---|---|---:|---:|---:|---:|"])
     for r in rows:
         for name, m in r.get("routes",{}).items():
-            lines.append(f"| {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {name} | {fmt(m.get('p95_ms'),2)} / {fmt(m.get('p99_ms'),2)} | {fmt(m.get('ping_loss'))} | {fmt(m.get('mbps'),2)} | {fmt(m.get('udp_loss'))} |")
-    # Every planned profile must be accounted for. A measured infeasible
-    # profile can be excluded; a missing or infrastructure-invalid one cannot.
+            lines.append(f"| {r.get('guest_ram_mib','—')} / {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {name} | {fmt(m.get('p95_ms'),2)} / {fmt(m.get('p99_ms'),2)} | {fmt(m.get('ping_loss'))} | {fmt(m.get('mbps'),2)} | {fmt(m.get('udp_loss'))} |")
     complete=(len(rows)==args.expected
-              and len({(r["cpu_ceiling"],r["memory_limit_mib"]) for r in rows})==args.expected
+              and len({(r.get("guest_ram_mib"),r.get("requested_cpu"),r.get("requested_memory")) for r in rows})==args.expected
               and not any(r.get("error") for r in rows))
     if not complete:
-        lines.extend(["",f"**Incomplete sweep:** {len(rows)}/{args.expected} reports; infrastructure errors invalidate the recommendation."])
-    elif feasible:
-        # Prefer smaller RAM/CPU if within 10% of the highest useful rate.
-        best_rate=max(r["rate"] for r in feasible)
-        near=[r for r in feasible if r["rate"]>=.9*best_rate]
-        best=min(near,key=lambda r:(r["memory_limit_mib"],r["cpu_ceiling"],-r["rate"]))
-        lines.extend(["","## Recommended emulation profile",
-                      f"**{best['cpu_ceiling']}% CPU ceiling, {best['memory_limit_mib']} MiB memory cap**",
-                      "Highest feasible rate within 10%, then minimum RAM and CPU ceiling.",
-                      "Use the measured light-load target as a candidate initial target; calibrate on the physical router."])
-        (args.output.parent/"recommendation.json").write_text(json.dumps({
-            "cpu_ceiling":best["cpu_ceiling"],"memory_mib":best["memory_limit_mib"],
-            "initial_cpu_percent":round(best.get("target_light") or min(35,best["cpu_ceiling"])),"probes_per_minute":best["rate"],
-            "emulated":True},indent=2))
+        lines.extend(["",f"**Incomplete adaptation suite:** {len(rows)}/{args.expected} reports."])
     else:
-        lines.extend(["","**No feasible profile.** Inspect serial logs, resource samples and routing data."])
+        lines.extend(["",f"**Adaptation suite: {len(feasible)}/{args.expected} passed.**",
+                      "No fixed optimum is exported: automatic limits are calculated on the deployment host.",
+                      "All cases must pass routing, memory, classification and CPU adaptation requirements."])
     text="\n".join(lines)+"\n"
     args.output.write_text(text)
     print(text)
-    if not complete or not feasible:
+    if not complete or len(feasible)!=args.expected:
         sys.exit(1)
 
 

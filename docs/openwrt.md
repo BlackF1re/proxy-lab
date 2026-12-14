@@ -30,3 +30,5 @@ The catalog service uses a dedicated account, WAN-only IPv4 nftables isolation, 
 
 > [!WARNING]
 > Validate sustained operation and memory use on your router before relying on the new engine unattended.
+
+For a standalone Linux deployment, use a dedicated service/cgroup when possible. The executable lowers its Linux thread priority to nice +10 in catalog mode; systemd may additionally use `Nice=10`, `CPUWeight=10`, `IOWeight=10` and an administrator-owned memory ceiling. The application does not modify unrelated cgroups or host sysctls. Without a writable dedicated CPU quota it uses adaptive admission only; hard OOM isolation requires the service cgroup.

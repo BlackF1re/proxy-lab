@@ -135,9 +135,11 @@ func catalogCPUUpperBound(c *LabControl)int{
  return ceiling
 }
 
+var platformMemoryEnvelopeOnce=sync.OnceValue(platformCatalogMemoryEnvelope)
+
 func catalogMemoryEnvelope()int64{
  if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_MEMORY_CAP_MIB"),10,64);e==nil&&n>=64&&n<=1048576{return n<<20}
- return platformCatalogMemoryEnvelope()
+ return platformMemoryEnvelopeOnce()
 }
 
 func catalogWorkerCeilings(memory int64)(int,int,int,int){
@@ -162,6 +164,14 @@ func catalogSoftEnvelope(previous,hard int64)int64{
 func installCatalogMemoryEnvelope()(previous,ceiling int64){
  previous=debug.SetMemoryLimit(-1)
  ceiling=catalogSoftEnvelope(previous,catalogMemoryEnvelope())
- if ceiling>0&&ceiling!=previous{debug.SetMemoryLimit(ceiling)}
+ initial:=ceiling
+ if available,total:=platformCatalogAvailableMemory();available>=0&&ceiling>0&&ceiling<math.MaxInt64{
+  var m runtime.MemStats
+  runtime.ReadMemStats(&m)
+  live:=int64(m.HeapAlloc+m.StackInuse+m.MSpanInuse+m.MCacheInuse+m.GCSys+m.OtherSys)
+  reserve:=max(int64(32<<20),total/8)
+  initial=min(ceiling,max(int64(32<<20),live+(8<<20),live+max(int64(0),available-reserve)/2))
+ }
+ if initial>0&&initial!=previous{debug.SetMemoryLimit(initial)}
  return
 }

@@ -1,4 +1,4 @@
-"""Boot pinned OpenWrt/MIPS in a 256 MiB VM and measure real forwarded traffic."""
+"""Boot pinned OpenWrt/MIPS at several RAM sizes and validate automatic sizing."""
 import argparse
 import csv
 import hashlib
@@ -91,6 +91,7 @@ def inject(work, binary, cpu, mem, nodes):
         for src, dest, mode in [
             (binary, "root/check-storage.test", "0755"),
             (HERE / "guest.sh", "root/router-bench.sh", "0755"),
+            (HERE.parent.parent / "packaging/openwrt/proxy-lab-resources", "root/proxy-lab-resources", "0755"),
             (settings, "root/bench-settings", "0600"),
             (work / "fixture.crt", "root/fixture.crt", "0644"),
             (HERE / "network", "etc/config/network", "0600"),
@@ -185,7 +186,7 @@ def run(args, work, out, summary):
         try:
             wait_marker(out / "fixture.log", fixture, "FIXTURE_READY", 20)
             qemu = sp.Popen(["qemu-system-mipsel", "-M", "malta", "-cpu", "24Kc",
-                            "-m", "256", "-smp", "1", "-kernel", str(work / "vmlinux.elf"),
+                            "-m", str(args.ram), "-smp", "1", "-kernel", str(work / "vmlinux.elf"),
                             "-drive", f"file={image},format=raw,if=ide",
                             "-append", "root=/dev/sda rootwait rw console=ttyS0",
                             "-vga", "none", "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
@@ -207,6 +208,11 @@ def run(args, work, out, summary):
                 # profile is a legitimate rejection, not a missing report.
                 summary["case_failure"] = str(exc)
             text = wait_marker(serial, qemu, "BENCH_FINISH ", 240)
+            limits = re.findall(r"BENCH_LIMITS (\d+) (\d+) (\d+) (\d+)", text)
+            if not limits:
+                raise RuntimeError("missing automatic sizing result")
+            cap, cpu, initial, cores = map(int, limits[-1])
+            summary.update(memory_limit_mib=cap, cpu_ceiling=cpu, initial_cpu_percent=initial, cores=cores)
             result = re.findall(r"BENCH_RESULT (\{[^\r\n]+\})", text)
             finish = re.findall(r"BENCH_FINISH (\d+)", text)
             rows = parse_samples(text, out)
@@ -221,6 +227,8 @@ def run(args, work, out, summary):
                          for a,b in zip(active,active[1:]) if b["time"]>a["time"] and b["cpu_usec"]>=a["cpu_usec"]]
             elapsed=max(1,summary.get("seconds",active[-1]["time"]-active[0]["time"]))
             system=re.findall(r"BENCH_SYSTEM [^\r\n]+",text)
+            actual_ram=re.findall(r"BENCH_SYSTEM [^\r\n]* mem=(\d+)",text)
+            summary["actual_ram_mib"]=int(actual_ram[-1])/1024 if actual_ram else None
             warm = [r for r in active if r["phase"]=="warmup"]
             summary.update(exit_code=int(finish[-1]),
                            warmup_seconds=(warm[-1]["time"]-warm[0]["time"] if warm else None),
@@ -238,6 +246,8 @@ def run(args, work, out, summary):
             for phase in ("light", "busy", "recovery"):
                 selected = [r["cpu_target"] for r in active if r["phase"]==phase and r["cpu_target"]>=0]
                 summary["target_" + phase] = statistics.median(selected) if selected else None
+                summary["target_"+phase+"_max"] = max(selected,default=None)
+                summary["target_"+phase+"_min"] = min(selected,default=None)
             failure = re.findall(r"BENCH_CASE_FAILED ([^\r\n]+)", text)
             if failure:
                 summary["case_failure"] = ", ".join(failure)
@@ -264,14 +274,21 @@ def run(args, work, out, summary):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--binary", type=pathlib.Path, required=True)
-    p.add_argument("--cpu", type=int, choices=range(5, 101), required=True)
-    p.add_argument("--mem", type=int, choices=range(64, 129), required=True)
+    p.add_argument("--cpu", default="auto")
+    p.add_argument("--mem", default="auto")
+    p.add_argument("--ram", type=int, choices=(192, 256, 512), default=256)
     p.add_argument("--nodes", type=int, choices=(2000, 10000), default=10000)
     p.add_argument("--out", type=pathlib.Path, required=True)
     args = p.parse_args()
+    for value, lo, hi in ((args.cpu, 5, 100), (args.mem, 64, 2048)):
+        if value != "auto" and (not value.isdecimal() or not lo <= int(value) <= hi):
+            p.error("invalid optional resource ceiling")
     args.out.mkdir(parents=True, exist_ok=True)
-    summary = dict(cpu_ceiling=args.cpu, memory_limit_mib=args.mem, fixture_nodes=args.nodes,
-                   platform="OpenWrt 25.12.6 Malta MIPS32 LE / 256 MiB / 1 vCPU")
+    summary = dict(requested_cpu=args.cpu, requested_memory=args.mem, guest_ram_mib=args.ram,
+                   cpu_ceiling=int(args.cpu) if args.cpu!="auto" else 100,
+                   memory_limit_mib=int(args.mem) if args.mem!="auto" else args.ram//2,
+                   fixture_nodes=args.nodes,
+                   platform=f"OpenWrt 25.12.6 Malta MIPS32 LE / {args.ram} MiB / 1 vCPU")
     try:
         with tempfile.TemporaryDirectory(prefix="router-perf-") as tmp:
             run(args, pathlib.Path(tmp), args.out, summary)

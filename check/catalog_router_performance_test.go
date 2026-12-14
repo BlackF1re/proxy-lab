@@ -29,7 +29,7 @@ func TestRouterPerformance(t *testing.T){
  if os.Getenv("PROXY_LAB_ROUTER_BENCH")!="1"{t.Skip("isolated router benchmark only")}
  if os.Getenv("SUB_CHECK_TRUST_PRIVATE_NETWORK")!="1"{t.Fatal("fixture network not enabled")}
  n,err:=strconv.Atoi(os.Getenv("ROUTER_BENCH_CPU"))
- if err!=nil||n<5||n>100{t.Fatal("invalid CPU ceiling",n,err)}
+ if err!=nil||n<0||(n>0&&n<5)||n>100{t.Fatal("invalid CPU ceiling",n,err)}
  seconds,err:=strconv.Atoi(os.Getenv("ROUTER_BENCH_SECONDS"))
  if err!=nil||seconds<90||seconds>600{t.Fatal("invalid duration",seconds,err)}
  base:=os.Getenv("SUB_CHECK_AUDIT_DIR")

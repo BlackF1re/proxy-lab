@@ -25,6 +25,13 @@ for i in $(seq 1 30); do
  sleep 1
 done
 ping -c 1 -W 2 198.51.100.1 >/dev/null || fail "WAN fixture unreachable"
+# Exactly the same pure sizing helper used by the OpenWrt package.
+requested_cpu="$CPU"
+requested_mem="$MEM"
+limits="$(/root/proxy-lab-resources "$MEM" "$CPU" auto)" || fail "automatic resource sizing"
+set -- $limits
+MEM="$1"; CPU="$2"; INITIAL="$3"; cpus="$4"
+echo "BENCH_LIMITS $MEM $CPU $INITIAL $cpus"
 [ -f /sys/fs/cgroup/cgroup.controllers ] || mount -t cgroup2 none /sys/fs/cgroup
 cg=/sys/fs/cgroup/proxy-lab
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
@@ -37,7 +44,6 @@ echo $((MEM*1048576)) > "$cg/memory.max"
 echo 0 > "$cg/memory.swap.max"
 [ ! -f "$cg/memory.high" ] || echo $((MEM*1048576*9/10)) > "$cg/memory.high"
 [ ! -f "$cg/cpu.weight" ] || echo 10 > "$cg/cpu.weight"
-cpus="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo)"
 quota=$((CPU*cpus*1000))
 managed=0
 group="$cg"
@@ -104,10 +110,10 @@ mkdir -p /root/bench-data
  echo $$ > /dev/null
  # The child enters the same resource hierarchy as the packaged service.
  exec sh -c 'echo $$ > "$1/cgroup.procs"; shift; exec "$@"' sh "$group" \
- env GOMEMLIMIT="$((MEM*2/3))MiB" GOGC=50 PROXY_LAB_LOW_MEMORY=1 \
+ env GOMEMLIMIT="$((MEM*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$MEM" GOGC=50 PROXY_LAB_LOW_MEMORY="$([ "$MEM" -le 192 ] && echo 1 || echo 0)" \
  PROXY_LAB_ENGINE=catalog PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
- PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$CPU" \
- PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=600 ROUTER_BENCH_NODES="$NODES" \
+ PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$INITIAL" \
+ PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$([ "$requested_cpu" = auto ] && echo 0 || echo "$CPU")" ROUTER_BENCH_SECONDS=600 ROUTER_BENCH_NODES="$NODES" \
  SUB_CHECK_AUDIT_DIR=/root/bench-data SUB_CHECK_TRUST_PRIVATE_NETWORK=1 \
  SSL_CERT_FILE=/root/fixture.crt PROXY_LAB_QUALITY_MIB_PER_HOUR=2048 \
  nice -n 10 /root/check-storage.test -test.run '^TestRouterPerformance$' -test.v -test.timeout=12m
@@ -141,7 +147,7 @@ fi
 kill -0 "$pid" 2>/dev/null || fail "engine exited after readiness"
 phase light 42 0
 phase busy 30 1
-phase recovery 72 0
+phase recovery 100 0
 touch /root/bench-data/bench-stop
 set +e
 wait "$pid"

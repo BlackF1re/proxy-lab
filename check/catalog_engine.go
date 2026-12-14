@@ -305,7 +305,7 @@ func(r *catalogRuntime) adapt(){
   r.hardCPUQuota.Store(applyCatalogCPUQuota(d.cpuTarget))
  }
  r.pressureReason.Store(d.reason)
- r.memoryPressure.Store(d.memoryPressure||d.critical)
+ r.memoryPressure.Store(d.memoryPressure||d.criticalMemory)
  r.criticalPressure.Store(d.critical)
  r.criticalMemory.Store(d.criticalMemory)
  r.cpuPressure.Store(d.cpuPressure)
@@ -443,7 +443,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	r.health.catalog=c
 	r.forwardThreshold=catalogForwardThreshold()
 	r.memoryConfigured=softCeiling
-	memoryTarget:=r.memoryConfigured
+	memoryTarget:=debug.SetMemoryLimit(-1)
 	if memoryTarget==math.MaxInt64{memoryTarget=-1}
 	r.memoryTarget.Store(memoryTarget)
 	initial:=catalogInitialCPU(catalogCPUUpperBound(control))
@@ -473,7 +473,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	var signature string
 	for {
 		now:=time.Now()
-		if now.Sub(lastMaintenance)>=time.Minute&&!r.criticalPressure.Load(){
+		if now.Sub(lastMaintenance)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastMaintenance=now
 			if latest,err:=ReadLabControl();err==nil{
 				raw,_:=json.Marshal(latest)
@@ -482,7 +482,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 			if err:=c.maintain(ctx,now);err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
 			r.measureStorage(ctx)
 		}
-		if now.Sub(lastPublish)>=time.Minute&&!r.criticalPressure.Load(){
+		if now.Sub(lastPublish)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastPublish=now
 			next,count,err:=r.publish(ctx,saveGeneration,signature)
 			if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}else if next!=signature{

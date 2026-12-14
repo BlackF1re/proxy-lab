@@ -29,6 +29,8 @@ jobs:
           python3 -m compileall -q tests/router-performance
           python3 -m unittest discover -s tests/router-performance -p 'test_*.py'
           sh -n tests/router-performance/guest.sh
+          sh -n packaging/openwrt/proxy-lab-resources
+          sh -n packaging/openwrt/proxy-lab-launch
       - name: Build with the hEX OpenWrt toolchain
         env:
           TARGET: linux-mipsle
@@ -45,7 +47,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
   measure:
-    name: Sequential OpenWrt resource sweep
+    name: OpenWrt automatic resource adaptation
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -59,18 +61,16 @@ jobs:
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends qemu-system-mips iproute2 iputils-ping iperf3 e2fsprogs openssl
-      - name: Measure all profiles on the same runner
+      - name: Validate automatic sizing and manual safety override
         env:
           NODES: ${{ inputs.nodes || '10000' }}
         run: |
           mkdir -p cases
-          # Every profile gets a fresh guest. Keep going on individual failures;
-          # the final report rejects incomplete/infrastructure-invalid sweeps.
-          for profile in 35:96 25:96 35:80 35:112 50:96 75:96; do
-            cpu="${profile%:*}"; mem="${profile#*:}"
-            echo "::group::CPU $cpu% / RAM $mem MiB"
-            if ! python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem"; then
-              echo "::warning::Profile $cpu/$mem failed; inspect saved diagnostics"
+          for profile in 192:auto:auto 256:auto:auto 512:auto:auto 256:35:80; do
+            ram="${profile%%:*}"; rest="${profile#*:}"; cpu="${rest%%:*}"; mem="${rest#*:}"
+            echo "::group::Guest $ram MiB / CPU $cpu / RAM cap $mem"
+            if ! python3 tests/router-performance/run.py --binary dist/check-storage.test --ram "$ram" --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$ram-$cpu-$mem"; then
+              echo "::warning::Case $profile failed; inspect saved diagnostics"
             fi
             echo "::endgroup::"
           done
@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
   report:
-    name: Constrained optimum and routing regression
+    name: Verify all adaptive safety cases
     if: always()
     needs: [build, measure]
     runs-on: ubuntu-24.04

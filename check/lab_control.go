@@ -170,6 +170,7 @@ func ValidateLabControl(c *LabControl) error {
 	}
 	if c.CPUPercent==0&&!CatalogEngineEnabled(){c.CPUPercent=min(35,CatalogCPUCeiling())}
 	if c.CPUPercent!=0&&(c.CPUPercent<5||c.CPUPercent>100){return fmt.Errorf("CPU budget must be 0 (automatic) or between 5 and 100 percent")}
+	if !CatalogEngineEnabled()&&c.CPUPercent>CatalogCPUCeiling(){return fmt.Errorf("CPU budget exceeds service ceiling")}
 	// An existing manual preference may exceed a newly lowered service
 	// ceiling after deployment. Runtime clamps it, not the stored preference.
 	if CatalogEngineEnabled(){

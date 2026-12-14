@@ -15,6 +15,7 @@ import (
 )
 
 func main() {
+	if check.CatalogEngineEnabled(){check.ApplyCatalogBackgroundPriority()}
 	catalogImport := flag.Bool("catalog-import", false, "Refresh the experimental persistent source catalog once, without probing nodes or publishing")
 	application := app.New(fmt.Sprintf("%s-%s", Version, CurrentCommit))
 	slog.Info(fmt.Sprintf("Версия: %s-%s", Version, CurrentCommit))
