@@ -19,7 +19,7 @@ check_install(){
   [ "$(grep -c '^proxylab:' /etc/group)" = 1 ] || fail "duplicate group"
   [ -f /etc/config/proxy-lab ] || fail "missing UCI config"
   [ -x /etc/init.d/proxy-lab ] || fail "missing init script"
-  for f in setup launch guard nnp; do
+  for f in setup launch guard nnp resources; do
     [ -x "/usr/libexec/proxy-lab-$f" ] || fail "missing $f"
   done
   if /etc/init.d/proxy-lab enabled; then fail "unexpected autostart"; fi

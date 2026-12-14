@@ -10,3 +10,5 @@ func(r *catalogResource)sample()(float64,float64,float64){
 }
 
 func applyCatalogCPUQuota(int)bool{return false}
+
+func platformCatalogMemoryEnvelope()int64{return -1}

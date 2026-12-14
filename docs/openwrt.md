@@ -19,9 +19,9 @@ Open the panel through SSH forwarding:
 ssh -L 18299:127.0.0.1:18299 root@ROUTER
 ```
 
-Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and the maximum CPU budget (75% by default).
+Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and the optional CPU ceiling (0 = automatic).
 
-The service uses a dedicated account, WAN-only IPv4 nftables isolation and a 96 MiB memory limit. The CPU ceiling defaults to 75%; the initial target is 35%. Use the [Router Performance Lab](router-performance.md) recommendation to tune `cpu_initial` and `memory_mib`. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
+The catalog service uses a dedicated account, WAN-only IPv4 nftables isolation, nice +10, low cgroup CPU weight and a hard memory cap calculated from Linux MemTotal/MemAvailable at startup. CPU starts at 20% and adapts to measured pressure; the Go soft memory target and concurrency change at runtime. Set `memory_mib`, `cpu_ceiling` and `cpu_initial` to `auto` to enable automatic sizing. Existing numeric settings are retained as optional bounds; the memory cap is clamped to safe startup headroom. The service refuses to start if fewer than 64 MiB can safely be assigned. The [Router Performance Lab](router-performance.md) validates behavior, not a universal optimal profile. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
 
 [Catalog architecture and settings](continuous-catalog.md).
 

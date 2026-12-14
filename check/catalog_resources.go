@@ -5,6 +5,8 @@ import (
 	"os"
  "runtime"
  "runtime/metrics"
+ "runtime/debug"
+ "math"
 	"strconv"
 	"sync"
 	"time"
@@ -122,4 +124,44 @@ func(b *catalogQualityBudget)refund(){
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.tokens=min(float64(b.limitMiB),b.tokens+b.cost)
+}
+
+
+// Explicit preferences are optional ceilings; automatic mode does not
+// materialize a fixed percentage in the saved settings.
+func catalogCPUUpperBound(c *LabControl)int{
+ ceiling:=CatalogCPUCeiling()
+ if c.CPUPercent>0{ceiling=min(ceiling,c.CPUPercent)}
+ return ceiling
+}
+
+func catalogMemoryEnvelope()int64{
+ if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_MEMORY_CAP_MIB"),10,64);e==nil&&n>=64&&n<=1048576{return n<<20}
+ return platformCatalogMemoryEnvelope()
+}
+
+func catalogWorkerCeilings(memory int64)(int,int,int,int){
+ if os.Getenv("PROXY_LAB_LOW_MEMORY")=="1" || (memory>0&&memory<=192<<20){return 16,1,2,1}
+ if memory<=0{return 32,1,2,1}
+ // Upper bounds are not scheduled concurrency; the governor starts small.
+ // A streaming download can occupy tens of MiB on a complex subscription.
+ mib:=memory>>20
+ return int(min(128,max(16,mib/8))),int(min(6,max(1,mib/128))),int(min(4,max(1,mib/128))),1
+}
+
+// Establish a soft Go memory envelope before opening SQLite and workers.
+// Preserve a stricter explicit GOMEMLIMIT; never set an unlimited target
+// when Linux can supply a finite estimate.
+func catalogSoftEnvelope(previous,hard int64)int64{
+ if hard<=0{return previous}
+ cap:=max(int64(32<<20),hard*2/3)
+ if previous>0&&previous<math.MaxInt64{cap=min(cap,previous)}
+ return cap
+}
+
+func installCatalogMemoryEnvelope()(previous,ceiling int64){
+ previous=debug.SetMemoryLimit(-1)
+ ceiling=catalogSoftEnvelope(previous,catalogMemoryEnvelope())
+ if ceiling>0&&ceiling!=previous{debug.SetMemoryLimit(ceiling)}
+ return
 }

@@ -24,5 +24,7 @@ func TestCatalogCPUSettings(t *testing.T){
  if err:=ValidateLabControl(c);err!=nil{t.Fatal(err)}
  if c.AliveWorkers!=16||c.FetchWorkers!=1||c.ContentWorkers!=2||c.SpeedWorkers!=1{t.Fatal(c)}
  c.CPUPercent=61
- if err:=ValidateLabControl(c);err==nil{t.Fatal("accepted above ceiling")}
+ if err:=ValidateLabControl(c);err!=nil||catalogCPUUpperBound(c)!=60{t.Fatal("manual cap must be clamped",err)}
+ c.CPUPercent=0
+ if err:=ValidateLabControl(c);err!=nil||c.CPUPercent!=0||catalogCPUUpperBound(c)!=60{t.Fatal("auto cap",err)}
 }

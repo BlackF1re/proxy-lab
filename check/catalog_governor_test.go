@@ -40,9 +40,9 @@ func TestRouterTrafficGate(t *testing.T){
 func TestRouterSoftMemoryLimit(t *testing.T){
  s:=routerSignals{available:20<<20,total:256<<20,memoryPSI:2}
  n:=nextRouterMemoryLimit(64<<20,64<<20,20<<20,s,false)
- if n!=60<<20{t.Fatal(n)}
+ if n!=56<<20{t.Fatal(n)}
  for i:=0;i<10;i++{n=nextRouterMemoryLimit(64<<20,n,20<<20,s,false)}
- if n!=48<<20{t.Fatal("memory floor",n)}
+ if n!=32<<20{t.Fatal("memory floor",n)}
  n=nextRouterMemoryLimit(64<<20,n,52<<20,s,false)
  if n!=60<<20{t.Fatal("live allocation protection",n)}
  s.available=100<<20;s.memoryPSI=0

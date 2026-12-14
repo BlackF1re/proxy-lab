@@ -1,0 +1,33 @@
+#!/bin/sh
+# Pure resource calculation: also exercised inside the benchmark guest.
+set -eu
+mem="${1:-auto}"
+cpu="${2:-auto}"
+initial="${3:-auto}"
+info="${4:-/proc/meminfo}"
+cores="${5:-$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo || true)}"
+fail(){ echo "proxy-lab resources: $*" >&2; exit 1; }
+number(){ case "$1" in ''|*[!0-9]*) return 1;; esac; }
+number "$cores" && [ "$cores" -ge 1 ] && [ "$cores" -le 4096 ] || fail "invalid online CPU count"
+total="$(awk '$1=="MemTotal:" {printf "%d",$2/1024;exit}' "$info")"
+avail="$(awk '$1=="MemAvailable:" {printf "%d",$2/1024;exit}' "$info")"
+number "$total" && number "$avail" && [ "$total" -ge "$avail" ] || fail "missing or invalid Linux memory telemetry"
+reserve=$((total/8))
+[ "$reserve" -ge 32 ] || reserve=32
+safe=$((avail-reserve))
+half=$((total/2))
+[ "$safe" -le "$half" ] || safe="$half"
+[ "$safe" -le 2048 ] || safe=2048
+[ "$safe" -ge 64 ] || fail "insufficient memory headroom ($safe MiB; need 64 MiB)"
+if [ "$mem" = auto ]; then
+ mem="$safe"
+else
+ number "$mem" && [ "$mem" -ge 64 ] && [ "$mem" -le 2048 ] || fail "invalid manual memory ceiling"
+ [ "$mem" -le "$safe" ] || mem="$safe"
+fi
+if [ "$cpu" = auto ]; then cpu=100; fi
+number "$cpu" && [ "$cpu" -ge 5 ] && [ "$cpu" -le 100 ] || fail "invalid CPU ceiling"
+if [ "$initial" = auto ]; then initial=20; fi
+number "$initial" && [ "$initial" -ge 5 ] && [ "$initial" -le 100 ] || fail "invalid initial CPU target"
+[ "$initial" -le "$cpu" ] || initial="$cpu"
+printf '%s %s %s %s\n' "$mem" "$cpu" "$initial" "$cores"

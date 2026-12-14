@@ -5,6 +5,7 @@ package check
 import (
 	"os"
  "fmt"
+ "path/filepath"
 	"strconv"
 	"strings"
  "syscall"
@@ -73,8 +74,9 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	}
 	// CPU quota saturation is visible even when actual usage cannot exceed
 	// its cap. Avoid growing the worker pool into sustained throttling.
-	statPath:="/sys/fs/cgroup/proxy-lab/cpu.stat"
-	if os.Getenv("PROXY_LAB_CPU_MANAGED")=="1"{statPath="/sys/fs/cgroup/proxy-lab/workload/cpu.stat"}
+	dirs:=catalogCgroupDirectories()
+	statPath:=""
+	if len(dirs)>0{statPath=filepath.Join(dirs[0],"cpu.stat")}
 	if raw,err:=os.ReadFile(statPath);err==nil{
 		var periods,throttled,usec uint64
 		for _,line:=range strings.Split(string(raw),"\n"){
@@ -98,24 +100,23 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	}
 	// OpenWrt launcher places the service in this cgroup. Elsewhere the
 	// Go soft memory limit still controls admissions.
-	a,ea:=os.ReadFile("/sys/fs/cgroup/proxy-lab/memory.current")
-	b,eb:=os.ReadFile("/sys/fs/cgroup/proxy-lab/memory.max")
-	if ea==nil&&eb==nil{
-		current,e1:=strconv.ParseUint(strings.TrimSpace(string(a)),10,64)
-		limit,e2:=strconv.ParseUint(strings.TrimSpace(string(b)),10,64)
-		if e1==nil&&e2==nil&&limit>0{
-			// Reclaimable page cache should not halt useful work. The hard
-			// cgroup memory.max continues to account for the complete usage.
-			if stats,err:=os.ReadFile("/sys/fs/cgroup/proxy-lab/memory.stat");err==nil{
-				for _,line:=range strings.Split(string(stats),"\n"){
-					parts:=strings.Fields(line)
-					if len(parts)==2&&parts[0]=="inactive_file"{
-						if cached,err:=strconv.ParseUint(parts[1],10,64);err==nil{current-=min(current,cached)}
-					}
+	for _,dir:=range dirs{
+		limit:=readCatalogLimit(filepath.Join(dir,"memory.max"))
+		current:=readCatalogLimit(filepath.Join(dir,"memory.current"))
+		if limit<=0||current<0{continue}
+		if stats,err:=os.ReadFile(filepath.Join(dir,"memory.stat"));err==nil{
+			for _,line:=range strings.Split(string(stats),"\n"){
+				parts:=strings.Fields(line)
+				if len(parts)==2&&parts[0]=="inactive_file"{
+					if cached,e:=strconv.ParseInt(parts[1],10,64);e==nil&&cached>=0{current-=min(current,cached)}
 				}
 			}
-			memory=float64(current)/float64(limit)
 		}
+		memory=max(memory,float64(current)/float64(limit))
+		// Parent cgroup pressure is also a safety signal, even if the
+		// process itself is using little memory.
+		r.signals.memoryPSI=max(r.signals.memoryPSI,readRouterPSI(filepath.Join(dir,"memory.pressure"),"some"))
+		r.signals.ioPSI=max(r.signals.ioPSI,readRouterPSI(filepath.Join(dir,"io.pressure"),"full"))
 	}
 	return
 }
@@ -196,4 +197,46 @@ func parseRouterForward(raw string)(uint64,bool){
   return 0,false
  }
  return 0,false
+}
+
+
+// Read the actual cgroup v2 membership, not a sibling service's counters.
+// The standard Linux mount is used; missing telemetry falls back to host RAM.
+func catalogCgroupPath(raw string)string{
+ for _,line:=range strings.Split(raw,"\n"){
+  if v,ok:=strings.CutPrefix(line,"0::");ok&&strings.HasPrefix(v,"/"){
+   if strings.Contains(v,".."){return ""}
+   return filepath.Join("/sys/fs/cgroup",filepath.Clean(v))
+  }
+ }
+ return ""
+}
+func catalogCgroupDirectories()[]string{
+ raw,e:=os.ReadFile("/proc/self/cgroup")
+ if e!=nil{return nil}
+ path:=catalogCgroupPath(string(raw))
+ var dirs []string
+ for path!=""&&strings.HasPrefix(path,"/sys/fs/cgroup"){
+  dirs=append(dirs,path)
+  if path=="/sys/fs/cgroup"{break}
+  path=filepath.Dir(path)
+ }
+ return dirs
+}
+func readCatalogLimit(path string)int64{
+ raw,e:=os.ReadFile(path);if e!=nil{return -1}
+ n,e:=strconv.ParseInt(strings.TrimSpace(string(raw)),10,64)
+ if e!=nil||n<=0{return -1}
+ return n
+}
+func platformCatalogMemoryEnvelope()int64{
+ raw,e:=os.ReadFile("/proc/meminfo")
+ if e!=nil{return -1}
+ _,total:=parseRouterMeminfo(string(raw))
+ if total<=0{return -1}
+ envelope:=total/2
+ for _,dir:=range catalogCgroupDirectories(){
+  if n:=readCatalogLimit(filepath.Join(dir,"memory.max"));n>0{envelope=min(envelope,n)}
+ }
+ return envelope
 }

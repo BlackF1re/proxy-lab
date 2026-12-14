@@ -9,7 +9,7 @@ gzip -n -c "$tmp/proxy-lab" > "$tmp/root/usr/share/proxy-lab/proxy-lab.gz"
 sha256sum "$tmp/proxy-lab" | cut -d ' ' -f1 > "$tmp/root/usr/share/proxy-lab/binary.sha256"
 install -m0644 LICENSE NOTICE.md "$tmp/root/usr/share/proxy-lab/"
 install -m0755 packaging/openwrt/proxy-lab.init "$tmp/root/etc/init.d/proxy-lab"
-install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard packaging/openwrt/proxy-lab-setup "$tmp/root/usr/libexec/"
+install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard packaging/openwrt/proxy-lab-setup packaging/openwrt/proxy-lab-resources "$tmp/root/usr/libexec/"
 install -m0644 packaging/openwrt/settings "$tmp/root/usr/share/proxy-lab/settings"
 # Build a tiny privilege-drop trampoline separately from the checker.
 export CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH"
