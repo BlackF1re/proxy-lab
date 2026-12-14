@@ -82,122 +82,7 @@ jobs:
         env:
           CGO_ENABLED: '0'
           PROXY_LAB_CATALOG_SCALE: '1'
-        run: go test -tags=headless -mod=readonly ./check -run '^TestCatalogScale · ${{ matrix.target }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {target: linux-amd64, os: linux, arch: amd64, apk: x86_64}
-          - {target: linux-arm64, os: linux, arch: arm64, apk: aarch64_cortex-a53}
-          - {target: linux-armv7, os: linux, arch: arm, arm: '7', apk: arm_cortex-a7_neon-vfpv4}
-          - {target: linux-386, os: linux, arch: '386'}
-          - {target: linux-riscv64, os: linux, arch: riscv64}
-          - {target: linux-mipsle, os: linux, arch: mipsle, apk: mipsel_24kc, toolchain: ramips/mt7621, toolchain_name: ramips-mt7621, toolchain_sha: 0521891369a3f9f8d85b35ef99e84fd533f7e6f1835a96b0f09d2b98d9d08946}
-          - {target: linux-mips, os: linux, arch: mips, apk: mips_24kc, toolchain: ath79/generic, toolchain_name: ath79-generic, toolchain_sha: 8f2bbebf20dc4d297f6419291268fbc22d6df0cdc224c0e7b68b42cce37c7492}
-          - {target: windows-amd64, os: windows, arch: amd64}
-          - {target: windows-arm64, os: windows, arch: arm64}
-          - {target: darwin-amd64, os: darwin, arch: amd64}
-          - {target: darwin-arm64, os: darwin, arch: arm64}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.5'
-      - name: Cross compile
-        env:
-          TARGET: ${{ matrix.target }}
-          TARGET_OS: ${{ matrix.os }}
-          TARGET_ARCH: ${{ matrix.arch }}
-          TARGET_ARM: ${{ matrix.arm }}
-          TOOLCHAIN: ${{ matrix.toolchain }}
-          TOOLCHAIN_NAME: ${{ matrix.toolchain_name }}
-          TOOLCHAIN_SHA: ${{ matrix.toolchain_sha }}
-        run: bash packaging/build.sh
-      - name: Emulated MIPS SQLite tests
-        if: matrix.toolchain != ''
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-        run: |
-          bash packaging/install-ci-qemu.sh qemu-user
-          "qemu-${TARGET_ARCH/mipsle/mipsel}" "dist/check-storage.test" -test.run 'TestLabStoreRecovery|TestLegacyImport'
-          rm dist/check-storage.test
-      - name: Package OpenWrt APK
-        if: matrix.apk != ''
-        env:
-          APK_ARCH: ${{ matrix.apk }}
-          TARGET: ${{ matrix.target }}
-          TARGET_ARCH: ${{ matrix.arch }}
-          TARGET_ARM: ${{ matrix.arm }}
-        run: bash packaging/openwrt/build-apk.sh
-      - name: Install APK in OpenWrt ARM64 rootfs
-        if: matrix.apk == 'aarch64_cortex-a53'
-        run: |
-          set -euo pipefail
-          bash packaging/install-ci-qemu.sh qemu-user-static
-          sudo systemctl restart systemd-binfmt
-          # OpenWrt labels this image linux/aarch64_generic, not linux/arm64.
-          # binfmt executes the actual ARM64 ELF irrespective of the image label.
-          test -f /proc/sys/fs/binfmt_misc/qemu-aarch64
-          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
-          docker run --rm --platform linux/aarch64_generic -v "$PWD/dist:/dist:ro" \
-            -v "$PWD/packaging/openwrt/smoke-install.sh:/smoke-install.sh:ro" \
-            openwrt/rootfs:aarch64_generic-25.12.6@sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b \
-            sh /smoke-install.sh "$(cat VERSION)"
-      - name: Remove temporary package test keys and fixtures
-        if: matrix.apk != ''
-        run: rm -rf dist/.smoke dist/proxy-lab-test-*.pem
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: proxy-lab-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 14
-  browser:
-    name: Browser integration · Windows
-    needs: binary
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: proxy-lab-windows-amd64
-          path: lab
-      - shell: pwsh
-        run: |
-          $zip = Get-ChildItem lab -Filter '*.zip' | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath lab/unpacked
-          npm install --no-save --ignore-scripts playwright@1.55.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tests/lab-browser-smoke.cjs lab/unpacked/proxy-lab.exe
-          exit $LASTEXITCODE
-  release:
-    name: Publish verified release
-    if: (inputs.publish == true || github.event_name == 'push') && github.ref == 'refs/heads/main'
-    needs: [test, binary, browser, publisher, catalog-scale]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: proxy-lab-*
-          path: release
-          merge-multiple: true
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ secrets.PROXY_LAB_RELEASE_TOKEN || github.token }}
-        run: bash scripts/publish-release.sh release
- -count=1 -v -timeout=25m
+        run: go test -tags=headless -mod=readonly ./check -run '^TestCatalogScale$' -count=1 -v -timeout=25m
   binary:
     name: Build · ${{ matrix.target }}
     runs-on: ubuntu-24.04
@@ -297,7 +182,7 @@ jobs:
   release:
     name: Publish verified release
     if: (inputs.publish == true || github.event_name == 'push') && github.ref == 'refs/heads/main'
-    needs: [test, binary, browser, publisher]
+    needs: [test, binary, browser, publisher, catalog-scale]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
