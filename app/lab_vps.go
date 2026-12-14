@@ -551,6 +551,7 @@ func (app *App) publishNewestVPSRun() {
 			break
 		}
 		if _, err := os.Stat(filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run, "status.json")); err != nil {
+			if check.CatalogEngineEnabled(){rejected="latest catalog generation is incomplete";break}
 			continue
 		}
 		body, err := managedManifest(run)
@@ -558,6 +559,7 @@ func (app *App) publishNewestVPSRun() {
 			if rejected == "" {
 				rejected = err.Error()
 			}
+			if check.CatalogEngineEnabled(){break}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)

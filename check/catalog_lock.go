@@ -25,6 +25,19 @@ func(c *labCatalog) lock(parent context.Context)(context.Context,func(),error){
 	if err!=nil{return nil,nil,err}
 	if n!=1{return nil,nil,errCatalogBusy}
 	c.lockToken=token
+	// Exclusive ownership fences old completions. Recover outstanding work
+	// immediately rather than waiting for each individual lease to expire.
+	tx,err:=c.db.BeginTx(parent,nil)
+	if err==nil{
+		err=c.checkLock(parent,tx)
+		if err==nil{_,err=tx.ExecContext(parent,"UPDATE catalog_jobs SET probe_lease='',probe_until=0 WHERE probe_lease<>''")}
+		if err==nil{_,err=tx.ExecContext(parent,"UPDATE catalog_jobs SET quality_lease='',quality_until=0 WHERE quality_lease<>''")}
+		if err==nil{err=tx.Commit()}else{_ = tx.Rollback()}
+	}
+	if err!=nil{
+		_,_=c.db.Exec("DELETE FROM catalog_engine_lock WHERE singleton=1 AND token=?",token)
+		return nil,nil,err
+	}
 	ctx,cancel:=context.WithCancel(parent)
 	done:=make(chan struct{})
 	go func(){

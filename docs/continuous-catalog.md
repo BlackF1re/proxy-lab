@@ -1,80 +1,83 @@
-# Self-maintaining Proxy Lab — experimental branch
+# Continuous catalog engine (experimental)
 
-Base: b4433dd. This branch intentionally preserves the existing round engine
-and its publication semantics. The first executable milestone is independent
-subscription acquisition and a persistent catalog, not a replacement checker.
+The catalog engine is an opt-in alternative to the existing full-round checker.
+It does not replace the default or remove legacy observations. Keep a private
+SQLite backup and stop the old service before switching engines. Use one
+writer service per directory, including legacy mode.
 
-## Try the source catalog
+## Activation
 
-Stop the existing service before using its data directory and make a private
-SQLite backup (use SQLite's backup operation or stop all writers and copy the
-database together with any WAL). Build normally, then run:
+Upgrade the managed VPS publisher first; it must advertise catalog_expiry.
+On OpenWrt enable the catalog engine in the service settings (engine=catalog).
+For a desktop run use PROXY_LAB_ENGINE=catalog with the normal launch command.
+Configure subscription input, local saving, quality policy and continuous mode.
+Disable force_full and skipped probes. The existing start/pause controls apply.
+For a one-time source-only import use proxy-lab -f /path/to/config.yaml -catalog-import.
+The legacy engine remains selectable; rollback is not a database downgrade.
 
-    proxy-lab -f /path/to/config.yaml -catalog-import
+## How it works
 
-This performs one due-source pass and exits. It initializes the usual config
-and DNS, but starts no HTTP server, checker workers or publisher. Repeating it
-respects per-source refresh and failure retry intervals. Existing ForceFull
-forces refresh and decoding. Explicit source lists and the existing remote list
-discovery are supported; remote lists themselves are still fetched per pass.
-The low-memory source worker limit and existing per-response byte limit still
-apply. Do not remove them.
+* Source discovery and independent due-source batches persist normalized
+  configurations, memberships, HTTP validators and refresh/backoff state.
+  Failed fetches preserve the previous snapshot. 304 and matching body hashes
+  skip parsing; random UA and dual-variant representations disable unsafe reuse.
+* Availability and quality workers claim indexed SQLite jobs with fenced leases.
+  The engine owns a renewable directory lease; a new owner recovers unfinished
+  jobs. Network and policy identity fence observations. Primary scheduling
+  reserves 30% working, 60% discovery, 10% retries, borrowing unused shares.
+  Quality alternates between eligible working nodes and other candidates.
+* A direct connectivity check guards negative results; it is a heuristic,
+  not a proof of connectivity to all test endpoints. Cancellation releases jobs.
+  Rolling quality samples and timestamps determine eligibility.
+* Every minute the engine can publish a bounded generation (512 nodes on
+  low-memory, otherwise 4096; additional serialized size limit). Freshness
+  expires independently for sources, availability and quality. After the
+  first catalog publication, a confirmed empty pool is authoritative.
+  Managed VPS and local catalog HTTP endpoints enforce per-node expiry even
+  without another generation. Existing tokens and revision checks are retained.
+  Legacy static exports and file copies do not enforce individual expiry.
+* Cleanup is incremental: orphan quarantine 7 days, failed tombstones 30 days,
+  old policy state 30 days, stale source snapshots 30 days, three generations.
+  SQLite reuses freed pages; it does not run automatic VACUUM. Legacy tables
+  are untouched. An oversized active catalog pauses ingestion rather than
+  destroying active data.
+* The bilingual dashboard exposes catalog state and resource pressure.
+  Settings are reloaded by restarting subsystems when a valid new control
+  policy is detected. Old round reports remain separate from catalog metrics.
 
-The private lab.sqlite gains additive catalog tables. Old nodes, memberships,
-observations and reports remain unchanged. Catalog config identity uses exactly
-the same SHA-256 JSON fields as ConfigID, stored as 32 bytes. Numeric IDs
-connect configs and sources. Names are membership metadata. A source snapshot
-is replaced in one transaction with disk-backed staging, keeping other sources'
-memberships and retaining orphans for later GC. Failed downloads and known
-malformed snapshots retain the last successful membership set. A matching body
-hash skips decoding and preserves the snapshot; dual-variant Reality responses
-deliberately do not use primary-body-only caching. This is not HTTP 304 support.
+## Resource controls
 
-URLs and config payloads may contain credentials. Never expose the database
-or WAL through reports or web endpoints. The existing service does not yet
-consume this new catalog.
+OpenWrt settings and equivalent environment variables:
 
-## Target invariants and remaining implementation
+| Setting | Environment | Default |
+| --- | --- | --- |
+| engine | PROXY_LAB_ENGINE | legacy |
+| catalog_max_mib | PROXY_LAB_CATALOG_MAX_MIB | 8192 |
+| quality_refresh_minutes | PROXY_LAB_QUALITY_REFRESH_MINUTES | 360 |
+| quality_mib_per_hour | PROXY_LAB_QUALITY_MIB_PER_HOUR | 2048 in low-memory mode |
+| health_url | PROXY_LAB_HEALTH_URL | https://example.com/ |
 
-1. **Acquisition** — independent source schedules, bounded parsing, conditional
-   HTTP requests (validators keyed by representation/UA and committed with
-   snapshots), source inventory retirement and stale membership policy.
-   Existing parser can silently discard malformed URI lines; do not consider
-   arbitrary partially parsed responses authoritative until parser validation
-   is strengthened. A single large source still materializes in memory.
-2. **Probe scheduler** — separate config identity from state keyed by network
-   and probe policy. Store indexed next-due times and durable task leases;
-   reserve budget for known working, new, and retry queues. A cancellation or
-   local network outage must not count as a remote node failure. On restart,
-   reclaim expired leases, and fence completion by lease token. Select bounded
-   batches, never load the full catalog.
-3. **Quality and publication** — retain existing quality semantics and policy
-   versioning; independent queue and bandwidth limit. Publish from fresh
-   passing observations, not a single round. Build bounded complete generations,
-   validate before swapping atomically, retain last-good generation on an
-   infrastructure error, and prevent expired nodes from being silently advertised.
-   Adapt the existing VPS publisher only after local generation is correct.
-4. **Resource controller** — preserve static OpenWrt limits; measure cgroup
-   memory, CPU, local connectivity, bandwidth, disk free space and WAL growth.
-   Reduce concurrency with hysteresis, reserve resources for routing, enforce
-   storage retention and incremental cleanup. No automatic VACUUM on a hot path.
-5. **UI and rollout** — distinguish catalog size, queue age, throughput, working
-   pool freshness, publication health and system errors. Keep the legacy engine
-   until parity tests pass. Support crash recovery and migration rollback.
+Existing worker ceilings and Go memory settings are honored. CPU/cgroup/Go
+memory pressure reduces admissions; disk pressure pauses new ingestion at
+90% of the logical budget or below 128 MiB free on Linux. Quality traffic
+admission uses estimated test bytes, not a strict total WAN-byte cap.
+Chronic failures retry on a 7–180 day adaptive horizon; configured shorter
+backoff applies before three failures. Finite capacity does not guarantee
+that every incoming configuration will be tested.
 
-## Acceptance gates
+## Verification and rollout gates
 
-* Repeat imports of the same data do not create duplicates or rewrite memberships.
-* Empty valid snapshot removes only that source's memberships; transient
-  failures and cancellation cannot erase committed snapshots.
-* Network/policy changes do not reuse incompatible probe results.
-* Kill/restart tests during acquisition, lease processing and publication.
-* Synthetic 1M distinct configurations / 10M memberships: measure peak RSS,
-  SQLite size/WAL and update latency; then verify on actual OpenWrt.
-* Test sustained arrival rate above capacity, prolonged source outages,
-  network loss, disk full, stale output and recovery. Never claim a working pool
-  is healthy merely because the process is running.
+Normal CI exercises catalog snapshots, conditional fetches, leases, policy
+changes, rolling quality, retention, lock ownership and publisher expiry.
+The synthetic scale job builds one million configuration rows and ten million
+memberships and exercises scheduler transactions. It reports database/WAL
+size and Go memory snapshots, not actual router peak RSS or real WAN load.
+Run it locally with PROXY_LAB_CATALOG_SCALE=1 go test -tags=headless ./check
+-run '^TestCatalogScale$' -v -timeout=25m.
 
-Only the first acquisition milestone is implemented here. The remaining
-invariants are requirements for subsequent changes, not guarantees of this
-branch.
+Before making this the default, verify sustained operation on actual OpenWrt
+with real subscriptions, repeated abrupt power loss, WAN outages, high arrival
+rates, disk exhaustion and resource contention. The parser still materializes
+one source response at a time; malformed URI lists may be partially parsed.
+The catalog does not yet offer full legacy historical-report parity. Do not
+treat successful cross-builds or synthetic storage tests as hardware approval.

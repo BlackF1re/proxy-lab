@@ -49,6 +49,9 @@ func initCatalogJobs(tx *sql.Tx) error {
 		"CREATE INDEX IF NOT EXISTS catalog_job_config ON catalog_jobs(config_id,scope)",
 		"CREATE INDEX IF NOT EXISTS catalog_probe_due ON catalog_jobs(scope,class,next_probe,config_id)",
 		"CREATE INDEX IF NOT EXISTS catalog_quality_due ON catalog_jobs(scope,class,next_quality,config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_quality_priority ON catalog_jobs(scope,class,eligible,next_quality,config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_probe_leases ON catalog_jobs(probe_until) WHERE probe_lease<>''",
+		"CREATE INDEX IF NOT EXISTS catalog_quality_leases ON catalog_jobs(quality_until) WHERE quality_lease<>''",
 		"CREATE INDEX IF NOT EXISTS catalog_pool ON catalog_jobs(scope,eligible,quality_checked,config_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_seed(scope TEXT PRIMARY KEY,last_id INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_retired_sources(source_id INTEGER PRIMARY KEY)",
@@ -118,17 +121,17 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	var name string
 	var ms int64
 	classes:=[]int{preferred,catalogNew,catalogAlive,catalogFailed}
-	if quality {classes=[]int{catalogAlive}}
+	if quality {classes=[]int{preferred,1-preferred}}
 	due,until,lease:="next_probe","probe_until","probe_lease"
 	extra:=""
 	if quality{
 		due,until,lease="next_quality","quality_until","quality_lease"
-		extra=" AND j.probe_checked>=?"
+		extra=" AND j.probe_checked>=? AND j.eligible=?"
 	}
 	found:=false
 	for _,class:=range classes{
 		args:=[]any{scope,class,now.Unix(),now.Unix(),c.scope,c.sourceCutoff(now)}
-		if quality{args=append(args,now.Add(-c.probeFreshness()).Unix())}
+		if quality{args[1]=catalogAlive;args=append(args,now.Add(-c.probeFreshness()).Unix(),class)}
 		query:=`SELECT j.config_id,j.class,j.latency_ms,k.config,
 			coalesce((SELECT m.name FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=j_scope.scope ORDER BY m.source_id LIMIT 1),'')
 			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id

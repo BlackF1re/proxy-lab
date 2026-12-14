@@ -141,6 +141,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 }
 
 func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
+	turn:=index
 	for ctx.Err()==nil{
 		if index>=int(r.qualityLimit.Load()){
 			if !catalogWait(ctx,time.Second){return};continue
@@ -148,9 +149,10 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		if !r.qualityBudget.reserve(time.Now()){
 			if !catalogWait(ctx,5*time.Second){return};continue
 		}
-		j,err:=r.catalog.claimJob(ctx,true,catalogAlive,time.Now())
+		j,err:=r.catalog.claimJob(ctx,true,turn%2,time.Now())
 		if err!=nil{r.qualityBudget.refund();if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
 		if j==nil{r.qualityBudget.refund();if !catalogWait(ctx,time.Second){return};continue}
+		turn++
 		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
