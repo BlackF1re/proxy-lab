@@ -61,7 +61,8 @@ class TestPayload(unittest.TestCase):
             source.write_bytes(gz)
             dest=root/"proxy-lab"
             run=lambda path: subprocess.run(["sh",str(PAYLOAD),str(dest),str(meta),str(path)],capture_output=True,text=True)
-            self.assertEqual(run(source).returncode,0)
+            result=run(source)
+            self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(dest.read_bytes(),data)
             self.assertEqual(run(root/"absent").returncode,0) # verified cached executable
             dest.write_bytes(b"old")

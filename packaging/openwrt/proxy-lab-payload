@@ -14,7 +14,7 @@ case "$version" in ''|*[!0-9.]*) fail "invalid version";; esac
 case "$target" in linux-amd64|linux-arm64|linux-armv7|linux-mipsle|linux-mips) ;; *) fail "invalid target";; esac
 for n in "$zsize" "$bsize"; do case "$n" in ''|*[!0-9]*) fail "invalid size";; esac; [ "$n" -gt 0 ] && [ "$n" -le 268435456 ] || fail "invalid size"; done
 for h in "$zhash" "$bhash"; do case "$h" in *[!0-9a-f]*) fail "invalid digest";; esac; [ "${#h}" = 64 ] || fail "invalid digest"; done
-verified(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -eq "$2" ] && printf '%s  %s\n' "$3" "$1" | sha256sum -c -s; }
+verified(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -eq "$2" ] && printf '%s  %s\n' "$3" "$1" | sha256sum -c >/dev/null; }
 if verified "$dest" "$bsize" "$bhash"; then exit 0; fi
 dir="${dest%/*}"
 [ -d "$dir" ] && [ ! -L "$dir" ] || fail "missing safe package directory"
