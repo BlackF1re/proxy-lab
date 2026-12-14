@@ -19,6 +19,7 @@ import (
 type LabControl struct {
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
+	CPUPercent          int              `json:"cpu_percent"`
 	AliveWorkers        int              `json:"alive_workers"`
 	FetchWorkers        int              `json:"fetch_workers"`
 	ContentWorkers      int              `json:"content_workers"`
@@ -167,6 +168,15 @@ func ValidateLabControl(c *LabControl) error {
 	if c.InputMode != "" && c.InputMode != "local" && c.InputMode != "subscriptions" {
 		return fmt.Errorf("invalid input mode")
 	}
+	if c.CPUPercent==0&&!CatalogEngineEnabled(){c.CPUPercent=min(35,CatalogCPUCeiling())}
+	if c.CPUPercent!=0&&(c.CPUPercent<5||c.CPUPercent>100){return fmt.Errorf("CPU budget must be 0 (automatic) or between 5 and 100 percent")}
+	if !CatalogEngineEnabled()&&c.CPUPercent>CatalogCPUCeiling(){return fmt.Errorf("CPU budget exceeds service ceiling")}
+	// An existing manual preference may exceed a newly lowered service
+	// ceiling after deployment. Runtime clamps it, not the stored preference.
+	if CatalogEngineEnabled(){
+		// Resource envelopes are internal, not user-tuned pool sizes.
+		c.AliveWorkers,c.FetchWorkers,c.ContentWorkers,c.SpeedWorkers=catalogWorkerCeilings(catalogMemoryEnvelope())
+	}
 	if c.AliveWorkers == 0 {
 		c.AliveWorkers = 32
 		if lowMemoryProfile(){c.AliveWorkers=4}
@@ -280,7 +290,11 @@ func LabProgress() map[string]uint64 {
 	return map[string]uint64{"source_total":labProgress.sourceTotal.Load(),"source_done":labProgress.sourceDone.Load(),"source_ok":labProgress.sourceOK.Load(),"source_cached":labProgress.sourceCached.Load(),"source_deferred":labProgress.sourceDeferred.Load(),"source_ready":labProgress.sourceReady.Load(),"queue_ready":labProgress.queueReady.Load(),"force_full":labProgress.forceFull.Load(),"quality_enabled":labProgress.qualityEnabled.Load(),"geo_done":labProgress.geoDone.Load(),"geo_pass":labProgress.geoPass.Load(),"quality_ready":labProgress.qualityReady.Load(),"finished":labProgress.finished.Load(),"exported":labProgress.exported.Load(),"outcome":labProgress.outcome.Load(), "quality_deferred":labProgress.qualityDeferred.Load(),"started": labProgress.started.Load(), "parsed": labProgress.parsed.Load(), "unique": labProgress.unique.Load(), "scheduled": labProgress.scheduled.Load(), "alive_done": uint64(Progress.Load()), "alive_pass": uint64(Available.Load()), "content_done": labProgress.contentDone.Load(), "content_pass": labProgress.contentPass.Load(), "stable_done": labProgress.stableDone.Load(), "stable_pass": labProgress.stablePass.Load(), "small_done": labProgress.smallDone.Load(), "small_pass": labProgress.smallPass.Load(), "large_done": labProgress.largeDone.Load(), "large_pass": labProgress.largePass.Load()}
 }
 
-func lowMemoryProfile()bool{return os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"}
+func lowMemoryProfile()bool{
+ if v:=os.Getenv("PROXY_LAB_LOW_MEMORY");v!=""{return v=="1"}
+ if CatalogEngineEnabled(){n:=catalogMemoryEnvelope();return n>0&&n<=192<<20}
+ return false
+}
 
 // FinishLabProgress records the result only after the output saver has returned.
 // Outcome 1 = saved, 2 = failed, 3 = stopped or nothing due.

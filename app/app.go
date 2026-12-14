@@ -55,6 +55,15 @@ func New(version string) *App {
 
 // Initialize 初始化应用程序
 func (app *App) Initialize() error {
+	return app.initialize(false)
+}
+
+// InitializeCatalog loads configuration and DNS without opening service ports.
+func (app *App) InitializeCatalog() error {
+	return app.initialize(true)
+}
+
+func (app *App) initialize(catalogOnly bool) error {
 	// 初始化配置文件路径
 	if err := app.initConfigPath(); err != nil {
 		return fmt.Errorf("Cannot initialize config path: %w", err)
@@ -81,6 +90,10 @@ func (app *App) Initialize() error {
 	if config.GlobalConfig.Proxy != "" {
 		os.Setenv("HTTP_PROXY", config.GlobalConfig.Proxy)
 		os.Setenv("HTTPS_PROXY", config.GlobalConfig.Proxy)
+	}
+
+	if catalogOnly {
+		return nil
 	}
 
 	app.interval = func() int {
@@ -237,6 +250,16 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 		}
 		app.checking.Store(false)
 	}()
+	if check.CatalogEngineEnabled() && os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {
+		err:=check.RunLabCatalog(ctx,save.SaveLabQuality)
+		if err!=nil && !errors.Is(err,context.Canceled){
+			message:=err.Error()
+			if len(message)>500{message=message[:500]}
+			app.labError.Store(&message)
+			slog.Error("Catalog engine stopped","error",err)
+		}
+		return
+	}
 	run := save.BeginRun()
 	run.Stats = &check.RoundStats{}
 	nodeCount, err := app.checkProxies(ctx,run.Stats)

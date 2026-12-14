@@ -275,6 +275,7 @@ type LabNodeRow struct {
 }
 
 func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, order ...string) ([]LabNodeRow, error) {
+	if CatalogEngineEnabled(){return ReadCatalogNodes(base,c,filter,query,offset,order...)}
 	out := make([]LabNodeRow, 0, 100)
 	path := filepath.Join(base, "lab.sqlite")
 	if _, e := os.Stat(path); os.IsNotExist(e) {
@@ -361,6 +362,7 @@ type LabNodeHistory struct {
 }
 
 func ReadLabNodeHistory(base string, c *LabControl, id string) (LabNodeHistory, error) {
+	if CatalogEngineEnabled(){return ReadCatalogNodeHistory(base,c,id)}
 	out := LabNodeHistory{Rows: make([]LabObservation, 0, 30)}
 	if _, e := hex.DecodeString(id); len(id) != 64 || e != nil {
 		return out, fmt.Errorf("invalid config ID")

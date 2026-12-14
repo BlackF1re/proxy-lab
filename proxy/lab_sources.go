@@ -43,6 +43,9 @@ func resolveLabSubUrls(ctx context.Context) ([]subEntry, int, int) {
 	return resolveSubUrls(ctx)
 }
 func labFetchConcurrency(ctx context.Context, fallback int) int {
+	if v, ok := ctx.Value(labFetchWorkersKey{}).(int); ok && v > 0 {
+		return v
+	}
 	if v, ok := ctx.Value(labSourcesKey{}).(labSourcesValue); ok && v.workers > 0 {
 		return v.workers
 	}
@@ -91,6 +94,8 @@ func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request
   if e:=validateSourceTransport(ctx,req.URL.String());e!=nil{return e}
   if len(via)>0&&via[len(via)-1].URL.Scheme=="https"&&req.URL.Scheme!="https"{return errSourceRedirect}
   req.Header.Del("Referer")
+  req.Header.Del("If-None-Match")
+  req.Header.Del("If-Modified-Since")
   return nil
  }
 }
@@ -98,3 +103,74 @@ func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request
 type labSourceCountKey struct{}
 func WithLabSourceCount(ctx context.Context,record func(int))context.Context{return context.WithValue(ctx,labSourceCountKey{},record)}
 func recordLabSourceCount(ctx context.Context,n int){if f,ok:=ctx.Value(labSourceCountKey{}).(func(int));ok{f(n)}}
+
+
+// WithLabSourceFilter selects due sources before any download is dispatched.
+// Returning false must not be interpreted as a source failure or empty snapshot.
+type labSourceFilterKey struct{}
+
+func WithLabSourceFilter(ctx context.Context, due func(string) (bool, error)) context.Context {
+	return context.WithValue(ctx, labSourceFilterKey{}, due)
+}
+
+// WithLabSourceSnapshot receives each completed source in the serial consumer,
+// including failed and empty sources. The callback owns no worker goroutines.
+type labSourceSnapshotKey struct{}
+
+func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any, LabSourceVersion) error) context.Context {
+	return context.WithValue(ctx, labSourceSnapshotKey{}, record)
+}
+
+
+type labFetchWorkersKey struct{}
+
+// WithLabFetchWorkers also caps acquisition when source discovery uses remote lists.
+func WithLabFetchWorkers(ctx context.Context, workers int) context.Context {
+	return context.WithValue(ctx, labFetchWorkersKey{}, workers)
+}
+
+type labSourceFingerprintKey struct{}
+
+// WithLabSourceFingerprint checks a downloaded body's digest against a previously
+// committed snapshot. Returning true bypasses decode and emits "unchanged".
+func WithLabSourceFingerprint(ctx context.Context, match func(string, string) (bool, error)) context.Context {
+	return context.WithValue(ctx, labSourceFingerprintKey{}, match)
+}
+
+
+// LabSourceVersion is committed with the parsed snapshot. HTTP validators
+// are only used for a single stable representation without redirects.
+type LabSourceVersion struct{
+	Hash string
+	ETag string
+	LastModified string
+	Spool string // private transient JSON stream; never persisted as a validator
+	Count int
+}
+
+type labSourceValidatorsKey struct{}
+
+func WithLabSourceValidators(ctx context.Context,lookup func(string)(LabSourceVersion,error))context.Context{
+	return context.WithValue(ctx,labSourceValidatorsKey{},lookup)
+}
+
+
+// ResolveLabSourceURLs discovers configured sources without downloading their
+// subscriptions. A caller must not interpret partial remote discovery as an
+// authoritative deletion of missing URLs.
+func ResolveLabSourceURLs(ctx context.Context)[]string{
+	entries,_,_:=resolveLabSubUrls(ctx)
+	out:=make([]string,0,len(entries))
+	for _,entry:=range entries{out=append(out,entry.url)}
+	return out
+}
+
+
+type labSourceSpoolKey struct{}
+
+// WithLabSourceSpool enables bounded parsing of common large subscriptions.
+// Spools live only for the duration of GetProxies and are private to the
+// catalog snapshot consumer.
+func WithLabSourceSpool(ctx context.Context,base string)context.Context{
+ return context.WithValue(ctx,labSourceSpoolKey{},base)
+}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/utils"
+	"github.com/BlackF1re/proxy-lab/check"
 	"github.com/gin-gonic/gin"
 )
 
@@ -44,6 +45,7 @@ type vpsConfig struct {
 
 type vpsCatalog struct {
 	Revision  int   `json:"revision"`
+	CatalogExpiry bool `json:"catalog_expiry"`
 	CheckedAt int64 `json:"checked_at"`
 	Profiles  []struct {
 		ID    string `json:"id"`
@@ -434,6 +436,7 @@ func managedManifest(run string) ([]byte, error) {
 	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run)
 	var status struct {
 		State        string         `json:"state"`
+		Engine       string         `json:"engine"`
 		Finished     time.Time      `json:"finished"`
 		Sources      int            `json:"sources"`
 		SourceStatus map[string]int `json:"source_status"`
@@ -444,7 +447,7 @@ func managedManifest(run string) ([]byte, error) {
 		return nil, errors.New("run is outdated or incomplete")
 	}
 	okSources := status.SourceStatus["ok"] + status.SourceStatus["cached"] + status.SourceStatus["empty"]
-	if status.Sources > 0 && okSources*100 < 80*status.Sources {
+	if status.Engine!="catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
 		return nil, errors.New("less than 80% of sources were available; previous publication preserved")
 	}
 	var quality struct {
@@ -452,7 +455,7 @@ func managedManifest(run string) ([]byte, error) {
 		Exported int  `json:"exported"`
 	}
 	b, ok = readLabJSON(filepath.Join(dir, "quality-status.json"))
-	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || quality.Exported < 1 {
+	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine!="catalog") {
 		return nil, errors.New("quality pool is incomplete or empty")
 	}
 	f, err := os.Open(filepath.Join(dir, "quality-managed.json"))
@@ -471,6 +474,9 @@ func (app *App) deliverVPS(ctx context.Context, cfg vpsConfig, run string, body 
 	catalog, err := readVPSCatalog(ctx, cfg)
 	if err != nil {
 		return err
+	}
+	if strings.Contains(run,"-catalog-")&&!catalog.CatalogExpiry{
+		return errors.New("upgrade the managed publisher before publishing catalog generations: expiry capability is missing")
 	}
 	if _, err = vpsRequest(ctx, cfg, http.MethodPut, "/manage/publication", cfg.Upload, body, catalog.Revision); err != nil {
 		return err
@@ -539,10 +545,13 @@ func (app *App) publishNewestVPSRun() {
 		if !entry.IsDir() || !safeLabRun(run) {
 			continue
 		}
+		if check.CatalogEngineEnabled() && !strings.Contains(run,"-catalog-"){continue}
+		if !check.CatalogEngineEnabled() && strings.Contains(run,"-catalog-"){continue}
 		if run <= cfg.LastRun {
 			break
 		}
 		if _, err := os.Stat(filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run, "status.json")); err != nil {
+			if check.CatalogEngineEnabled(){rejected="latest catalog generation is incomplete";break}
 			continue
 		}
 		body, err := managedManifest(run)
@@ -550,6 +559,7 @@ func (app *App) publishNewestVPSRun() {
 			if rejected == "" {
 				rejected = err.Error()
 			}
+			if check.CatalogEngineEnabled(){break}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)

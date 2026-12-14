@@ -1,0 +1,65 @@
+# Continuous catalog engine
+
+## Start
+
+1. Enable the catalog engine: `PROXY_LAB_ENGINE=catalog` on desktop or `engine=catalog` on [OpenWrt](openwrt.md).
+2. Select subscription input, local saving, continuous mode and quality rules. Disable full rounds and skipped probes.
+3. Leave the CPU budget at 0 (automatic) in the web panel and start. Set a nonzero ceiling only when an explicit administrative limit is needed.
+
+> [!IMPORTANT]
+> Stop the existing service, back up SQLite and upgrade the managed VPS publisher (catalog expiry support) before switching. Use one writer per data directory. The catalog engine is currently opt-in.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+  A[Sources] --> B[SQLite catalog]
+  B --> C[Availability]
+  C --> D[Quality rules]
+  D --> E[Fresh eligible pool]
+  E --> F[Local / VPS]
+  C -->|Retry| B
+  D -->|Retry| B
+```
+
+- Conditional source refresh, deduplication, partial-snapshot recovery and adaptive backoff.
+- Availability: HTTPS probes, remembered successful endpoint, longer retry timeout, confirmation of failures for established nodes.
+- Quality: content, stability, latency and throughput under the configured rules. Negative observations require a healthy control path and an unpressured checker. Inconclusive checks are retried without renewing previous evidence.
+- Persistent leases, recovery after interruption, source/network/policy-scoped observations.
+- Independent expiry of source, availability and quality evidence. Publication every minute, with per-node expiry on local and managed VPS endpoints.
+- Incremental retention: observations and stale snapshots 30 days, orphan quarantine 7 days, three publication generations.
+
+## Resources
+
+The CPU slider is an optional ceiling (0 = automatic). The governor normally starts at 20%, samples Linux every two seconds, decreases quickly under pressure and recovers slowly. It reserves 20% CPU capacity and at least 32 MiB (or 12.5%) system memory when possible. It uses MemAvailable, PSI, softirq, softnet and forwarding counters. Heavy transfers pause during sustained transit traffic; critical pressure cancels running work without failed observations. On OpenWrt the launcher sizes a hard memory cap from installed and available RAM at startup; runtime adjusts the CPU quota, Go memory target and worker admission. Nice +10 and low cgroup scheduler weight give foreground work priority. A numeric setting is an optional administrative bound, not a benchmark-derived optimum.
+
+| Setting | Environment | Default |
+| --- | --- | --- |
+| `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | auto (100% administrative ceiling; runtime reserves capacity) |
+| `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | auto (20% starting target) |
+| Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s per CPU (low-memory mode) |
+| `memory_mib` (OpenWrt) | Go memory limit + cgroup | auto (safe startup envelope, 64–2048 MiB) |
+| `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | 8192 |
+| `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
+| `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
+| `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
+
+Primary work reserves 30% for working nodes, 60% for discovery and 10% for retries, borrowing unused shares. Speed checks use an exclusive slot. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
+
+Low-memory mode uses one in-flight source, a disk spool for common YAML and URI lists, and streaming content verification. The complete eligible catalog remains on disk; each published generation is capped at 512 nodes on routers or 4096 on desktops, with a serialized size limit.
+
+> [!NOTE]
+> Router source responses are capped at 4 MiB; complex YAML requiring full-document decoding is capped at 1 MiB. Split larger complex sources or import them on a desktop. The traffic budget is estimated; CPU enforcement is adaptive on platforms without a usable quota.
+
+## Verification
+
+`PROXY_LAB_CATALOG_SCALE=1 go test -tags=headless ./check -run '^TestCatalogScale$' -v -timeout=25m`
+
+CI covers one million configurations, ten million memberships, recovery, selection, expiry and resource control. The separate [Router Performance Lab](router-performance.md) validates automatic adaptation and forwarding under competing CPU/RAM load; it does not choose a fixed deployment profile.
+
+> [!WARNING]
+> Validate peak memory, WAN throughput, resource contention and recovery on the target router before making the engine the default.
+
+## Design references
+
+[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) · [Kubernetes probes](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/) · [Prometheus blackbox exporter](https://github.com/prometheus/blackbox_exporter) · [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) · [Mihomo](https://github.com/MetaCubeX/mihomo).

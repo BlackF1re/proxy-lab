@@ -1,0 +1,112 @@
+package check
+
+import (
+ "context"
+ "database/sql"
+ "encoding/hex"
+ "encoding/json"
+ "fmt"
+ "os"
+ "path/filepath"
+ "sort"
+ "time"
+)
+
+// Read only the current catalog policy, never create or migrate tables from
+// an HTTP request. The returned rows expose no connection credentials.
+func readCatalog(base string,control *LabControl)(*labCatalog,error){
+ path:=filepath.Join(base,"lab.sqlite")
+ if _,err:=os.Stat(path);os.IsNotExist(err){return nil,nil}else if err!=nil{return nil,err}
+ db,err:=sql.Open(labSQLiteDriver,path)
+ if err!=nil{return nil,err}
+ db.SetMaxOpenConns(1)
+ if _,err=db.Exec("PRAGMA busy_timeout=2000");err!=nil{db.Close();return nil,err}
+ var exists int
+ if err=db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='catalog_observations'").Scan(&exists);err!=nil||exists==0{db.Close();return nil,err}
+ scope,err:=catalogAcquisitionScope(control)
+ if err!=nil{db.Close();return nil,err}
+ return &labCatalog{db:db,scope:scope,control:control},nil
+}
+
+func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset int,order ...string)([]LabNodeRow,error){
+ out:=make([]LabNodeRow,0,100)
+ c,err:=readCatalog(base,control)
+ if err!=nil||c==nil{return out,err}
+ defer c.db.Close()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+ defer cancel()
+ condition:=""
+ switch filter{
+ case "alive":condition=" AND j.class=1 AND j.probe_checked>0"
+ case "failed":condition=" AND j.class=2"
+ case "quality":condition=" AND j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=?"
+ case "","all":
+ default:return nil,fmt.Errorf("invalid node filter")
+ }
+ if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
+ now:=time.Now()
+ if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
+ args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now),query,query,query}
+ if filter=="quality"{args=append(args,now.Add(-c.probeFreshness()).Unix(),now.Add(-c.qualityFreshness()).Unix())}
+ args=append(args,offset)
+ orderBy:="j.probe_checked DESC"
+ if len(order)>0{
+  allowed:=map[string]string{"server":"json_extract(k.config,'$.server')","protocol":"json_extract(k.config,'$.type')","checked":"j.probe_checked","state":"j.class","speed":"CAST(json_extract(o.quality,'$.large_mbps') AS REAL)","latency":"j.latency_ms","country":"json_extract(o.quality,'$.country')"}
+  if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}
+ }
+ rows,err:=c.db.QueryContext(ctx,`SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
+ CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END
+ FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+ LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
+ LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
+ WHERE j.scope=? AND `+catalogActive+` AND (instr(lower(coalesce(json_extract(k.config,'$.server'),'')),lower(?))>0 OR instr(lower(hex(k.hash)),lower(?))>0 OR instr(lower(coalesce(json_extract(k.config,'$.type'),'')),lower(?))>0)`+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
+ if err!=nil{return nil,err}
+ defer rows.Close()
+ for rows.Next(){
+  var v LabNodeRow
+  var raw []byte
+  if err=rows.Scan(&v.ID,&v.Server,&v.Protocol,&v.Checked,&v.Alive,&v.Reason,&v.LatencyMS,&raw);err!=nil{return nil,err}
+  if json.Valid(raw){v.Quality=json.RawMessage(raw)}
+  out=append(out,v)
+ }
+ return out,rows.Err()
+}
+
+func ReadCatalogNodeHistory(base string,control *LabControl,id string)(LabNodeHistory,error){
+ out:=LabNodeHistory{Rows:make([]LabObservation,0,30)}
+ hash,err:=hex.DecodeString(id)
+ if err!=nil||len(hash)!=32{return out,fmt.Errorf("invalid config ID")}
+ c,err:=readCatalog(base,control)
+ if err!=nil||c==nil{return out,err}
+ defer c.db.Close()
+ rows,err:=c.db.Query(`SELECT o.kind,o.checked,o.passed,o.reason,o.latency_ms,o.quality FROM catalog_observations o JOIN catalog_configs k ON k.id=o.config_id
+ WHERE o.scope=? AND k.hash=? ORDER BY o.checked DESC,o.id DESC LIMIT 30`,c.jobScope(),hash)
+ if err!=nil{return out,err}
+ defer rows.Close()
+ speeds:=make([]float64,0,30)
+ for rows.Next(){
+  var v LabObservation
+  var kind int
+  var passed bool
+  var raw []byte
+  if err=rows.Scan(&kind,&v.Checked,&passed,&v.Reason,&v.LatencyMS,&raw);err!=nil{return out,err}
+  v.Run="catalog-probe"
+  v.Alive=passed
+  if kind==0{out.PrimarySamples++;if passed{out.PrimaryPassed++}}else{
+   v.Run="catalog-quality"
+   v.Alive=true
+   out.QualitySamples++
+   if passed{out.QualityPassed++}
+   if json.Valid(raw){
+    v.Quality=json.RawMessage(raw)
+    var q struct{Speed float64 `json:"large_mbps"`}
+    if json.Unmarshal(raw,&q)==nil&&q.Speed>0{speeds=append(speeds,q.Speed)}
+   }
+  }
+  out.Rows=append(out.Rows,v)
+ }
+ if err=rows.Err();err!=nil{return out,err}
+ sort.Float64s(speeds)
+ if n:=len(speeds);n>0{out.MedianMbps=(speeds[(n-1)/2]+speeds[n/2])/2}
+ return out,nil
+}

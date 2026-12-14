@@ -1,0 +1,17 @@
+config interface 'loopback'
+ option device 'lo'
+ option proto 'static'
+ option ipaddr '127.0.0.1'
+ option netmask '255.0.0.0'
+
+config interface 'lan'
+ option device 'eth1'
+ option proto 'static'
+ option ipaddr '192.0.2.2'
+ option netmask '255.255.255.0'
+
+config interface 'wan'
+ option device 'eth0'
+ option proto 'static'
+ option ipaddr '198.51.100.2'
+ option netmask '255.255.255.0'

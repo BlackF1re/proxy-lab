@@ -108,7 +108,7 @@ func (app *App) getLabSettings(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"settings": x, "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+	c.JSON(200, gin.H{"settings": x, "catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
@@ -202,7 +202,9 @@ func (app *App) getLabStats(c *gin.Context) {
 			live["exported"] = quality.Exported
 		}
 	}
-	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": live, "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load()})
+	catalog,_:=readLabJSON(filepath.Join(base,"catalog-status.json"))
+	if !check.CatalogEngineEnabled(){catalog=nil}
+	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": live, "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load(),"catalog":catalog,"catalog_engine":check.CatalogEngineEnabled()})
 }
 func safeLabRun(s string) bool {
 	if !strings.HasPrefix(s, "run-") || len(s) > 100 {
@@ -216,6 +218,10 @@ func safeLabRun(s string) bool {
 	return true
 }
 func (app *App) publishLab(c *gin.Context) {
+	if check.CatalogEngineEnabled(){
+		c.JSON(409,gin.H{"error":uiMessage(c,"Use the managed VPS publisher for catalog expiry support","Используй управляемую VPS-публикацию с поддержкой срока действия узлов")})
+		return
+	}
 	var req struct {
 		Run     string `json:"run"`
 		Confirm bool   `json:"confirm"`

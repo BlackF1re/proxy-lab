@@ -1,0 +1,21 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCatalogSubscriptionExpiry(t *testing.T){
+	dir:=t.TempDir()
+	run:=filepath.Join(dir,"run-20261214-000000-catalog-test")
+	if err:=os.Mkdir(run,0700);err!=nil{t.Fatal(err)}
+	body:=[]byte(`{"version":2,"engine":"catalog","proxies":[{"name":"old"},{"name":"fresh"}],"profiles":{"global":[0,1],"preferred":[0]},"expires_at":[100,200]}`)
+	if err:=os.WriteFile(filepath.Join(run,"quality-managed.json"),body,0600);err!=nil{t.Fatal(err)}
+	nodes,err:=readFreshCatalogProfile(dir,"global",150)
+	if err!=nil||len(nodes)!=1||nodes[0]["name"]!="fresh"{t.Fatal(nodes,err)}
+	nodes,err=readFreshCatalogProfile(dir,"preferred",150)
+	if err!=nil||nodes==nil||len(nodes)!=0{t.Fatal(nodes,err)}
+	nodes,err=readFreshCatalogProfile(dir,"missing",150)
+	if err!=nil||nodes!=nil{t.Fatal(nodes,err)}
+}

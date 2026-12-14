@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +56,27 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 
 	// 解析本地与远程订阅清单
 	subUrls, localNum, remoteNum := resolveLabSubUrls(ctx)
+	if filter, ok := ctx.Value(labSourceFilterKey{}).(func(string) (bool, error)); ok {
+		selected := subUrls[:0]
+		for _, entry := range subUrls {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			due, err := filter(utils.WarpUrl(entry.url))
+			if err != nil {
+				return err
+			}
+			if due {
+				selected = append(selected, entry)
+			}
+		}
+		// An empty due set is a normal idle state, not an acquisition failure.
+		if len(subUrls) > 0 && len(selected) == 0 {
+			recordLabSourceCount(ctx, 0)
+			return nil
+		}
+		subUrls = selected
+	}
 	recordLabSourceCount(ctx, len(subUrls))
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
@@ -65,24 +88,45 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	deferredSources := make([]bool, len(subUrls))
 	cache := labSourceCache(ctx)
 	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var spoolDir string
+	if base,ok:=ctx.Value(labSourceSpoolKey{}).(string);ok&&base!=""{
+		var err error
+		spoolDir,err=os.MkdirTemp(base,".catalog-source-")
+		if err!=nil{return err}
+		defer os.RemoveAll(spoolDir)
+	}
 	client := newSubscriptionClient(ctx)
 	defer client.CloseIdleConnections()
-	load := func(i int) (nodes []map[string]any, cacheErr error) {
+	load := func(i int) (nodes []map[string]any, cacheErr error, status string, version LabSourceVersion) {
 		url := utils.WarpUrl(subUrls[i].url)
-		status := "invalid_format"
+		status = "invalid_format"
 		rawCount := 0
 		var data []byte
 		var err error
 		cached, deferred, attempted := false, false, false
+		unchanged, malformed := false, false
+		partial := false
+		_, catalogSnapshot := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, LabSourceVersion) error)
 		defer func() {
 			if parsed[i] {
 				status = "ok"
-				if len(nodes) == 0 {
+				if len(nodes) == 0 && version.Count==0 {
 					status = "empty"
 				}
 			}
 			if cached && parsed[i] && len(nodes) > 0 {
 				status = "cached"
+			}
+			if unchanged {
+				status = "unchanged"
+			}
+			if malformed && catalogSnapshot {
+				status = "invalid_catalog_snapshot"
+			}
+			if partial{
+				status="partial"
+				if len(nodes)==0&&version.Count==0{status="invalid_catalog_snapshot"}
 			}
 			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
 				started := time.Now()
@@ -117,7 +161,19 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		}
 		if !cached {
 			attempted = true
-			data, err = downloadSubscription(ctx, client, url, config.GlobalConfig.SubUrlsGetUA, max(1, config.GlobalConfig.SubUrlsReTry))
+			if lookup,ok:=ctx.Value(labSourceValidatorsKey{}).(func(string)(LabSourceVersion,error));ok{
+				var previous LabSourceVersion
+				previous,err=lookup(url)
+				if err!=nil{cacheErr=err;return}
+				data,err=downloadSubscriptionVersion(ctx,client,url,config.GlobalConfig.SubUrlsGetUA,max(1,config.GlobalConfig.SubUrlsReTry),previous,&version)
+				if errors.Is(err,errSubscriptionNotModified){
+					unchanged=true
+					parsed[i]=true
+					return
+				}
+			}else{
+				data, err = downloadSubscription(ctx, client, url, config.GlobalConfig.SubUrlsGetUA, max(1, config.GlobalConfig.SubUrlsReTry))
+			}
 		}
 		if err != nil {
 			reason := "download_failed"
@@ -141,6 +197,42 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			return
 		}
 
+		// Only opt-in catalog acquisition may skip decoding. Its digest is
+		// committed with the source snapshot, never with a failed download.
+		if match, ok := ctx.Value(labSourceFingerprintKey{}).(func(string, string) (bool, error)); ok && !cached {
+			h := sha256.Sum256(data)
+			version.Hash = hex.EncodeToString(h[:])
+			unchanged, err = match(url, version.Hash)
+			if err != nil {
+				cacheErr = err
+				status = "catalog_lookup_error"
+				return
+			}
+			if unchanged {
+				parsed[i] = true
+				return
+			}
+		}
+		if spoolDir!=""&&!cached{
+			start:=time.Now()
+			path,count,incomplete,handled,err:=spoolCatalogSource(ctx,spoolDir,data)
+			if err!=nil{cacheErr=err;return}
+			if handled{
+				recordSourceTiming(ctx,SourceDecode,start)
+				version.Spool,version.Count=path,count
+				rawCount=count
+				partial=incomplete
+				parsed[i]=true
+				return
+			}
+			// Complex YAML requires a full document parser (aliases and
+			// dual-representation Reality included). Bound that fallback on
+			// the router instead of risking an OOM and losing the service.
+			if len(data)>1<<20{
+				status="resource_limit"
+				return
+			}
+		}
 		var tag string
 		if d, err := u.Parse(url); err == nil {
 			tag = d.Fragment
@@ -196,6 +288,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		}
 		if !cached && config.GlobalConfig.SubUrlsGetUA == config.DefaultSubscriptionUserAgent &&
 			needsRealitySubscriptionVariant(proxyList) {
+			// The second representation can change independently of the first.
+			// Never mark a dual-variant snapshot reusable by primary hash alone.
+			version = LabSourceVersion{}
 			variant, err := downloadSubscription(ctx, client, url, realitySubscriptionUserAgent, 1)
 			if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
 				if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {
@@ -231,6 +326,8 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 					proxyMap["sub_tag"] = tag
 				}
 				local = append(local, proxyMap)
+			} else {
+				malformed = true
 			}
 		}
 		nodes = local
@@ -247,9 +344,19 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		index int
 		nodes []map[string]any
 		err   error
+		status string
+		version LabSourceVersion
 	}
 	// Bound parsed results waiting for earlier URLs, while keeping workers busy.
 	window := min(2*concurrency, len(subUrls))
+	snapshot, catalogMode := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, LabSourceVersion) error)
+	if catalogMode {
+		// A catalog snapshot commits independently. Never hold large parsed
+		// results behind a slow earlier download. Low-memory mode has only
+		// one outstanding response, including the committing snapshot.
+		window=concurrency
+		if os.Getenv("PROXY_LAB_LOW_MEMORY")=="1"{window=min(1,len(subUrls));concurrency=window}
+	}
 	jobs := make(chan int, window)
 	results := make(chan sourceResult, concurrency)
 	var workers sync.WaitGroup
@@ -266,9 +373,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				if ctx.Err() != nil {
 					return
 				}
-				nodes, err := load(index)
+				nodes, err, status, version := load(index)
 				select {
-				case results <- sourceResult{index, nodes, err}:
+				case results <- sourceResult{index, nodes, err, status, version}:
 				case <-ctx.Done():
 					return
 				}
@@ -278,7 +385,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	for index := range window {
 		jobs <- index
 	}
-	pending := make(map[int][]map[string]any, window)
+	pending := make(map[int]sourceResult, window)
 	next := 0
 	for next < len(subUrls) {
 		select {
@@ -288,18 +395,31 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			if result.err != nil {
 				return fmt.Errorf("source cache: %w", result.err)
 			}
-			pending[result.index] = result.nodes
+			if catalogMode{
+				if err:=ctx.Err();err!=nil{return err}
+				if err:=snapshot(utils.WarpUrl(subUrls[result.index].url),result.status,result.nodes,result.version);err!=nil{return err}
+				if len(result.nodes)>0{if err:=consume(result.nodes);err!=nil{return err}}
+				if next+window<len(subUrls){jobs<-next+window}
+				next++
+				continue
+			}
+			pending[result.index] = result
 		}
 		for {
-			nodes, ready := pending[next]
+			result, ready := pending[next]
 			if !ready {
 				break
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if len(nodes) > 0 {
-				if err := consume(nodes); err != nil {
+			if snapshot, ok := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, LabSourceVersion) error); ok {
+				if err := snapshot(utils.WarpUrl(subUrls[next].url), result.status, result.nodes, result.version); err != nil {
+					return err
+				}
+			}
+			if len(result.nodes) > 0 {
+				if err := consume(result.nodes); err != nil {
 					return err
 				}
 			}
@@ -458,7 +578,13 @@ type subscriptionHTTPError int
 
 func (status subscriptionHTTPError) Error() string { return fmt.Sprintf("HTTP status: %d", status) }
 
+var errSubscriptionNotModified=errors.New("subscription not modified")
+
 func downloadSubscription(ctx context.Context, client *http.Client, subUrl, userAgent string, maxRetries int) ([]byte, error) {
+	return downloadSubscriptionVersion(ctx,client,subUrl,userAgent,maxRetries,LabSourceVersion{},nil)
+}
+
+func downloadSubscriptionVersion(ctx context.Context, client *http.Client, subUrl, userAgent string, maxRetries int, previous LabSourceVersion, version *LabSourceVersion) ([]byte,error){
 	defer recordSourceTiming(ctx, SourceDownload, time.Now())
 	if err := validateSourceTransport(ctx, subUrl); err != nil {
 		return nil, err
@@ -493,6 +619,10 @@ func downloadSubscription(ctx context.Context, client *http.Client, subUrl, user
 			req.Header.Set("User-Agent", userAgent)
 		}
 
+		if version!=nil && userAgent!="random" && previous.Hash!=""{
+			if previous.ETag!=""{req.Header.Set("If-None-Match",previous.ETag)}
+			if previous.LastModified!=""{req.Header.Set("If-Modified-Since",previous.LastModified)}
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			if errors.Is(err, errHTTPSourceDisabled) || errors.Is(err, errSourceRedirect) || errors.Is(err, errLabPrivate) {
@@ -500,6 +630,15 @@ func downloadSubscription(ctx context.Context, client *http.Client, subUrl, user
 			}
 			lastErr = err
 			continue
+		}
+		sameURL:=resp.Request!=nil && resp.Request.URL.String()==req.URL.String()
+		if resp.StatusCode==http.StatusNotModified && version!=nil && sameURL &&
+			(req.Header.Get("If-None-Match")!=""||req.Header.Get("If-Modified-Since")!=""){
+			resp.Body.Close()
+			*version=previous
+			if tag:=safeValidator(resp.Header.Get("ETag"));tag!=""{version.ETag=tag}
+			if stamp:=safeValidator(resp.Header.Get("Last-Modified"));stamp!=""{version.LastModified=stamp}
+			return nil,errSubscriptionNotModified
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
@@ -525,10 +664,22 @@ func downloadSubscription(ctx context.Context, client *http.Client, subUrl, user
 		if len(body) > limit {
 			return nil, errSubscriptionTooLarge
 		}
+		if version!=nil{
+			*version=LabSourceVersion{}
+			if sameURL && userAgent!="random" && !strings.Contains(resp.Header.Get("Vary"),"*"){
+				version.ETag=safeValidator(resp.Header.Get("ETag"))
+				version.LastModified=safeValidator(resp.Header.Get("Last-Modified"))
+			}
+		}
 		return body, nil
 	}
 
 	return nil, fmt.Errorf("Failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+func safeValidator(v string)string{
+	if len(v)>2048||strings.ContainsAny(v,"\r\n\x00"){return ""}
+	return v
 }
 
 // newMihomoDialer returns a DialContext that resolves via mihomo's global resolver
