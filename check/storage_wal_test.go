@@ -33,3 +33,19 @@ func TestStorageRoundAvoidsDuplicateMemberships(t *testing.T){
  var secret sql.NullString
  if e=s.db.QueryRow("SELECT json_extract(config,'$.password') FROM nodes").Scan(&secret);e!=nil||secret.Valid{t.Fatal("duplicated secret",e)}
 }
+
+func TestStorageWALPinnedReader(t *testing.T){
+ t.Setenv("PROXY_LAB_STORAGE_MANAGED","1")
+ path:=filepath.Join(t.TempDir(),"pinned.sqlite")
+ writer,e:=sql.Open(labSQLiteDriver,path);if e!=nil{t.Fatal(e)};defer writer.Close()
+ writer.SetMaxOpenConns(1)
+ for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=100","PRAGMA wal_autocheckpoint=0","CREATE TABLE x(id INTEGER PRIMARY KEY,body BLOB)"}{if _,e=writer.Exec(q);e!=nil{t.Fatal(e)}}
+ reader,e:=sql.Open(labSQLiteDriver,path);if e!=nil{t.Fatal(e)};defer reader.Close()
+ tx,e:=reader.Begin();if e!=nil{t.Fatal(e)};defer tx.Rollback()
+ var n int;if e=tx.QueryRow("SELECT count(*) FROM x").Scan(&n);e!=nil{t.Fatal(e)}
+ for i:=range 10{if _,e=writer.Exec("INSERT INTO x VALUES(?,?)",i,make([]byte,512<<10));e!=nil{t.Fatal(e)}}
+ if e=guardStorageWAL(context.Background(),writer,path);e==nil{t.Fatal("pinned WAL accepted")}
+ if e=tx.Rollback();e!=nil{t.Fatal(e)}
+ if e=guardStorageWAL(context.Background(),writer,path);e!=nil{t.Fatal(e)}
+ if e=writer.QueryRow("SELECT count(*) FROM x").Scan(&n);e!=nil||n!=10{t.Fatal(n,e)}
+}

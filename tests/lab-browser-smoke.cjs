@@ -47,8 +47,11 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await new Promise((resolve, reject) => falseProxy.once("error", reject).listen(0, "127.0.0.1", resolve));
   fs.writeFileSync(path.join(dir,"input.yaml"), [
     "proxies:",
-    "  - {name: invalid, type: no-such-protocol, server: example.com, port: 443}",
-    "  - {name: direct, type: direct, server: example.net, port: 443}",
+    "  - {name: invalid-ss1, type: ss, server: example.com, port: 443, cipher: invalid-cipher, password: test}",
+    "  - {name: invalid-ss2, type: ss, server: example.net, port: 443, cipher: invalid-cipher, password: test}",
+    "  - {name: excluded, type: vless, server: excluded.example, port: 443}",
+    "  - {name: unsupported, type: no-such-protocol, server: unknown.example, port: 443}",
+    "  - {name: direct, type: direct, server: direct.example, port: 443}",
     `  - {name: false-connect, type: http, server: 127.0.0.1, port: ${falseProxy.address().port}}`,
     ""
   ].join("\n"));
@@ -118,6 +121,19 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(await page.locator("#dirtyBadge").isVisible(),false);
   await page.locator('[data-tab="rules"]').click();
   assert.equal(await page.locator("#continuous").isChecked(),false);
+  // Explicit selection must persist and affect the actual run, not just
+  // display checkboxes. The three selected fixtures exercise checkpoint
+  // recovery; the excluded, unknown and direct fixtures never enter it.
+  await page.locator("#protocolNone").click();
+  assert.equal(await page.locator("#protocolChoices input:checked").count(),0);
+  await page.locator('#protocolChoices input[value="ss"]').check();
+  await page.locator('#protocolChoices input[value="http"]').check();
+  await page.locator("#save").click();
+  await waitFor(async()=>{const a=await api("lab/settings");return JSON.stringify(a.settings.protocols)===JSON.stringify(["ss","http"])});
+  await page.locator("#notice").waitFor({state:"hidden",timeout:8000});
+  await page.reload();await page.locator("#workspace").waitFor({state:"visible"});
+  assert.equal(await page.locator("#protocolChoices input:checked").count(),2);
+  assert.equal(await page.locator('#protocolChoices input[value="vless"]').isChecked(),false);
   assert.equal(await page.locator("#targets .editor-row.draft").count(),1);
   assert.equal(await page.locator("#qualityExpert").isVisible(),false);
   assert.equal(await page.locator("#quality-min_mbps").getAttribute("step"),"any");

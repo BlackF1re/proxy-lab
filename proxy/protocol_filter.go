@@ -43,8 +43,11 @@ func ProtocolAllowed(ctx context.Context,node map[string]any)bool{
  if !ok{return false}
  name:=CanonicalProtocol(raw)
  p,ok:=ctx.Value(protocolPolicyKey{}).(protocolPolicy)
- if !ok{p=protocolPolicy{EffectiveProtocols(nil)}}
- return slices.Contains(p.allowed,name)
+ if ok{return slices.Contains(p.allowed,name)}
+ if !KnownProtocol(name)||!SupportsBuildProtocol(name){return false}
+ if len(config.GlobalConfig.NodeType)==0{return true}
+ for _,x:=range config.GlobalConfig.NodeType{if CanonicalProtocol(x)==name{return true}}
+ return false
 }
 // Normalize only aliases with the same semantics. HTTPS denotes HTTP over TLS.
 func NormalizeProtocol(node map[string]any){

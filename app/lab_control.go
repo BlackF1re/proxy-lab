@@ -112,8 +112,7 @@ func (app *App) getLabSettings(c *gin.Context) {
 	c.JSON(200, gin.H{"settings": x, "protocols_available":proxyutils.AvailableProtocols(),"protocols_effective":proxyutils.EffectiveProtocols(x.Protocols),"catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
-	limit:=int64(8<<20)
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{limit=256<<10}
+	limit:=check.LabControlByteLimit()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	data, e := io.ReadAll(c.Request.Body)
 	if e != nil {
@@ -133,12 +132,13 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.JSON(400, gin.H{"error": uiMessage(c,"Proxy Lab requires save-method: local","В лаборатории нужен save-method: local")})
 		return
 	}
-	b, e := json.MarshalIndent(x, "", "  ")
+	path:=os.Getenv("SUB_CHECK_CONTROL_FILE")
+	b, e := check.EncodeLabControl(x,path)
 	if e != nil {
-		c.Status(500)
+		c.JSON(400,gin.H{"error":e.Error()})
 		return
 	}
-	if e = utils.WritePreference(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
+	if e = utils.WritePreference(path, b); e != nil {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
@@ -481,8 +481,9 @@ func (app *App) runLab() {
 				labNext.Store(0)
 				continue
 			}
+			if app.labPaused.Load()||app.checking.Load()||app.shuttingDown.Load(){labNext.Store(0);continue}
 			c,e:=check.ReadLabControl()
-			if e!=nil || !c.Continuous || app.labPaused.Load() || app.checking.Load() {
+			if e!=nil || !c.Continuous {
 				labNext.Store(0)
 				continue
 			}

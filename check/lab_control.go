@@ -2,7 +2,9 @@ package check
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -261,7 +263,8 @@ func ParseLabControl(data []byte) (*LabControl, error) {
 func ReadLabControl() (*LabControl, error) {
 	path := os.Getenv("SUB_CHECK_CONTROL_FILE")
 	if path != "" {
-		data, e := readQualityFile(path, 8<<20)
+		data, e := readLabControlFile(path)
+		if os.IsNotExist(e)&&strings.HasSuffix(path,".gz"){data,e=readLabControlFile(strings.TrimSuffix(path,".gz"))}
 		if e == nil {
 			return ParseLabControl(data)
 		}
@@ -312,3 +315,26 @@ func lowMemoryProfile()bool{
 // FinishLabProgress records the result only after the output saver has returned.
 // Outcome 1 = saved, 2 = failed, 3 = stopped or nothing due.
 func FinishLabProgress(count int,outcome uint64){labProgress.exported.Store(uint64(max(0,count)));labProgress.outcome.Store(outcome);labProgress.finished.Store(uint64(time.Now().Unix()))}
+
+func LabControlByteLimit()int64{
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{return 2<<20}
+ return 8<<20
+}
+func readLabControlFile(path string)([]byte,error){
+ data,e:=readQualityFile(path,LabControlByteLimit());if e!=nil{return nil,e}
+ if len(data)<2||data[0]!=0x1f||data[1]!=0x8b{return data,nil}
+ reader,e:=gzip.NewReader(bytes.NewReader(data));if e!=nil{return nil,e};defer reader.Close()
+ b,e:=io.ReadAll(io.LimitReader(reader,LabControlByteLimit()+1))
+ if e!=nil{return nil,e};if int64(len(b))>LabControlByteLimit(){return nil,fmt.Errorf("expanded settings exceed storage limit")}
+ return b,nil
+}
+// Deterministic gzip (zero mtime) avoids writing unchanged preferences.
+func EncodeLabControl(c *LabControl,path string)([]byte,error){
+ raw,e:=json.Marshal(c);if e!=nil{return nil,e}
+ if int64(len(raw))>LabControlByteLimit(){return nil,fmt.Errorf("settings exceed input budget")}
+ if !strings.HasSuffix(path,".gz"){return raw,nil}
+ var b bytes.Buffer
+ z:=gzip.NewWriter(&b)
+ if _,e=z.Write(raw);e!=nil{return nil,e};if e=z.Close();e!=nil{return nil,e}
+ return b.Bytes(),nil
+}

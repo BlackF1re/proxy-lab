@@ -192,6 +192,10 @@ func(c *labCatalog) reclaimManagedCatalog(ctx context.Context,tx *sql.Tx,stamp i
   // any policy. A small aged batch is sufficient to make forward progress.
   if _,e=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT j.config_id FROM catalog_jobs j WHERE j.scope=? AND j.class=2 AND j.failures>=2 AND j.probe_checked<? AND NOT EXISTS(SELECT 1 FROM catalog_jobs other WHERE other.config_id=j.config_id AND (other.class<>2 OR other.eligible<>0 OR other.probe_lease<>'' OR other.quality_lease<>'')) ORDER BY j.probe_checked,j.config_id LIMIT 128`,c.jobScope(),stamp-86400);e!=nil{return e}
  }
+ // Compact tombstones preserve backoff even after dropping a full config.
+ if _,e=tx.ExecContext(ctx,`INSERT INTO catalog_tombstones(scope,hash,next_probe,failures,expires)
+  SELECT j.scope,k.hash,max(j.next_probe,?),j.failures,? FROM catalog_gc_ids g JOIN catalog_configs k ON k.id=g.id JOIN catalog_jobs j ON j.config_id=k.id WHERE j.class=2
+  ON CONFLICT(scope,hash) DO UPDATE SET next_probe=excluded.next_probe,failures=excluded.failures,expires=excluded.expires`,stamp+86400,stamp+7*86400);e!=nil{return e}
  // Reset validators for every affected source before removing a relation;
  // otherwise a 304 could falsely certify an evicted snapshot.
  for _,q:=range []string{

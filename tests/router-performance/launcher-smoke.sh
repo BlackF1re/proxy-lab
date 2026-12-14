@@ -52,4 +52,7 @@ done
 if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; echo "launcher shutdown timed out"; exit 1; fi
 wait "$pid"
 pid=0
+mkdir -m0700 "$runtime/storage-fixture"
+TMPDIR="$runtime/storage-fixture" /root/check-storage.test -test.run '^(TestStorageBoundedSnapshotKeepsOldMembership|TestStorageWALTruncatesReusedFile|TestStorageWALPinnedReader|TestStorageObservationWindow)$' -test.v -test.timeout=90s
+rmdir "$runtime/storage-fixture"
 echo "BENCH_LAUNCHER_SMOKE_OK"

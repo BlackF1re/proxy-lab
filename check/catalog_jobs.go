@@ -353,7 +353,7 @@ func writeCatalogObservation(ctx context.Context,tx *sql.Tx,scope string,id,chec
  // unlimited second copy of all availability/quality checks.
  if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
   if _,e:=tx.ExecContext(ctx,`DELETE FROM catalog_observations WHERE id IN (
-   SELECT id FROM catalog_observations WHERE scope=? AND config_id=? AND kind=? ORDER BY checked DESC,id DESC LIMIT -1 OFFSET 2)`,scope,id,kind);e!=nil{return e}
+   SELECT id FROM catalog_observations WHERE scope=? AND config_id=? AND kind=? ORDER BY checked DESC,id DESC LIMIT 64 OFFSET 2)`,scope,id,kind);e!=nil{return e}
  }
  _,e:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms,quality) VALUES(?,?,?,?,?,?,?,?)",scope,id,checked,kind,passed,reason,latency,quality)
  return e
