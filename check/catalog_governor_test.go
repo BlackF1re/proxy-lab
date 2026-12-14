@@ -29,3 +29,22 @@ func TestRouterGovernorReservesOtherCPU(t *testing.T){
  d:=g.step(75,.10,.75,.5,0,routerSignals{available:-1,total:-1,cpuPSI:-1,memoryPSI:-1,ioPSI:-1})
  if d.cpuTarget>16{t.Fatal("external load ignored",d)}
 }
+
+func TestRouterTrafficGate(t *testing.T){
+ g:=routerTrafficGate{}
+ if g.step(200,250)||!g.step(300,250){t.Fatal("traffic gate")}
+ for i:=0;i<4;i++{if !g.step(100,250){t.Fatal("premature recovery")}}
+ if g.step(100,250){t.Fatal("did not recover")}
+ if g.step(10000,0){t.Fatal("disabled gate")}
+}
+func TestRouterSoftMemoryLimit(t *testing.T){
+ s:=routerSignals{available:20<<20,total:256<<20,memoryPSI:2}
+ n:=nextRouterMemoryLimit(64<<20,64<<20,20<<20,s,false)
+ if n!=60<<20{t.Fatal(n)}
+ for i:=0;i<10;i++{n=nextRouterMemoryLimit(64<<20,n,20<<20,s,false)}
+ if n!=48<<20{t.Fatal("memory floor",n)}
+ n=nextRouterMemoryLimit(64<<20,n,52<<20,s,false)
+ if n!=60<<20{t.Fatal("live allocation protection",n)}
+ s.available=100<<20;s.memoryPSI=0
+ if n=nextRouterMemoryLimit(64<<20,48<<20,20<<20,s,true);n!=50<<20{t.Fatal("slow recovery",n)}
+}

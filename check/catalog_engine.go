@@ -49,6 +49,16 @@ type catalogRuntime struct{
 	hostCPUPercent atomic.Int32
 	hardCPUQuota atomic.Bool
 	governor routerGovernor
+	trafficGate routerTrafficGate
+	trafficBusy atomic.Bool
+	forwardPPS atomic.Int64
+	forwardThreshold float64
+	memoryConfigured int64
+	memoryTarget atomic.Int64
+	memoryTick int
+	criticalPressure atomic.Bool
+	probeCancels map[int]context.CancelFunc
+	sourceCancel context.CancelFunc
 	targetCPU atomic.Int32
 	systemAvailable atomic.Int64
 	pressureReason atomic.Value
@@ -90,12 +100,36 @@ func catalogAudit(ctx context.Context,c *LabControl,node map[string]any)*sourceA
 	return &sourceAudit{ctx:ctx,control:c,quality:c.Quality,nodes:map[string]*auditNode{id:{server:auditField(node["server"])}},qualityResults:map[string]qualityOutcome{}}
 }
 
+func(r *catalogRuntime) trackProbe(index int,cancel context.CancelFunc){
+ r.qualityCancelMu.Lock()
+ defer r.qualityCancelMu.Unlock()
+ if r.probeCancels==nil{r.probeCancels=make(map[int]context.CancelFunc)}
+ if cancel==nil{delete(r.probeCancels,index)}else{
+  r.probeCancels[index]=cancel
+  if r.criticalPressure.Load(){cancel()}
+ }
+}
+func(r *catalogRuntime) trackSource(cancel context.CancelFunc){
+ r.qualityCancelMu.Lock()
+ defer r.qualityCancelMu.Unlock()
+ r.sourceCancel=cancel
+ if cancel!=nil&&r.criticalPressure.Load(){cancel()}
+}
+func(r *catalogRuntime) cancelCritical(){
+ r.qualityCancelMu.Lock()
+ defer r.qualityCancelMu.Unlock()
+ for _,cancel:=range r.probeCancels{cancel()}
+ if r.sourceCancel!=nil{r.sourceCancel()}
+}
+
 func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 	// Stagger workers over a fixed fair cycle: working 30%, new 60%,
 	// retry 10%. Unused shares can be borrowed by any due class.
 	order:=[]int{catalogAlive,catalogNew,catalogNew,catalogFailed,catalogNew,catalogAlive,catalogNew,catalogNew,catalogAlive,catalogNew}
 	turn:=index
+	defer r.trackProbe(index,nil)
 	for ctx.Err()==nil{
+		r.trackProbe(index,nil)
 		if index>=int(r.probeLimit.Load())||(lowMemoryProfile()&&r.speedActive.Load()&&index>=1){
 			if !catalogWait(ctx,time.Second){return};continue
 		}
@@ -104,12 +138,14 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		if j==nil{if !catalogWait(ctx,time.Second){return};continue}
 		turn++
 		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
+		r.trackProbe(index,cancel)
 		epoch:=r.pressureEpoch.Load()
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
 		result:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
 		if result!=nil{j.preferred,j.timeout=result.qualityProbeURL,result.qualityProbeTimeout}
 		if taskCtx.Err()!=nil{
+			r.uncertain.Add(1)
 			cancel()
 			r.release(j,false)
 			continue
@@ -206,13 +242,19 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 	for ctx.Err()==nil{
 		// An existing source pass is bounded by the configured fetch worker
 		// limit and byte limit. Do not launch new passes under memory pressure.
-		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
 		if time.Since(discovered)>=10*time.Minute{
 			if err:=r.catalog.discover(ctx);err!=nil{r.sourceError.Store(true);if !catalogWait(ctx,10*time.Second){return};continue}
 			discovered=time.Now()
 		}
-		n,err:=r.catalog.refreshDue(ctx,max(4,4*r.catalog.control.FetchWorkers))
+		passCtx,cancel:=context.WithCancel(ctx)
+		r.trackSource(cancel)
+		n,err:=r.catalog.refreshDue(passCtx,max(4,4*r.catalog.control.FetchWorkers))
+		interrupted:=passCtx.Err()!=nil
+		r.trackSource(nil)
+		cancel()
 		if ctx.Err()!=nil{return}
+		if interrupted{if !catalogWait(ctx,2*time.Second){return};continue}
 		r.sourceError.Store(err!=nil)
 		if n>0{r.sourcePasses.Add(1);r.measureStorage(ctx)}
 		if err!=nil{slog.Warn("Catalog source pass incomplete; committed snapshots retained")}
@@ -249,6 +291,9 @@ func(r *catalogRuntime) adapt(){
  if host>=0{r.hostCPUPercent.Store(int32(host*100))}
  s:=r.resource.signals
  r.systemAvailable.Store(s.available)
+ r.forwardPPS.Store(int64(s.forwardPPS))
+ busy:=r.trafficGate.step(s.forwardPPS,r.forwardThreshold)
+ r.trafficBusy.Store(busy)
  c:=r.catalog.control
  d:=r.governor.step(c.CPUPercent,cpu,host,pressure,r.resource.throttling,s)
  old:=r.targetCPU.Swap(int32(d.cpuTarget))
@@ -257,20 +302,33 @@ func(r *catalogRuntime) adapt(){
  }
  r.pressureReason.Store(d.reason)
  r.memoryPressure.Store(d.memoryPressure||d.critical)
+ r.criticalPressure.Store(d.critical)
  r.cpuPressure.Store(d.cpuPressure)
  r.ioPressure.Store(d.ioPressure)
  target:=float64(d.cpuTarget)/100
- localOverload:=cpu>=target+.025||r.resource.throttling>=.25
+ localOverload:=cpu>=target+.025||r.resource.stallRatio>=.20
  if d.memoryPressure||d.cpuPressure||d.ioPressure||d.critical||localOverload{r.pressureEpoch.Add(1)}
  effectiveCPU,effectiveHost,effectiveMemory:=cpu,host,pressure
  if d.cpuPressure||d.ioPressure{effectiveHost=max(effectiveHost,.95)}
  if d.memoryPressure{effectiveMemory=max(effectiveMemory,.85)}
  if d.critical{effectiveMemory=max(effectiveMemory,.96)}
- if r.resource.throttling>=.25{effectiveCPU=max(effectiveCPU,target+.026)}
+ if r.resource.stallRatio>=.20{effectiveCPU=max(effectiveCPU,target+.026)}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  r.probeLimit.Store(int32(r.admission.probe))
- r.qualityLimit.Store(int32(r.admission.quality))
- if d.critical||d.cpuPressure||d.memoryPressure||d.ioPressure{r.cancelQuality()}
+ qualityLimit:=r.admission.quality
+ if busy{qualityLimit=0}
+ r.qualityLimit.Store(int32(qualityLimit))
+ if d.critical||d.cpuPressure||d.memoryPressure||d.ioPressure||busy{r.cancelQuality()}
+ if d.critical{r.cancelCritical()}
+ r.memoryTick++
+ if r.memoryTick>=5{
+  r.memoryTick=0
+  live:=int64(m.HeapAlloc+m.StackInuse+m.MSpanInuse+m.MCacheInuse+m.GCSys+m.OtherSys)
+  next:=nextRouterMemoryLimit(r.memoryConfigured,limit,live,s,!d.memoryPressure&&!d.critical&&s.memoryPSI<1)
+  if next>0&&next!=limit{debug.SetMemoryLimit(next)}
+  if next==math.MaxInt64{next=-1}
+  r.memoryTarget.Store(next)
+ }
 }
 
 func(r *catalogRuntime) governorLoop(ctx context.Context){
@@ -308,7 +366,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount=time.Now(),current
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":r.catalog.control.CPUPercent,"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":r.catalog.control.CPUPercent,"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
 }
 
@@ -372,6 +430,12 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	if err!=nil{return err}
 	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
 	r.health.catalog=c
+	r.forwardThreshold=catalogForwardThreshold()
+	r.memoryConfigured=debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(r.memoryConfigured)
+	memoryTarget:=r.memoryConfigured
+	if memoryTarget==math.MaxInt64{memoryTarget=-1}
+	r.memoryTarget.Store(memoryTarget)
 	initial:=catalogInitialCPU(control.CPUPercent)
 	r.governor.target=initial
 	r.targetCPU.Store(int32(initial))

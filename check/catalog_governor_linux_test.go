@@ -12,3 +12,9 @@ func TestRouterLinuxTelemetry(t *testing.T){
  d,s,ok:=parseRouterSoftnet("00001000 00000001 00000002 0000\n00001000 00000003 00000004 0000")
  if !ok||d!=4||s!=6{t.Fatal(d,s,ok)}
 }
+
+func TestRouterForwardCounter(t *testing.T){
+ n,ok:=parseRouterForward("Ip: Forwarding DefaultTTL InReceives ForwDatagrams OutRequests\nIp: 1 64 123 456 789\n")
+ if !ok||n!=456{t.Fatal(n,ok)}
+ if _,ok:=parseRouterForward("Ip: ForwDatagrams\nIp: broken\n");ok{t.Fatal("invalid counter accepted")}
+}

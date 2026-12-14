@@ -16,6 +16,25 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	r.signals.available,r.signals.total=-1,-1
 	r.signals.cpuPSI,r.signals.memoryPSI,r.signals.ioPSI,r.signals.softIRQ=-1,-1,-1,-1
 	r.signals.networkCongested=false
+	r.signals.forwardPPS=-1
+	if raw,err:=os.ReadFile("/proc/net/snmp");err==nil{
+		count,ok:=parseRouterForward(string(raw))
+		if ok{
+			if v,e:=os.ReadFile("/proc/net/snmp6");e==nil{
+				for _,line:=range strings.Split(string(v),"\n"){
+					fields:=strings.Fields(line)
+					if len(fields)==2&&fields[0]=="Ip6OutForwDatagrams"{
+						if n,e:=strconv.ParseUint(fields[1],10,64);e==nil{count+=n}
+					}
+				}
+			}
+			now:=time.Now()
+			if !r.forwardTime.IsZero()&&count>=r.forwarded&&now.After(r.forwardTime){
+				r.signals.forwardPPS=float64(count-r.forwarded)/now.Sub(r.forwardTime).Seconds()
+			}
+			r.forwarded,r.forwardTime=count,now
+		}
+	}
 	if raw,err:=os.ReadFile("/proc/meminfo");err==nil{r.signals.available,r.signals.total=parseRouterMeminfo(string(raw))}
 	r.signals.cpuPSI=readRouterPSI("/proc/pressure/cpu","some")
 	r.signals.memoryPSI=readRouterPSI("/proc/pressure/memory","some")
@@ -24,7 +43,7 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 		drops,squeeze,ok:=parseRouterSoftnet(string(raw))
 		if ok{
 			if r.netSampled&&drops>=r.netDrops&&squeeze>=r.netSqueeze{
-				r.signals.networkCongested=drops>r.netDrops||squeeze>r.netSqueeze
+				r.signals.networkCongested=drops>r.netDrops||squeeze-r.netSqueeze>=4
 			}
 			r.netDrops,r.netSqueeze,r.netSampled=drops,squeeze,true
 		}
@@ -57,19 +76,25 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	statPath:="/sys/fs/cgroup/proxy-lab/cpu.stat"
 	if os.Getenv("PROXY_LAB_CPU_MANAGED")=="1"{statPath="/sys/fs/cgroup/proxy-lab/workload/cpu.stat"}
 	if raw,err:=os.ReadFile(statPath);err==nil{
-		var periods,throttled uint64
+		var periods,throttled,usec uint64
 		for _,line:=range strings.Split(string(raw),"\n"){
 			fields:=strings.Fields(line)
 			if len(fields)!=2{continue}
 			n,err:=strconv.ParseUint(fields[1],10,64)
 			if err!=nil{continue}
-			switch fields[0]{case "nr_periods":periods=n;case "nr_throttled":throttled=n}
+			switch fields[0]{case "nr_periods":periods=n;case "nr_throttled":throttled=n;case "throttled_usec":usec=n}
 		}
 		r.throttling=0
 		if r.cpuPeriods>0&&periods>r.cpuPeriods&&throttled>=r.cpuThrottled{
 			r.throttling=float64(throttled-r.cpuThrottled)/float64(periods-r.cpuPeriods)
 		}
 		r.cpuPeriods,r.cpuThrottled=periods,throttled
+		now:=time.Now()
+		r.stallRatio=0
+		if !r.throttleTime.IsZero()&&usec>=r.throttleUsec&&now.After(r.throttleTime){
+			r.stallRatio=float64(usec-r.throttleUsec)/1e6/now.Sub(r.throttleTime).Seconds()/float64(catalogCPUCores())
+		}
+		r.throttleUsec,r.throttleTime=usec,now
 	}
 	// OpenWrt launcher places the service in this cgroup. Elsewhere the
 	// Go soft memory limit still controls admissions.
@@ -152,4 +177,23 @@ func parseRouterSoftnet(raw string)(drops,squeeze uint64,ok bool){
   drops+=d;squeeze+=s;ok=true
  }
  return
+}
+
+
+func parseRouterForward(raw string)(uint64,bool){
+ var headers []string
+ for _,line:=range strings.Split(raw,"\n"){
+  fields:=strings.Fields(line)
+  if len(fields)<2||fields[0]!="Ip:"{continue}
+  if headers==nil{headers=fields;continue}
+  if len(headers)!=len(fields){return 0,false}
+  for i,name:=range headers{
+   if name=="ForwDatagrams"{
+    n,err:=strconv.ParseUint(fields[i],10,64)
+    return n,err==nil
+   }
+  }
+  return 0,false
+ }
+ return 0,false
 }

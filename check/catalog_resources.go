@@ -15,10 +15,15 @@ type catalogResource struct{
  signals routerSignals
  netDrops,netSqueeze uint64
  netSampled bool
+ forwarded uint64
+ forwardTime time.Time
  lastCPU float64
  lastTime time.Time
  cpuPeriods,cpuThrottled uint64
  throttling float64
+ throttleUsec uint64
+ throttleTime time.Time
+ stallRatio float64
 }
 
 // The privileged launcher can impose a stricter ceiling; the UI controls the
