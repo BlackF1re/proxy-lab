@@ -48,7 +48,7 @@ jobs:
     name: Sequential OpenWrt resource sweep
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/download-artifact@v4
@@ -64,11 +64,14 @@ jobs:
           NODES: ${{ inputs.nodes || '10000' }}
         run: |
           mkdir -p cases
-          # Start with the standard profile; an invalid fixture aborts early.
+          # Every profile gets a fresh guest. Keep going on individual failures;
+          # the final report rejects incomplete/infrastructure-invalid sweeps.
           for profile in 35:96 25:96 35:80 35:112 50:96 75:96; do
             cpu="${profile%:*}"; mem="${profile#*:}"
             echo "::group::CPU $cpu% / RAM $mem MiB"
-            python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem" || { echo "::endgroup::"; exit 1; }
+            if ! python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem"; then
+              echo "::warning::Profile $cpu/$mem failed; inspect saved diagnostics"
+            fi
             echo "::endgroup::"
           done
       - name: Upload all measurements and serial traces

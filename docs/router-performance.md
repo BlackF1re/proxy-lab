@@ -12,7 +12,7 @@ Profiles on the same runner: CPU 25/35/50/75% at 96 MiB; RAM 80/96/112 MiB at 35
 
 1. End-to-end fixture preflight (HTTPS, streaming parser, SQLite, availability, quality).
 2. Light and busy routing baselines, checker stopped.
-3. Bounded cold start until the real engine publishes an eligible node; record startup time and resource peaks.
+3. Cold start (up to 300 s) until the real engine publishes an eligible node and atomically writes the shared readiness marker. Record startup time and resource peaks.
 4. Light routing, checker running.
 5. Competing CPU and RAM load + higher routed traffic.
 6. Recovery to light traffic.
@@ -21,7 +21,7 @@ The summary reports cgroup peak/mean memory, RSS, system memory reserve, CPU tim
 
 ## Select a profile
 
-Reject incomplete, OOM, misclassification, insufficient RAM reserve and routing-regression cases. Among feasible profiles within 10% of the highest measured probe rate, choose the smallest memory and CPU ceiling. The report exports `recommendation.json`.
+Reject incomplete, OOM, misclassification, insufficient RAM reserve and routing-regression cases. A rejected profile does not stop the remaining profiles. An infrastructure error invalidates the final recommendation. Among feasible profiles within 10% of the highest measured probe rate, choose the smallest memory and CPU ceiling. The report exports `recommendation.json`.
 
 Apply the candidate initial target via `proxy-lab.main.cpu_initial`, ceiling via `proxy-lab.main.cpu_ceiling`, and memory via `proxy-lab.main.memory_mib`; restart the service. The runtime adjusts from that point using Linux pressure and transit counters.
 

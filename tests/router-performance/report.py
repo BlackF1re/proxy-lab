@@ -9,8 +9,14 @@ def evaluate(r):
     reasons = []
     if r.get("error"):
         return [r["error"]]
-    if r.get("exit_code", 1) != 0 or r.get("oom_kill", 1) != 0:
-        reasons.append("exit/OOM")
+    if r.get("case_failure"):
+        reasons.append(r["case_failure"])
+    if r.get("exit_code", 1) != 0:
+        reasons.append("nonzero exit")
+    if r.get("oom_kill", 1) != 0:
+        reasons.append("OOM")
+    if not r.get("measurement_stopped"):
+        reasons.append("measurement incomplete")
     if r.get("min_available_mib", 0) < 32:
         reasons.append("system RAM reserve <32 MiB")
     if r.get("peak_memory_mib", 1e9) > r["memory_limit_mib"]:
@@ -61,7 +67,7 @@ def main():
     for r in rows:
         why = evaluate(r)
         probes = r.get("probes", 0)
-        rate = probes*60/max(1,r.get("seconds",1))
+        rate = probes*60/max(1,r.get("seconds",1)) if "probes" in r else None
         cost = r.get("cpu_seconds",0)*1000/probes if probes else None
         r["rate"]=rate
         r["cost"]=cost
@@ -83,7 +89,11 @@ def main():
     for r in rows:
         for name, m in r.get("routes",{}).items():
             lines.append(f"| {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {name} | {fmt(m.get('p95_ms'),2)} / {fmt(m.get('p99_ms'),2)} | {fmt(m.get('ping_loss'))} | {fmt(m.get('mbps'),2)} | {fmt(m.get('udp_loss'))} |")
-    complete=len(rows)==args.expected and not any(r.get("error") for r in rows)
+    # Every planned profile must be accounted for. A measured infeasible
+    # profile can be excluded; a missing or infrastructure-invalid one cannot.
+    complete=(len(rows)==args.expected
+              and len({(r["cpu_ceiling"],r["memory_limit_mib"]) for r in rows})==args.expected
+              and not any(r.get("error") for r in rows))
     if not complete:
         lines.extend(["",f"**Incomplete sweep:** {len(rows)}/{args.expected} reports; infrastructure errors invalidate the recommendation."])
     elif feasible:

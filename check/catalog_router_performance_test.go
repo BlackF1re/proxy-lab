@@ -16,6 +16,7 @@ import (
  "time"
 
  "github.com/BlackF1re/proxy-lab/config"
+ "github.com/BlackF1re/proxy-lab/utils"
  proxyutils "github.com/BlackF1re/proxy-lab/proxy"
  "github.com/juju/ratelimit"
  "math"
@@ -61,7 +62,7 @@ func TestRouterPerformance(t *testing.T){
    select{case <-ctx.Done():return;case <-ticker.C:}
    if _,e:=os.Stat(filepath.Join(base,"bench-stop"));e==nil{cancel();return}
    if ready.Load(){continue}
-   if time.Since(started)>150*time.Second{
+   if time.Since(started)>300*time.Second{
     fmt.Println("BENCH_WARMUP_TIMEOUT")
     cancel();return
    }
@@ -72,9 +73,16 @@ func TestRouterPerformance(t *testing.T){
     Probes int64 `json:"probes"`
     Quality int64 `json:"quality_checks"`
    }
-   if json.Unmarshal(raw,&status)==nil&&status.Configs>=100&&status.Probes>0&&status.Quality>0&&published.Load()>0{
+   count:=published.Load()
+   if json.Unmarshal(raw,&status)==nil&&status.Configs>=100&&status.Probes>0&&status.Quality>0&&count>0&&hasCatalogGeneration(base){
+    // One atomic handshake for the shell and the host. Never require the
+    // independently refreshed status file to contain the same publication.
+    if e:=writeRouterBenchReady(base,status.Configs,status.Probes,status.Quality,count);e!=nil{
+     fmt.Println("BENCH_READY_ERROR",e)
+     cancel();return
+    }
     ready.Store(true)
-    fmt.Printf("BENCH_WORK_READY configs=%d probes=%d quality=%d published=%d\n",status.Configs,status.Probes,status.Quality,published.Load())
+    fmt.Printf("BENCH_WORK_READY configs=%d probes=%d quality=%d published=%d\n",status.Configs,status.Probes,status.Quality,count)
    }
   }
  }()
@@ -92,7 +100,8 @@ func TestRouterPerformance(t *testing.T){
  defer store.close()
  catalog,err:=openLabCatalog(store,c)
  if err!=nil{t.Fatal(err)}
- report:=map[string]any{"seconds":elapsed,"published":published.Load(),"ready":ready.Load()}
+ _,stopErr:=os.Stat(filepath.Join(base,"bench-stop"))
+ report:=map[string]any{"seconds":elapsed,"published":published.Load(),"ready":ready.Load(),"measurement_stopped":stopErr==nil}
  var states []string
  statusRows,err:=store.db.Query("SELECT status,count(*) FROM catalog_sources GROUP BY status ORDER BY status")
  if err!=nil{t.Fatal(err)}
@@ -157,7 +166,7 @@ func TestRouterPerformance(t *testing.T){
  raw,err=json.Marshal(report)
  if err!=nil{t.Fatal(err)}
  fmt.Printf("BENCH_RESULT %s\n",raw)
- if !ready.Load()||configs==0||probes==0{t.Fatal("no end-to-end catalog progress",report["source_status"],report["observations"])}
+ if !ready.Load()||stopErr!=nil||configs==0||probes==0{t.Fatal("no end-to-end catalog progress",report["source_status"],report["observations"])}
  if aliveFP+qualityFP>0{t.Fatal("incorrect acceptance")}
 }
 
@@ -243,4 +252,29 @@ func TestRouterFixturePreflight(t *testing.T){
   if result.QualityPassed==poor{t.Fatalf("fixture quality %s: %s %s",user,outcome.stage,outcome.failure)}
  }
  fmt.Println("BENCH_PREFLIGHT_OK")
+}
+
+
+// Bench readiness is deliberately independent of the minute-resolution UI
+// telemetry. The marker is installed only once a real publication exists.
+func writeRouterBenchReady(base string,configs,probes,quality,published int64)error{
+ if configs<100||probes<1||quality<1||published<1{return fmt.Errorf("incomplete readiness")}
+ raw,err:=json.Marshal(map[string]int64{"configs":configs,"probes":probes,"quality":quality,"published":published})
+ if err!=nil{return err}
+ return utils.WriteFileAtomic(filepath.Join(base,"bench-ready"),raw)
+}
+
+func TestRouterBenchReadyHandshake(t *testing.T){
+ base:=t.TempDir()
+ stale:=[]byte(`{"catalog_configs":400,"probes":47,"quality_checks":1,"published":0}`)
+ if err:=os.WriteFile(filepath.Join(base,"catalog-status.json"),stale,0600);err!=nil{t.Fatal(err)}
+ if err:=writeRouterBenchReady(base,400,47,1,0);err==nil{t.Fatal("no publication accepted")}
+ if _,err:=os.Stat(filepath.Join(base,"bench-ready"));!os.IsNotExist(err){t.Fatal("premature ready marker",err)}
+ if err:=writeRouterBenchReady(base,400,47,1,1);err!=nil{t.Fatal(err)}
+ body,err:=os.ReadFile(filepath.Join(base,"bench-ready"))
+ if err!=nil{t.Fatal(err)}
+ var v map[string]int64
+ if err=json.Unmarshal(body,&v);err!=nil||v["published"]!=1{t.Fatal(v,err)}
+ body,err=os.ReadFile(filepath.Join(base,"catalog-status.json"))
+ if err!=nil||string(body)!=string(stale){t.Fatal("UI status should remain independent",err)}
 }

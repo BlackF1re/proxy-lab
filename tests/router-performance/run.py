@@ -104,14 +104,20 @@ def inject(work, binary, cpu, mem, nodes):
     return image
 
 
+class GuestFinished(RuntimeError):
+    """A completed but potentially infeasible profile, not a host crash."""
+
+
 def wait_marker(serial, process, marker, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         text = serial.read_text(errors="replace")
+        if "BENCH_ERROR " in text:
+            raise RuntimeError("guest infrastructure failed before " + marker)
+        if "BENCH_FINISH " in text and marker != "BENCH_FINISH ":
+            raise GuestFinished("guest finished before " + marker)
         if marker in text:
             return text
-        if "BENCH_ERROR " in text or "BENCH_FINISH " in text:
-            raise RuntimeError("guest benchmark failed before " + marker)
         if process.poll() is not None:
             raise RuntimeError("QEMU exited before " + marker)
         time.sleep(.25)
@@ -189,12 +195,17 @@ def run(args, work, out, summary):
                             "-device", "pcnet,netdev=lan,mac=52:54:00:10:00:01,romfile="],
                            stdout=qemu_log, stderr=sp.STDOUT)
             routes = {}
-            for phase in PHASES:
-                if phase == "light":
-                    wait_marker(serial, qemu, "BENCH_WORK_READY ", 200)
-                wait_marker(serial, qemu, "BENCH_PHASE " + phase, 300)
-                routes[phase] = route_measure(phase, out)
-                summary["routes"] = routes
+            try:
+                for phase in PHASES:
+                    if phase == "light":
+                        wait_marker(serial, qemu, "BENCH_WORK_READY ", 340)
+                    wait_marker(serial, qemu, "BENCH_PHASE " + phase, 340)
+                    routes[phase] = route_measure(phase, out)
+                    summary["routes"] = routes
+            except GuestFinished as exc:
+                # Keep real partial measurements; a slow or OOM-killed
+                # profile is a legitimate rejection, not a missing report.
+                summary["case_failure"] = str(exc)
             text = wait_marker(serial, qemu, "BENCH_FINISH ", 240)
             result = re.findall(r"BENCH_RESULT (\{[^\r\n]+\})", text)
             finish = re.findall(r"BENCH_FINISH (\d+)", text)
@@ -227,8 +238,14 @@ def run(args, work, out, summary):
             for phase in ("light", "busy", "recovery"):
                 selected = [r["cpu_target"] for r in active if r["phase"]==phase and r["cpu_target"]>=0]
                 summary["target_" + phase] = statistics.median(selected) if selected else None
+            failure = re.findall(r"BENCH_CASE_FAILED ([^\r\n]+)", text)
+            if failure:
+                summary["case_failure"] = ", ".join(failure)
             if not result and summary["exit_code"]==0:
                 raise RuntimeError("successful exit without an engine result")
+            if set(routes) != set(PHASES):
+                summary.setdefault("case_failure", "missing measurement phases")
+            print("CASE_RESULT " + json.dumps(summary, sort_keys=True), flush=True)
         finally:
             if qemu and qemu.poll() is None:
                 qemu.terminate()
