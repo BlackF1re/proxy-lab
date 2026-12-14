@@ -1,27 +1,32 @@
 # OpenWrt 25.12
 
-Install the signed `proxy-lab` package from the BlackF1re feed when available for your architecture.
+Install from the signed [BlackF1re feed](https://github.com/BlackF1re/openwrt-repo) for your architecture. Prepare persistent storage (ext4/f2fs/btrfs/xfs).
 
 ```sh
 apk update
 apk add proxy-lab
 uci set proxy-lab.main.mount='/mnt/storage'
 uci set proxy-lab.main.directory='/mnt/storage/proxy-lab'
+uci set proxy-lab.main.engine='catalog'
 uci commit proxy-lab
 /etc/init.d/proxy-lab enable
 /etc/init.d/proxy-lab start
 ```
 
-The mount must already exist on persistent storage (ext4/f2fs/btrfs/xfs). Adjust memory and workers in `/etc/config/proxy-lab`. The service runs under a dedicated account, with a memory limit and a WAN-only IPv4 nftables policy. It is not started automatically at installation. Do not enable it on the same device alongside another heavy checker until resources have been measured.
-
-Use SSH port forwarding from the desktop:
+Open the panel through SSH forwarding:
 
 ```sh
 ssh -L 18299:127.0.0.1:18299 root@ROUTER
 ```
 
-Open http://127.0.0.1:18299/admin and read the key locally in `/mnt/storage/proxy-lab/state/config.yaml`. Do not expose the panel publicly. Upgrades preserve data and restart only an enabled service. Removing the package leaves state intact.
+Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and CPU budget (35% by default).
 
-The raw release APKs use a temporary build key; install from the trusted feed rather than trusting that temporary key. Actual router capacity must be validated before a large run.
+The service uses a dedicated account, WAN-only IPv4 nftables isolation and a 96 MiB memory limit. The CPU ceiling defaults to 75%. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
 
-The low-memory profile bounds candidate metadata to 8,192 unique configurations per round, decompressed subscriptions to 4 MiB, and uses small pipeline buffers. Oversized candidate rounds fail explicitly without silently publishing a partial result. Split huge catalogs or use a desktop until disk-backed streaming rounds have been validated. This is a resource guard, not a claim that a million-node round fits into 96 MiB.
+[Catalog architecture and settings](continuous-catalog.md).
+
+> [!IMPORTANT]
+> Use a trusted package feed, keep the panel private, and upgrade the managed VPS publisher before switching engines. Stop the old service and back up the database.
+
+> [!WARNING]
+> Validate sustained operation and memory use on your router before relying on the new engine unattended.

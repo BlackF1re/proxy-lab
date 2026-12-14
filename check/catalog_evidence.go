@@ -138,6 +138,8 @@ func(h *catalogHealth) quality(ctx context.Context,q *qualitySettings,o qualityO
 }
 
 func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum float64,timeout time.Duration,exclude string)bool{
+ // A configured local traffic cap can itself make the target unreachable.
+ if capMiB:=config.GlobalConfig.TotalSpeedLimit;capMiB>0&&float64(capMiB)*8*1024*1024/1e6<minimum*1.15{return false}
  // This runs under the same exclusive speed slot as the proxy test.
  // A marginal direct baseline is not strong evidence of remote slowness.
  return h.check(ctx,"speed:"+target,2*time.Minute,exclude,func(c *http.Client)bool{

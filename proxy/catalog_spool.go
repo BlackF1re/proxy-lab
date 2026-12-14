@@ -1,6 +1,7 @@
 package proxies
 
 import (
+ "bufio"
  "bytes"
  "context"
  "encoding/json"
@@ -31,7 +32,8 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   _=file.Close()
   if !keep{_ = os.Remove(filename)}
  }()
- encoder:=json.NewEncoder(file)
+ writer:=bufio.NewWriterSize(file,32<<10)
+ encoder:=json.NewEncoder(writer)
  writeNode:=func(node map[string]any,uri bool)error{
   if e:=ctx.Err();e!=nil{return e}
   if server,ok:=node["server"].(string);!ok||strings.TrimSpace(server)==""{partial=true;return nil}
@@ -44,7 +46,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   }
   if e:=encoder.Encode(node);e!=nil{return e}
   count++
-  if n,e:=file.Seek(0,1);e!=nil{return e}else if n>32<<20{return fmt.Errorf("catalog spool exceeds size limit")}
+  if n,e:=file.Seek(0,1);e!=nil{return e}else if n+int64(writer.Buffered())>32<<20{return fmt.Errorf("catalog spool exceeds size limit")}
   return nil
  }
  decoded:=bytes.TrimPrefix(convert.DecodeBase64(data),[]byte{0xef,0xbb,0xbf})
@@ -75,6 +77,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   if e!=nil{return "",0,false,false,e}
   handled=true
  }
+ if e:=writer.Flush();e!=nil{return "",0,false,false,e}
  if e:=file.Close();e!=nil{return "",0,false,false,e}
  keep=true
  return filename,count,partial,handled,nil

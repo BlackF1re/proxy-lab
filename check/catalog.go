@@ -239,6 +239,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		if err!=nil{return err}
 		defer file.Close()
 		decoder:=json.NewDecoder(file)
+		decoder.UseNumber()
 		count:=0
 		for{
 			var node map[string]any
