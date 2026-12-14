@@ -259,7 +259,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				enableEncryptedReality(proxy)
 				// 只测试指定协议
 				if t, ok := proxy["type"].(string); ok {
-					if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
+					if !SupportsBuildProtocol(t) || (len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t)) {
 						continue
 					}
 				}
@@ -307,7 +307,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				enableEncryptedReality(proxyMap)
 				if t, ok := proxyMap["type"].(string); ok {
 					// 只测试指定协议
-					if len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t) {
+					if !SupportsBuildProtocol(t) || (len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t)) {
 						continue
 					}
 					// 虽然支持mihomo支持下划线，但是这里为了规范，还是改成横杠

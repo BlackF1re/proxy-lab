@@ -1,5 +1,5 @@
 #!/bin/sh
-# The signed APK supplies the exact archive and executable digests.
+# The signed APK supplies the exact compressed size and executable digest.
 # No unsigned/latest download, no execution before both checks, no
 # executable copy in the package overlay. Optional local archive is for
 # offline staging/CI and must pass exactly the same checks.
@@ -21,20 +21,19 @@ dir="${dest%/*}"
 free="$(df -Pk "$dir" | awk 'END{printf "%.0f",$4*1024}')"
 reserve="${PROXY_LAB_PAYLOAD_RESERVE_BYTES:-8388608}"
 case "$reserve" in ''|*[!0-9]*) fail "invalid reserve";; esac
-[ "$free" -ge "$((zsize+bsize+reserve))" ] || fail "not enough space for verified payload staging (archive + binary + reserve)"
-archive="$(mktemp "$dir/.download.XXXXXX")"
+[ "$free" -ge "$((bsize+reserve))" ] || fail "not enough space for verified payload staging (binary + reserve)"
 pending="$(mktemp "$dir/.binary.XXXXXX")"
-trap 'rm -f "$archive" "$pending"' EXIT
+trap 'rm -f "$pending"' EXIT
+# No compressed copy is staged. Bound input AND expanded output. The
+# executable digest from the signed APK is authoritative, regardless of
+# gzip framing. A failed transfer can never replace an existing binary.
 if [ -n "$local_archive" ]; then
- head -c "$((zsize+1))" "$local_archive" > "$archive"
+ verified "$local_archive" "$zsize" "$zhash" || fail "local archive verification failed"
+ head -c "$zsize" "$local_archive" | gzip -dc | head -c "$((bsize+1))" > "$pending"
 else
- url="https://github.com/BlackF1re/proxy-lab/releases/download/v$version/proxy-lab-$version-$target.zip"
- # Bound the amount stored even if a server sends an unexpected response.
- # The exact expected length and signed-package digest are checked below.
- uclient-fetch --timeout=20 --tries=2 -O - "$url" | head -c "$((zsize+1))" > "$archive"
+ url="https://github.com/BlackF1re/proxy-lab/releases/download/v$version/proxy-lab-$version-$target-router.gz"
+ uclient-fetch --timeout=20 --tries=2 -O - "$url" | head -c "$zsize" | gzip -dc | head -c "$((bsize+1))" > "$pending"
 fi
-verified "$archive" "$zsize" "$zhash" || fail "archive verification failed"
-unzip -p "$archive" proxy-lab | head -c "$((bsize+1))" > "$pending"
 verified "$pending" "$bsize" "$bhash" || fail "binary verification failed"
 chmod 0755 "$pending"
 mv -f "$pending" "$dest"

@@ -43,7 +43,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   if !uri&&config.GlobalConfig.SubUrlsGetUA==config.DefaultSubscriptionUserAgent&&needsRealitySubscriptionVariant([]any{node}){return errComplexCatalog}
   enableEncryptedReality(node)
   if t,ok:=node["type"].(string);ok{
-   if len(config.GlobalConfig.NodeType)>0&&!slices.Contains(config.GlobalConfig.NodeType,t){return nil}
+   if !SupportsBuildProtocol(t)||(len(config.GlobalConfig.NodeType)>0&&!slices.Contains(config.GlobalConfig.NodeType,t)){return nil}
    if t=="hysteria2"||t=="hy2"{if v,ok:=node["obfs_password"];ok{node["obfs-password"]=v;delete(node,"obfs_password")}}
   }
   if e:=encoder.Encode(node);e!=nil{return e}

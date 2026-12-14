@@ -1,6 +1,6 @@
 # OpenWrt 25.12 storage-aware deployment (development branch)
 
-The signed APK is a small service/launcher plus a pinned release descriptor. On first explicit service start it verifies and materializes the exact upstream ZIP's executable. No large compressed copy is stored in overlay. The launcher can reuse a previously verified binary on persistent storage; a RAM-backed binary is fetched again after reboot. Initial download requires WAN connectivity and sufficient space for both archive and executable. There is no unsigned fallback and no automatic formatting, extroot setup or repartitioning.
+The signed APK is a small service/launcher plus a pinned release descriptor. On first explicit service start it verifies and materializes the exact upstream router-only gzip payload. No large compressed copy is stored in overlay. The launcher can reuse a previously verified binary on persistent storage; a RAM-backed binary is fetched again after reboot. Initial download requires WAN connectivity and sufficient space for the executable and reserved working storage (streamed decompression, no archive copy). There is no unsigned fallback and no automatic formatting, extroot setup or repartitioning.
 
 ## Install
 
@@ -26,8 +26,10 @@ Open the loopback web panel through SSH forwarding (`ssh -L 18299:127.0.0.1:1829
 | SPI NOR/JFFS2, no eligible disk, or explicit volatile | Bounded tmpfs; persistent preferences only; catalog and binary lost on reboot |
 | Explicit mount missing/read-only/too small | Fail without falling back into overlay |
 
-Only mounted local POSIX filesystems are eligible. Set `mount` to an exact mountpoint to override selection; leave `directory=auto` for its private proxy-lab subdirectory. With no suitable local disk, the launcher selects volatile mode **only when there is enough RAM to stage the executable and a bounded catalog, after reserving resources for the router**. A small router that cannot fit even this envelope is not supported as a full checker; use a different host. Volatile mode is not persistent and cannot retain a million-config catalog.
+Only mounted local POSIX filesystems are eligible. Set `mount` to an exact mountpoint to override selection; leave `directory=auto` for its private proxy-lab subdirectory. With no suitable local disk, the launcher selects volatile mode **only when there is enough RAM to hold the compact executable and a bounded catalog, after reserving resources for the router**. A small router that cannot fit even this envelope is not supported as a full checker; use a different host. Volatile mode is not persistent and cannot retain a million-config catalog.
 
 Storage budgets are calculated from available space with a reserve; explicit numeric settings are ceilings. Active catalog growth stops before the reserve is exhausted. The database has a page ceiling, and high-frequency job writes are grouped into transactions. Storage pressure may pause discovery and probes; previously published evidence expires normally.
 
 Do not switch a running service's storage. Stop first, back up data and upgrade the managed VPS publisher before enabling the catalog engine. Test sustained forwarding, RAM, disk exhaustion and unplug behavior on the physical device before enabling automatic startup. [Catalog architecture](continuous-catalog.md).
+
+The router-specific payload uses upstream Mihomo's `no_tailscale,no_zerotier,no_easytier` build tags; those three mesh protocols are excluded from new source snapshots on routers. Desktop ZIPs keep the full build. The new release publishes five additional gzip payloads with the existing signed APKs and verified SHA256SUMS. The full runtime still has a minimum RAM requirement; insufficient RAM can rule out local checking.

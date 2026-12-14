@@ -26,7 +26,7 @@ check_install(){
   apk info -L proxy-lab >/dev/null
   [ ! -e /usr/share/proxy-lab/proxy-lab.gz ] || fail "duplicate payload in package"
   mkdir -p /tmp/proxy-lab-smoke
-  /usr/libexec/proxy-lab-payload /tmp/proxy-lab-smoke/proxy-lab /usr/share/proxy-lab/payload.meta "/dist/proxy-lab-$version-linux-arm64.zip"
+  /usr/libexec/proxy-lab-payload /tmp/proxy-lab-smoke/proxy-lab /usr/share/proxy-lab/payload.meta "/dist/proxy-lab-$version-linux-arm64-router.gz"
   test -x /tmp/proxy-lab-smoke/proxy-lab
   /usr/libexec/proxy-lab-payload /tmp/proxy-lab-smoke/proxy-lab /usr/share/proxy-lab/payload.meta "/does-not-exist"
   rm -rf /tmp/proxy-lab-smoke

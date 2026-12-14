@@ -4,8 +4,8 @@ version="$(cat VERSION)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 install -d "$tmp/root/usr/share/proxy-lab" "$tmp/root/usr/libexec" "$tmp/root/etc/init.d"
-unzip -q "dist/proxy-lab-$version-$TARGET.zip" proxy-lab -d "$tmp"
-archive="dist/proxy-lab-$version-$TARGET.zip"
+archive="dist/proxy-lab-$version-$TARGET-router.gz"
+gzip -dc "$archive" > "$tmp/proxy-lab"
 # The package contains only the release identity and exact payload digests,
 # not a second compressed copy of the large Go executable.
 printf '%s %s %s %s %s %s\n' "$version" "$TARGET" "$(wc -c < "$archive")" "$(wc -c < "$tmp/proxy-lab")" "$(sha256sum "$archive" | cut -d ' ' -f1)" "$(sha256sum "$tmp/proxy-lab" | cut -d ' ' -f1)" > "$tmp/root/usr/share/proxy-lab/payload.meta"
@@ -35,7 +35,7 @@ docker run --rm --platform linux/amd64 \
     make_package() {
       apk mkpkg --info name:proxy-lab --info "version:$1" --info "arch:$2" \
         --info "description:BlackFire Proxy Lab checker" --info "license:GPL-3.0-or-later" \
-        --info "depends:ca-bundle firewall4 unzip uclient-fetch" --script post-install:/scripts/post-install \
+        --info "depends:ca-bundle firewall4 uclient-fetch" --script post-install:/scripts/post-install \
         --script post-upgrade:/scripts/post-upgrade --script pre-deinstall:/scripts/pre-deinstall \
         --files /staging --sign-key /work/key.pem --output "$3"
       apk --keys-dir /keys verify "$3"

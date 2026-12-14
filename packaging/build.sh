@@ -28,3 +28,9 @@ go build -tags="$tags" -mod=readonly -trimpath -buildvcs=false -ldflags="$ld" -o
 cp LICENSE NOTICE.md "$stage/"
 (cd "$stage"; zip -q "$OLDPWD/dist/proxy-lab-$version-$TARGET.zip" "$exe" LICENSE NOTICE.md)
 file "$stage/$exe"
+if [[ -n "${ROUTER_APK:-}" ]]; then
+  router_tags="$tags,no_tailscale,no_zerotier,no_easytier,router_lite"
+  go build -tags="$router_tags" -mod=readonly -trimpath -buildvcs=false -ldflags="$ld" -o "$stage/proxy-lab-router" .
+  gzip -n -c "$stage/proxy-lab-router" > "dist/proxy-lab-$version-$TARGET-router.gz"
+  printf '%s %s\n' "$(wc -c < "$stage/$exe")" "$(wc -c < "$stage/proxy-lab-router")" | tee "dist/router-size-$TARGET.txt"
+fi

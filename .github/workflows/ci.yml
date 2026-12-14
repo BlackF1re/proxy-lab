@@ -115,6 +115,7 @@ jobs:
           TARGET_OS: ${{ matrix.os }}
           TARGET_ARCH: ${{ matrix.arch }}
           TARGET_ARM: ${{ matrix.arm }}
+          ROUTER_APK: ${{ matrix.apk }}
           TOOLCHAIN: ${{ matrix.toolchain }}
           TOOLCHAIN_NAME: ${{ matrix.toolchain_name }}
           TOOLCHAIN_SHA: ${{ matrix.toolchain_sha }}
@@ -125,7 +126,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
           bash packaging/install-ci-qemu.sh qemu-user
-          "qemu-${TARGET_ARCH/mipsle/mipsel}" "dist/check-storage.test" -test.run 'TestLabStoreRecovery|TestLegacyImport'
+          "qemu-${TARGET_ARCH/mipsle/mipsel}" "dist/check-storage.test" -test.run 'TestLabStoreRecovery|TestLegacyImport|TestStorageBatch'
           rm dist/check-storage.test
       - name: Package OpenWrt APK
         if: matrix.apk != ''
@@ -151,7 +152,7 @@ jobs:
             sh /smoke-install.sh "$(cat VERSION)"
       - name: Remove temporary package test keys and fixtures
         if: matrix.apk != ''
-        run: rm -rf dist/.smoke dist/proxy-lab-test-*.pem
+        run: rm -rf dist/.smoke dist/proxy-lab-test-*.pem dist/router-size-*.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: proxy-lab-${{ matrix.target }}
