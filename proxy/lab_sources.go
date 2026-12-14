@@ -94,6 +94,8 @@ func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request
   if e:=validateSourceTransport(ctx,req.URL.String());e!=nil{return e}
   if len(via)>0&&via[len(via)-1].URL.Scheme=="https"&&req.URL.Scheme!="https"{return errSourceRedirect}
   req.Header.Del("Referer")
+  req.Header.Del("If-None-Match")
+  req.Header.Del("If-Modified-Since")
   return nil
  }
 }
@@ -115,7 +117,7 @@ func WithLabSourceFilter(ctx context.Context, due func(string) (bool, error)) co
 // including failed and empty sources. The callback owns no worker goroutines.
 type labSourceSnapshotKey struct{}
 
-func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any, string) error) context.Context {
+func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any, LabSourceVersion) error) context.Context {
 	return context.WithValue(ctx, labSourceSnapshotKey{}, record)
 }
 
@@ -133,4 +135,19 @@ type labSourceFingerprintKey struct{}
 // committed snapshot. Returning true bypasses decode and emits "unchanged".
 func WithLabSourceFingerprint(ctx context.Context, match func(string, string) (bool, error)) context.Context {
 	return context.WithValue(ctx, labSourceFingerprintKey{}, match)
+}
+
+
+// LabSourceVersion is committed with the parsed snapshot. HTTP validators
+// are only used for a single stable representation without redirects.
+type LabSourceVersion struct{
+	Hash string
+	ETag string
+	LastModified string
+}
+
+type labSourceValidatorsKey struct{}
+
+func WithLabSourceValidators(ctx context.Context,lookup func(string)(LabSourceVersion,error))context.Context{
+	return context.WithValue(ctx,labSourceValidatorsKey{},lookup)
 }

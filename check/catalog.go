@@ -49,6 +49,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		"CREATE TABLE IF NOT EXISTS catalog_sources(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, last_attempt INTEGER NOT NULL DEFAULT 0, last_success INTEGER, failures INTEGER NOT NULL DEFAULT 0, next_refresh INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,url))",
 		"CREATE INDEX IF NOT EXISTS catalog_source_due ON catalog_sources(scope,next_refresh,id)",
 		"CREATE TABLE IF NOT EXISTS catalog_source_versions(source_id INTEGER PRIMARY KEY, body_hash TEXT NOT NULL CHECK(length(body_hash)=64))",
+		"CREATE TABLE IF NOT EXISTS catalog_http_validators(source_id INTEGER PRIMARY KEY, etag TEXT NOT NULL, last_modified TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_schema(version INTEGER PRIMARY KEY CHECK(version=1))",
@@ -111,14 +112,34 @@ func (c *labCatalog) matchesBody(ctx context.Context, url, digest string) (bool,
 	return saved == digest,err
 }
 
+func(c *labCatalog) validators(ctx context.Context,url string)(proxyutils.LabSourceVersion,error){
+	var v proxyutils.LabSourceVersion
+	if c.control.ForceFull||config.GlobalConfig.SubUrlsGetUA=="random"{return v,nil}
+	err:=c.db.QueryRowContext(ctx,`SELECT v.body_hash,coalesce(h.etag,''),coalesce(h.last_modified,'') FROM catalog_sources s JOIN catalog_source_versions v ON v.source_id=s.id LEFT JOIN catalog_http_validators h ON h.source_id=s.id WHERE s.scope=? AND s.url=?`,c.scope,url).Scan(&v.Hash,&v.ETag,&v.LastModified)
+	if err==sql.ErrNoRows{return v,nil}
+	return v,err
+}
+
+func saveCatalogValidators(ctx context.Context,tx *sql.Tx,sid int64,v proxyutils.LabSourceVersion)error{
+	if v.Hash==""||(v.ETag==""&&v.LastModified==""){
+		_,err:=tx.ExecContext(ctx,"DELETE FROM catalog_http_validators WHERE source_id=?",sid)
+		return err
+	}
+	_,err:=tx.ExecContext(ctx,"INSERT INTO catalog_http_validators VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET etag=excluded.etag,last_modified=excluded.last_modified",sid,v.ETag,v.LastModified)
+	return err
+}
+
 // record commits a complete source snapshot atomically. Failed acquisition
 // advances retry metadata but cannot erase the last successful memberships.
 // The staging table is disk-backed by the store's temp_store=FILE setting.
 func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map[string]any, now time.Time, bodyHashes ...string) error {
-	var bodyHash string
-	if len(bodyHashes) != 0 {
-		bodyHash = bodyHashes[0]
-	}
+	var v proxyutils.LabSourceVersion
+	if len(bodyHashes) != 0 {v.Hash=bodyHashes[0]}
+	return c.recordVersion(ctx,url,status,nodes,now,v)
+}
+
+func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes []map[string]any,now time.Time,v proxyutils.LabSourceVersion)error{
+	bodyHash:=v.Hash
 	success := status == "ok" || status == "empty" || status == "cached" || status == "unchanged"
 	// Do not treat a malformed configuration as an authoritative deletion.
 	if success {
@@ -159,6 +180,7 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 		if bodyHash == "" || saved != bodyHash {
 			return fmt.Errorf("catalog snapshot version changed during acquisition")
 		}
+		if err:=saveCatalogValidators(ctx,tx,sid,v);err!=nil{return err}
 		next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 		if _, err := tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 			return err
@@ -213,6 +235,7 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 			return err
 		}
 	}
+	if err:=saveCatalogValidators(ctx,tx,sid,v);err!=nil{return err}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 	if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 		return err
@@ -265,9 +288,10 @@ func (catalog *labCatalog) refresh(ctx context.Context) error {
 	ctx = proxyutils.WithLabSourceFingerprint(ctx,func(url,digest string)(bool,error){
 		return catalog.matchesBody(ctx,url,digest)
 	})
+	ctx=proxyutils.WithLabSourceValidators(ctx,func(url string)(proxyutils.LabSourceVersion,error){return catalog.validators(ctx,url)})
 	processed := 0
-	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any,bodyHash string) error {
-		if err := catalog.record(ctx,url,status,nodes,time.Now(),bodyHash); err != nil {
+	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any,v proxyutils.LabSourceVersion) error {
+		if err := catalog.recordVersion(ctx,url,status,nodes,time.Now(),v); err != nil {
 			return err
 		}
 		processed++

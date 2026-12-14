@@ -105,3 +105,24 @@ func TestCatalogBodyVersion(t *testing.T) {
 	match, err = catalog.matchesBody(ctx,"a",hash)
 	if err != nil || match { t.Fatal("stale digest",match,err) }
 }
+
+
+func TestCatalogValidatorsCommitWithSnapshot(t *testing.T){
+	ctx:=context.Background()
+	control:=&LabControl{NetworkID:"validators",SourceRefreshMinutes:180,SourceRetryMinutes:15,SourceRetryMaxMinutes:60}
+	store,err:=openLabStore(t.TempDir(),control,"test")
+	if err!=nil{t.Fatal(err)}
+	defer store.close()
+	c,err:=openLabCatalog(store,control)
+	if err!=nil{t.Fatal(err)}
+	now:=time.Now()
+	v:=proxyutils.LabSourceVersion{Hash:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",ETag:`"v1"`}
+	node:=map[string]any{"server":"example.org","type":"ss"}
+	if err:=c.recordVersion(ctx,"a","ok",[]map[string]any{node},now,v);err!=nil{t.Fatal(err)}
+	if err:=c.recordVersion(ctx,"a","download_failed",nil,now,proxyutils.LabSourceVersion{ETag:"bad"});err!=nil{t.Fatal(err)}
+	got,err:=c.validators(ctx,"a")
+	if err!=nil||got!=v{t.Fatal(got,err)}
+	if err:=c.recordVersion(ctx,"a","unchanged",nil,now,v);err!=nil{t.Fatal(err)}
+	var n int
+	if err:=store.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n);err!=nil||n!=1{t.Fatal(n,err)}
+}
