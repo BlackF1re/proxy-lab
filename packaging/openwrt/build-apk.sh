@@ -5,11 +5,13 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 install -d "$tmp/root/usr/share/proxy-lab" "$tmp/root/usr/libexec" "$tmp/root/etc/init.d"
 unzip -q "dist/proxy-lab-$version-$TARGET.zip" proxy-lab -d "$tmp"
-gzip -n -c "$tmp/proxy-lab" > "$tmp/root/usr/share/proxy-lab/proxy-lab.gz"
-sha256sum "$tmp/proxy-lab" | cut -d ' ' -f1 > "$tmp/root/usr/share/proxy-lab/binary.sha256"
+archive="dist/proxy-lab-$version-$TARGET.zip"
+# The package contains only the release identity and exact payload digests,
+# not a second compressed copy of the large Go executable.
+printf '%s %s %s %s %s %s\n' "$version" "$TARGET" "$(wc -c < "$archive")" "$(wc -c < "$tmp/proxy-lab")" "$(sha256sum "$archive" | cut -d ' ' -f1)" "$(sha256sum "$tmp/proxy-lab" | cut -d ' ' -f1)" > "$tmp/root/usr/share/proxy-lab/payload.meta"
 install -m0644 LICENSE NOTICE.md "$tmp/root/usr/share/proxy-lab/"
 install -m0755 packaging/openwrt/proxy-lab.init "$tmp/root/etc/init.d/proxy-lab"
-install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard packaging/openwrt/proxy-lab-setup packaging/openwrt/proxy-lab-resources "$tmp/root/usr/libexec/"
+install -m0755 packaging/openwrt/proxy-lab-launch packaging/openwrt/proxy-lab-guard packaging/openwrt/proxy-lab-setup packaging/openwrt/proxy-lab-resources packaging/openwrt/proxy-lab-storage packaging/openwrt/proxy-lab-payload "$tmp/root/usr/libexec/"
 install -m0644 packaging/openwrt/settings "$tmp/root/usr/share/proxy-lab/settings"
 # Build a tiny privilege-drop trampoline separately from the checker.
 export CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH"
@@ -33,7 +35,7 @@ docker run --rm --platform linux/amd64 \
     make_package() {
       apk mkpkg --info name:proxy-lab --info "version:$1" --info "arch:$2" \
         --info "description:BlackFire Proxy Lab checker" --info "license:GPL-3.0-or-later" \
-        --info "depends:ca-bundle firewall4" --script post-install:/scripts/post-install \
+        --info "depends:ca-bundle firewall4 unzip uclient-fetch" --script post-install:/scripts/post-install \
         --script post-upgrade:/scripts/post-upgrade --script pre-deinstall:/scripts/pre-deinstall \
         --files /staging --sign-key /work/key.pem --output "$3"
       apk --keys-dir /keys verify "$3"

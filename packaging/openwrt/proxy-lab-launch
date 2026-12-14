@@ -2,8 +2,8 @@
 set -eu
 umask 077
 fail(){ echo "proxy-lab: $*" >&2; exit 1; }
-mount="$(uci -q get proxy-lab.main.mount)"
-root="$(uci -q get proxy-lab.main.directory)"
+requested_mount="$(uci -q get proxy-lab.main.mount || echo auto)"
+requested_root="$(uci -q get proxy-lab.main.directory || echo auto)"
 engine="$(uci -q get proxy-lab.main.engine || echo round)"
 mem="$(uci -q get proxy-lab.main.memory_mib || echo auto)"
 workers="$(uci -q get proxy-lab.main.workers || echo 4)"
@@ -18,39 +18,118 @@ limits="$(/usr/libexec/proxy-lab-resources "$mem" "$cpu_ceiling" "$cpu_initial")
 set -- $limits
 mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
 echo "proxy-lab: memory cap $mem MiB; CPU ceiling $cpu_ceiling%; initial $cpu_initial%; CPUs $cpus" >&2
-storage="$(uci -q get proxy-lab.main.catalog_max_mib || echo 8192)"
+storage_requested="$(uci -q get proxy-lab.main.catalog_max_mib || echo auto)"
 quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 2048)"
 quality_refresh="$(uci -q get proxy-lab.main.quality_refresh_minutes || echo 360)"
 health="$(uci -q get proxy-lab.main.health_url || echo https://example.com/)"
 case "$engine" in round|catalog) ;; *) fail "invalid engine";; esac
-case "$mount" in /*) ;; *) fail "invalid mount";; esac
-case "$root" in "$mount"/*) ;; *) fail "directory must be on configured mount";; esac
 case "$mem:$workers" in *[!0-9:]*) fail "invalid limits";; esac
-test "$mem" -ge 64 && test "$mem" -le 2048 || fail "memory limit outside 64–2048 MiB"
-test "$workers" -ge 1 && test "$workers" -le 16 || fail "workers outside 1–16"
-awk -v m="$mount" '$2==m && ($3=="ext4" || $3=="f2fs" || $3=="btrfs" || $3=="xfs") {ok=1} END{exit !ok}' /proc/mounts || fail "persistent mount not ready"
+test "$mem" -ge 64 && test "$mem" -le 2048 || fail "invalid memory limit"
+test "$workers" -ge 1 && test "$workers" -le 16 || fail "invalid worker limit"
 test "$(id -u proxylab)" = 998 && test "$(id -g proxylab)" = 998 || fail "dedicated account required"
-[ -e "$root" ] || mkdir -m0755 "$root"
-test "$(find "$root" -maxdepth 0 -type d -user 0 -perm 0755 -print)" = "$root" || fail "unsafe root"
-state="$root/state"
-bin="$root/package/proxy-lab"
-payload=/usr/share/proxy-lab
-mkdir -p "$root/package"
-test "$(find "$root/package" -maxdepth 0 -type d -user 0 -print)" = "$root/package" || fail "unsafe package directory"
-chmod 0755 "$root/package"
-digest="$(cat "$payload/binary.sha256")"
-if [ ! -f "$bin" ] || ! printf '%s  %s\n' "$digest" "$bin" | sha256sum -c -s; then
- pending="$(mktemp "$root/package/.binary.XXXXXX")"
- trap 'rm -f "$pending"' EXIT
- gzip -dc "$payload/proxy-lab.gz" > "$pending"
- printf '%s  %s\n' "$digest" "$pending" | sha256sum -c -s || fail "binary integrity failure"
- chmod 0755 "$pending"; mv -f "$pending" "$bin"
+plan="$(/usr/libexec/proxy-lab-storage "$requested_mount")" || fail "storage selection failed"
+set -- $plan
+mode="$1"; mount="$2"; free="$3"; reserve="$4"; batch="$5"
+# Bounded tmpfs on every device. No writes of telemetry or transient state
+# to the system overlay. Reserve memory for both routing and the checker.
+total="$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)"
+available="$(awk '/^MemAvailable:/{printf "%d",$2/1024}' /proc/meminfo)"
+ramreserve=$((total/8)); [ "$ramreserve" -ge 32 ] || ramreserve=32
+runtime_cap=$((available-ramreserve-64))
+if [ "$mode" != volatile ] && [ "$runtime_cap" -gt 32 ]; then runtime_cap=32; fi
+[ "$runtime_cap" -le 512 ] || runtime_cap=512
+[ "$runtime_cap" -ge 12 ] || fail "insufficient RAM for bounded runtime storage"
+runtime=/tmp/proxy-lab-runtime
+# Reuse only a root-owned tmpfs created by this service. Keep the existing
+# data on restart; do not silently remount over an unknown directory.
+[ ! -L "$runtime" ] || fail "unsafe runtime path"
+if [ ! -d "$runtime" ]; then mkdir -m0755 "$runtime"; fi
+[ "$(find "$runtime" -maxdepth 0 -type d -user 0 -perm 0755 -print)" = "$runtime" ] || fail "unsafe runtime directory"
+if awk -v p="$runtime" '$2==p{found=1} END{exit !found}' /proc/mounts; then
+ awk -v p="$runtime" '$2==p&&$1=="proxy-lab-runtime"&&$3=="tmpfs"{ok=1} END{exit !ok}' /proc/mounts || fail "unexpected runtime mount"
+else
+ mount -t tmpfs -o "size=${runtime_cap}m,mode=0755,nosuid,nodev" proxy-lab-runtime "$runtime" || fail "cannot create bounded runtime tmpfs"
 fi
-if [ ! -e "$state" ]; then
- mkdir -m0700 "$state" "$state/tmp"
+# A private bind mount pins the selected backing filesystem. If the
+# removable mount disappears, subsequent path lookups cannot fall through
+# into the router overlay. Never create a persistent directory on fallback.
+anchor="$runtime/disk"
+if awk -v p="$anchor" '$2==p{ok=1} END{exit !ok}' /proc/mounts; then
+ umount "$anchor" || fail "previous data mount still in use"
+fi
+mount_id=""
+if [ "$mode" = volatile ]; then
+ [ "$requested_root" = auto ] || fail "volatile mode requires directory=auto"
+ root="$runtime/volatile"
+else
+ if [ "$requested_root" = auto ]; then root="${mount%/}/proxy-lab"; else root="$requested_root"; fi
+ case "$root" in "${mount%/}/"*) ;; *) fail "data directory must be below selected mount";; esac
+ case "$root" in *[!a-zA-Z0-9/_.-]*|*/../*|*/..|*/./*|*/.|*//*) fail "unsafe data path";; esac
+ [ "$(readlink -f "${root%/*}")" = "${root%/*}" ] || fail "unsafe parent directory"
+ mount_id="$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)"
+ [ -n "$mount_id" ] || fail "selected mount disappeared"
+fi
+[ ! -L "$root" ] || fail "unsafe data directory"
+[ -e "$root" ] || mkdir -m0755 "$root"
+[ "$(find "$root" -maxdepth 0 -type d -user 0 -perm 0755 -print)" = "$root" ] || fail "unsafe data directory owner"
+if [ "$mode" != volatile ]; then
+ [ ! -L "$anchor" ] || fail "unsafe bind target"
+ mkdir -p "$anchor"
+ [ "$(find "$anchor" -maxdepth 0 -type d -user 0 -print)" = "$anchor" ] || fail "unsafe bind target owner"
+ mount --bind "$root" "$anchor" || fail "cannot pin selected filesystem"
+ [ "$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)" = "$mount_id" ] || fail "storage changed during startup"
+ root="$anchor"
+fi
+state="$root/state"
+pkg="$root/package"
+[ ! -L "$pkg" ] || fail "unsafe package path"
+mkdir -p "$pkg"
+[ "$(find "$pkg" -maxdepth 0 -type d -user 0 -print)" = "$pkg" ] || fail "unsafe package directory"
+chmod 0755 "$pkg"
+bin="$pkg/proxy-lab"
+# Download only the release whose hash is contained in the signed APK.
+# In volatile mode the bounded tmpfs provides a second hard storage limit.
+PROXY_LAB_PAYLOAD_RESERVE_BYTES="$((reserve*1048576))" /usr/libexec/proxy-lab-payload "$bin" || fail "payload unavailable or insufficient capacity"
+# Recalculate after payload materialization: a RAM-backed executable is
+# real memory consumption, even if charged outside the checker cgroup.
+limits="$(/usr/libexec/proxy-lab-resources "$(uci -q get proxy-lab.main.memory_mib || echo auto)" "$cpu_ceiling" "$cpu_initial")" || fail "insufficient memory after payload staging"
+set -- $limits
+mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
+free="$(df -Pk "$root" | awk 'END{printf "%d",$4/1024}')"
+storage=$(( (free-reserve)/2 ))
+[ "$storage" -le 8192 ] || storage=8192
+if [ "$mode" = flash ] && [ "$storage" -gt 128 ]; then storage=128; fi
+if [ "$mode" = volatile ] && [ "$storage" -gt 32 ]; then storage=32; fi
+# Clamp an existing numeric ceiling; do not allocate to fill the disk.
+if [ "$storage_requested" != auto ]; then
+ case "$storage_requested" in ''|*[!0-9]*) fail "invalid catalog ceiling";; esac
+ [ "$storage" -le "$storage_requested" ] || storage="$storage_requested"
+fi
+[ "$storage" -ge 8 ] || fail "insufficient storage for bounded catalog after payload staging"
+echo "proxy-lab: storage $mode, catalog cap $storage MiB, reserve $reserve MiB, batch $batch ms" >&2
+configdir=/etc/proxy-lab
+[ ! -L "$configdir" ] || fail "unsafe configuration directory"
+if [ ! -e "$configdir" ]; then mkdir -m0700 "$configdir"; chown 998:998 "$configdir"; fi
+[ "$(find "$configdir" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$configdir" ] || fail "unsafe configuration owner"
+# Preserve pre-0.3 settings from the existing data directory on first
+# migration only. Never move or delete the original state.
+if [ -d "$state" ] && [ ! -L "$state" ]; then
+ for name in config.yaml lab-control.json quality.json; do
+  if [ ! -e "$configdir/$name" ] && [ -f "$state/$name" ] && [ ! -L "$state/$name" ]; then
+   cp "$state/$name" "$configdir/$name"
+   chmod 0600 "$configdir/$name"; chown 998:998 "$configdir/$name"
+  fi
+ done
+fi
+if [ ! -e "$state" ]; then mkdir -m0700 "$state"; chown 998:998 "$state"; fi
+[ "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" ] || fail "unsafe state directory"
+hot="$runtime/hot"
+if [ ! -e "$hot" ]; then mkdir -m0700 "$hot"; chown 998:998 "$hot"; fi
+[ "$(find "$hot" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$hot" ] || fail "unsafe transient state directory"
+if [ ! -e "$configdir/config.yaml" ]; then
  key="$(hexdump -n 32 -ve '1/1 "%02x"' /dev/urandom)"
  test "${#key}" = 64 || fail "could not generate key"
- cat > "$state/config.yaml" <<EOF
+ cat > "$configdir/config.yaml" <<EOF
 listen-port: "127.0.0.1:18299"
 enable-web-ui: true
 api-key: "$key"
@@ -62,13 +141,14 @@ sub-urls-timeout: 30
 timeout: 8000
 alive-test-url: "https://cp.cloudflare.com/generate_204"
 save-method: local
-output-dir: "$state/output"
+output-dir: "$hot/output"
 sub-urls: []
 sub-urls-remote: []
 dns:
   enable: false
 EOF
- chown -R proxylab:proxylab "$state"
+ chmod 0600 "$configdir/config.yaml"
+ chown 998:998 "$configdir/config.yaml"
 fi
 test "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" || fail "unsafe state directory"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
@@ -111,5 +191,5 @@ test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.s
 /usr/libexec/proxy-lab-guard
 cd "$state"
 echo 0 > "$process_group/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" TMPDIR="$state/tmp" LOG_LEVEL=info \
- nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$state/config.yaml"
+exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE="$mode" PROXY_LAB_STORAGE_RESERVE_MIB="$reserve" PROXY_LAB_WRITE_BATCH_MS="$batch" PROXY_LAB_STORAGE_MOUNT="$mount" PROXY_LAB_STORAGE_MOUNT_ID="$mount_id" SUB_CHECK_AUDIT_DIR="$state/reports" SUB_CHECK_CONTROL_FILE="$configdir/lab-control.json" SUB_CHECK_QUALITY_FILE="$configdir/quality.json" PROXY_LAB_CACHE_DIR="$hot/cache" PROXY_LAB_OUTPUT_DIR="$hot/output" PROXY_LAB_STATUS_FILE="$hot/catalog-status.json" TMPDIR="$hot" LOG_LEVEL=info \
+ nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$configdir/config.yaml"

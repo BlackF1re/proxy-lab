@@ -1,0 +1,40 @@
+#!/bin/sh
+# The signed APK supplies the exact archive and executable digests.
+# No unsigned/latest download, no execution before both checks, no
+# executable copy in the package overlay. Optional local archive is for
+# offline staging/CI and must pass exactly the same checks.
+set -eu
+umask 077
+dest="${1:?destination required}"
+meta="${2:-/usr/share/proxy-lab/payload.meta}"
+local_archive="${3:-}"
+fail(){ echo "proxy-lab payload: $*" >&2; exit 1; }
+read -r version target zsize bsize zhash bhash < "$meta"
+case "$version" in ''|*[!0-9.]*) fail "invalid version";; esac
+case "$target" in linux-amd64|linux-arm64|linux-armv7|linux-mipsle|linux-mips) ;; *) fail "invalid target";; esac
+for n in "$zsize" "$bsize"; do case "$n" in ''|*[!0-9]*) fail "invalid size";; esac; [ "$n" -gt 0 ] && [ "$n" -le 268435456 ] || fail "invalid size"; done
+for h in "$zhash" "$bhash"; do case "$h" in *[!0-9a-f]*) fail "invalid digest";; esac; [ "${#h}" = 64 ] || fail "invalid digest"; done
+verified(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -eq "$2" ] && printf '%s  %s\n' "$3" "$1" | sha256sum -c -s; }
+if verified "$dest" "$bsize" "$bhash"; then exit 0; fi
+dir="${dest%/*}"
+[ -d "$dir" ] && [ ! -L "$dir" ] || fail "missing safe package directory"
+free="$(df -Pk "$dir" | awk 'END{printf "%.0f",$4*1024}')"
+reserve="${PROXY_LAB_PAYLOAD_RESERVE_BYTES:-8388608}"
+case "$reserve" in ''|*[!0-9]*) fail "invalid reserve";; esac
+[ "$free" -ge "$((zsize+bsize+reserve))" ] || fail "not enough space for verified payload staging (archive + binary + reserve)"
+archive="$(mktemp "$dir/.download.XXXXXX")"
+pending="$(mktemp "$dir/.binary.XXXXXX")"
+trap 'rm -f "$archive" "$pending"' EXIT
+if [ -n "$local_archive" ]; then
+ head -c "$((zsize+1))" "$local_archive" > "$archive"
+else
+ url="https://github.com/BlackF1re/proxy-lab/releases/download/v$version/proxy-lab-$version-$target.zip"
+ # Bound the amount stored even if a server sends an unexpected response.
+ # The exact expected length and signed-package digest are checked below.
+ uclient-fetch --timeout=20 --tries=2 -O - "$url" | head -c "$((zsize+1))" > "$archive"
+fi
+verified "$archive" "$zsize" "$zhash" || fail "archive verification failed"
+unzip -p "$archive" proxy-lab | head -c "$((bsize+1))" > "$pending"
+verified "$pending" "$bsize" "$bhash" || fail "binary verification failed"
+chmod 0755 "$pending"
+mv -f "$pending" "$dest"
