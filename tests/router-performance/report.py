@@ -36,9 +36,9 @@ def evaluate(r):
         reasons.append("missing controller telemetry")
     elif busy>=light or recovery<=busy:
         reasons.append("controller did not yield and recover")
-    if r.get("target_max",0)>r["cpu_ceiling"]:
+    if (r.get("target_max") or 0)>r["cpu_ceiling"]:
         reasons.append("controller exceeded ceiling")
-    if r.get("requested_cpu")=="auto" and r.get("target_max",0)<=r.get("initial_cpu_percent",100):
+    if r.get("requested_cpu")=="auto" and (r.get("target_max") or 0)<=r.get("initial_cpu_percent",100):
         reasons.append("automatic controller never increased")
     if r.get("requested_memory")=="auto":
         actual=r.get("actual_ram_mib")
@@ -46,8 +46,19 @@ def evaluate(r):
             reasons.append("guest RAM configuration not verified")
         elif r["memory_limit_mib"]>actual/2:
             reasons.append("automatic memory envelope unsafe")
+    if r.get("memory_stress_mib",0)<16:
+        reasons.append("memory pressure phase missing")
+    before,during,after=(r.get("go_recovery_last"),r.get("go_memory_min"),r.get("go_memory-recovery_max"))
+    if any(v is None for v in (before,during,after)):
+        reasons.append("missing memory controller telemetry")
+    elif during>before+1 or after<during:
+        reasons.append("memory target did not adapt safely")
+    # If the pre-pressure Go budget is already at the 32 MiB floor,
+    # reducing it further would be unsafe. Otherwise observe the response.
+    elif before>48 and during>=before:
+        reasons.append("memory target did not decrease under stress")
     routes = r.get("routes", {})
-    for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light")):
+    for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light"), ("memory", "baseline-light"), ("memory-recovery", "baseline-light")):
         a, b = routes.get(phase, {}), routes.get(baseline, {})
         if not a.get("iperf_ok") or not b.get("iperf_ok") or not b.get("mbps") or b.get("p95_ms") is None or a.get("p95_ms") is None:
             reasons.append(phase + ": missing route measurements")
@@ -100,6 +111,11 @@ def main():
                   "|---|---:|---:|---|---:|---:|---|"])
     for r in rows:
         lines.append(f"| {r.get('guest_ram_mib','—')} / {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {fmt(r.get('warmup_seconds'),0)} | {r.get('configs','—')} | {r.get('checked_good','—')} / {r.get('checked_poor','—')} / {r.get('checked_dead','—')} | {r.get('quality_good','—')} | {r.get('published','—')} | {r.get('source_status','—')} |")
+    lines.extend(["","## Adaptive memory response","",
+                  "| Guest RAM / CPU / cap | Stress allocation MiB | Go budget before / minimum under pressure / recovery maximum MiB |",
+                  "|---|---:|---|"])
+    for r in rows:
+        lines.append(f"| {r.get('guest_ram_mib','—')} / {r['cpu_ceiling']}% / {r['memory_limit_mib']} | {r.get('memory_stress_mib','—')} | {fmt(r.get('go_recovery_last'))} / {fmt(r.get('go_memory_min'))} / {fmt(r.get('go_memory-recovery_max'))} |")
     lines.extend(["","## Forwarded traffic","",
                   "| Guest RAM / CPU / cap | Phase | p95 / p99 ms | ICMP loss % | UDP Mbps | UDP loss % |",
                   "|---|---|---:|---:|---:|---:|"])

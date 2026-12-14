@@ -48,6 +48,9 @@ func TestRouterPerformance(t *testing.T){
  t.Setenv("SUB_CHECK_CONTROL_FILE",path)
  ctx,cancel:=context.WithTimeout(t.Context(),time.Duration(seconds)*time.Second)
  defer cancel()
+ ctx=context.WithValue(ctx,catalogGovernorObserverKey{},func(s catalogGovernorSample){
+  fmt.Printf("BENCH_GOVERNOR %d %d %d %d %d %d\n",time.Now().Unix(),s.cpu,s.memory,s.probes,s.quality,s.available)
+ })
  started:=time.Now()
  var published atomic.Int64
  // A bounded watchdog prevents an empty catalog from masquerading as

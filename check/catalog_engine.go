@@ -56,6 +56,7 @@ type catalogRuntime struct{
 	memoryConfigured int64
 	memoryTarget atomic.Int64
 	memoryTick int
+	observer func(catalogGovernorSample)
 	criticalPressure atomic.Bool
 	criticalMemory atomic.Bool
 	probeCancels map[int]context.CancelFunc
@@ -282,6 +283,14 @@ func(r *catalogRuntime) seedLoop(ctx context.Context){
 
 // Static profile ceilings are never raised. Under Go memory pressure stop
 // admitting quality work and reduce primary work; increase with hysteresis.
+// Optional in-process observation used by the integration benchmark. No
+// extra production file writes or endpoint are needed at two-second cadence.
+type catalogGovernorObserverKey struct{}
+type catalogGovernorSample struct{
+ cpu,probes,quality int
+ memory,available int64
+}
+
 func(r *catalogRuntime) adapt(){
  var m runtime.MemStats
  runtime.ReadMemStats(&m)
@@ -329,15 +338,21 @@ func(r *catalogRuntime) adapt(){
  r.qualityLimit.Store(int32(qualityLimit))
  if d.critical||d.cpuPressure||d.memoryPressure||d.ioPressure||busy{r.cancelQuality()}
  if d.critical{r.cancelCritical()}
+ softCeiling:=r.memoryConfigured
+ if s.memoryCeiling>0{softCeiling=catalogSoftEnvelope(softCeiling,s.memoryCeiling)}
+ if softCeiling>0&&limit>softCeiling{
+  debug.SetMemoryLimit(softCeiling);limit=softCeiling;r.memoryTarget.Store(limit)
+ }
  r.memoryTick++
  if r.memoryTick>=5{
   r.memoryTick=0
   live:=int64(m.HeapAlloc+m.StackInuse+m.MSpanInuse+m.MCacheInuse+m.GCSys+m.OtherSys)
-  next:=nextRouterMemoryLimit(r.memoryConfigured,limit,live,s,!d.memoryPressure&&!d.critical&&s.memoryPSI<1)
+  next:=nextRouterMemoryLimit(softCeiling,limit,live,s,!d.memoryPressure&&!d.critical&&s.memoryPSI<1)
   if next>0&&next!=limit{debug.SetMemoryLimit(next)}
   if next==math.MaxInt64{next=-1}
   r.memoryTarget.Store(next)
  }
+ if r.observer!=nil{r.observer(catalogGovernorSample{d.cpuTarget,int(r.probeLimit.Load()),int(r.qualityLimit.Load()),r.memoryTarget.Load(),s.available})}
 }
 
 func(r *catalogRuntime) governorLoop(ctx context.Context){
@@ -441,6 +456,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	if err!=nil{return err}
 	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
 	r.health.catalog=c
+	r.observer,_=parent.Value(catalogGovernorObserverKey{}).(func(catalogGovernorSample))
 	r.forwardThreshold=catalogForwardThreshold()
 	r.memoryConfigured=softCeiling
 	memoryTarget:=debug.SetMemoryLimit(-1)

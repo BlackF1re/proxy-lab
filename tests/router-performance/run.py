@@ -12,7 +12,7 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-PHASES = ("baseline-light", "baseline-busy", "light", "busy", "recovery")
+PHASES = ("baseline-light", "baseline-busy", "light", "busy", "recovery", "memory", "memory-recovery")
 PREFIX = "https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/openwrt-25.12.6-malta-le-"
 FILES = {
     "vmlinux.elf": "865d6e9054635ccd92c56c736f5d4fcd837988411f490060752f8cb0d106105c",
@@ -248,6 +248,21 @@ def run(args, work, out, summary):
                 summary["target_" + phase] = statistics.median(selected) if selected else None
                 summary["target_"+phase+"_max"] = max(selected,default=None)
                 summary["target_"+phase+"_min"] = min(selected,default=None)
+            telemetry = [list(map(int,m.groups())) for m in re.finditer(
+                r"BENCH_GOVERNOR (\d+) (\d+) (-?\d+) (\d+) (\d+) (-?\d+)",text)]
+            with (out/"governor.csv").open("w",newline="") as f:
+                writer=csv.writer(f)
+                writer.writerow(("time","cpu_target","go_memory_target","probe_workers","quality_workers","available"))
+                writer.writerows(telemetry)
+            for phase in ("recovery","memory","memory-recovery"):
+                timestamps=[r["time"] for r in active if r["phase"]==phase]
+                selected=[t[2]/2**20 for t in telemetry if timestamps and min(timestamps)<=t[0]<=max(timestamps) and t[2]>0]
+                summary["go_"+phase+"_first"]=selected[0] if selected else None
+                summary["go_"+phase+"_min"]=min(selected,default=None)
+                summary["go_"+phase+"_max"]=max(selected,default=None)
+                summary["go_"+phase+"_last"]=selected[-1] if selected else None
+            stress=re.findall(r"BENCH_MEMORY_STRESS (\d+)",text)
+            summary["memory_stress_mib"]=int(stress[-1]) if stress else 0
             failure = re.findall(r"BENCH_CASE_FAILED ([^\r\n]+)", text)
             if failure:
                 summary["case_failure"] = ", ".join(failure)

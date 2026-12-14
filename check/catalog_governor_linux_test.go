@@ -24,3 +24,10 @@ func TestCatalogCgroupPath(t *testing.T){
  if got:=catalogCgroupPath("0::/\n");got!="/sys/fs/cgroup"{t.Fatal(got)}
  if got:=catalogCgroupPath("0::/../unsafe\n");got!=""{t.Fatal(got)}
 }
+
+func TestCatalogFractionalCPUQuota(t *testing.T){
+ for _,v:=range []struct{raw string;want float64}{{"50000 100000",.5},{"250000 100000",2.5},{"max 100000",-1},{"bad",-1},{"0 100000",-1}}{
+  if got:=parseCatalogCPUCapacity(v.raw);got!=v.want{t.Fatal(v,got)}
+ }
+ if n,ok:=parseCatalogCPUUsage("usage_usec 12345\nuser_usec 333\n");!ok||n!=12345{t.Fatal(n,ok)}
+}

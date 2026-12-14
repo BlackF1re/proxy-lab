@@ -17,6 +17,23 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	r.signals.available,r.signals.total=-1,-1
 	r.signals.cpuPSI,r.signals.memoryPSI,r.signals.ioPSI,r.signals.softIRQ=-1,-1,-1,-1
 	r.signals.networkCongested=false
+	r.signals.externalKnown=false
+	r.signals.memoryCeiling=-1
+	dirs:=catalogCgroupDirectories()
+	r.capacity=float64(catalogCPUCores())
+	// The launcher's dynamic child quota is measured against device CPUs,
+	// not fed back as a new capacity. A foreign/container quota is different:
+	// it defines the actual CPU capacity available to the process.
+	limitingGroup:=""
+	if os.Getenv("PROXY_LAB_CPU_MANAGED")!="1"{
+		for _,dir:=range dirs{
+			if raw,e:=os.ReadFile(filepath.Join(dir,"cpu.max"));e==nil{
+				if n:=parseCatalogCPUCapacity(string(raw));n>0&&n<=r.capacity{
+					r.capacity=n;limitingGroup=dir
+				}
+			}
+		}
+	}
 	r.signals.forwardPPS=-1
 	if raw,err:=os.ReadFile("/proc/net/snmp");err==nil{
 		count,ok:=parseRouterForward(string(raw))
@@ -69,12 +86,38 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 			if r.total>0&&total>r.total&&idle>=r.idle&&idle-r.idle<=total-r.total{host=1-float64(idle-r.idle)/float64(total-r.total)}
 			r.signals.softIRQ=-1
 			if r.total>0&&total>r.total&&soft>=r.softIRQ{r.signals.softIRQ=float64(soft-r.softIRQ)/float64(total-r.total)}
+			if cpu>=0&&host>=0{
+				// /proc/stat counts host CPUs; processCPU may instead be
+				// normalized to a fractional container capacity.
+				hostCores:=0
+				for _,line:=range strings.Split(string(raw),"\n"){
+					if len(line)>3&&strings.HasPrefix(line,"cpu")&&line[3]>='0'&&line[3]<='9'{hostCores++}
+				}
+				r.signals.externalCPU=max(0.,host-cpu*min(1.,r.capacity/float64(max(1,hostCores))))
+				r.signals.externalKnown=true
+			}
 			r.total,r.idle,r.softIRQ=total,idle,soft
 		}
 	}
 	// CPU quota saturation is visible even when actual usage cannot exceed
 	// its cap. Avoid growing the worker pool into sustained throttling.
-	dirs:=catalogCgroupDirectories()
+	if limitingGroup!=""{
+		if raw,e:=os.ReadFile(filepath.Join(limitingGroup,"cpu.stat"));e==nil{
+			if usage,ok:=parseCatalogCPUUsage(string(raw));ok{
+				now:=time.Now()
+				if r.groupCPUPath==limitingGroup&&!r.groupCPUTime.IsZero()&&usage>=r.groupCPUUsage&&now.After(r.groupCPUTime){
+					groupLoad:=min(1.,float64(usage-r.groupCPUUsage)/1e6/now.Sub(r.groupCPUTime).Seconds()/r.capacity)
+					host=max(host,groupLoad)
+					if cpu>=0{
+						external:=max(0.,groupLoad-cpu)
+						if r.signals.externalKnown{external=max(external,r.signals.externalCPU)}
+						r.signals.externalCPU=external;r.signals.externalKnown=true
+					}
+				}
+				r.groupCPUPath,r.groupCPUUsage,r.groupCPUTime=limitingGroup,usage,now
+			}
+		}
+	}
 	statPath:=""
 	if len(dirs)>0{statPath=filepath.Join(dirs[0],"cpu.stat")}
 	if raw,err:=os.ReadFile(statPath);err==nil{
@@ -104,6 +147,7 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 		limit:=readCatalogLimit(filepath.Join(dir,"memory.max"))
 		current:=readCatalogLimit(filepath.Join(dir,"memory.current"))
 		if limit<=0||current<0{continue}
+		if r.signals.memoryCeiling<0||limit<r.signals.memoryCeiling{r.signals.memoryCeiling=limit}
 		if stats,err:=os.ReadFile(filepath.Join(dir,"memory.stat"));err==nil{
 			for _,line:=range strings.Split(string(stats),"\n"){
 				parts:=strings.Fields(line)
@@ -248,4 +292,22 @@ func platformCatalogAvailableMemory()(int64,int64){
  if e!=nil{return -1,-1}
  available,total:=parseRouterMeminfo(string(raw))
  return available,total
+}
+
+func parseCatalogCPUCapacity(raw string)float64{
+ fields:=strings.Fields(raw)
+ if len(fields)!=2{return -1}
+ quota,e:=strconv.ParseFloat(fields[0],64)
+ period,f:=strconv.ParseFloat(fields[1],64)
+ if e!=nil||f!=nil||quota<=0||period<=0{return -1}
+ return quota/period
+}
+func parseCatalogCPUUsage(raw string)(uint64,bool){
+ for _,line:=range strings.Split(raw,"\n"){
+  fields:=strings.Fields(line)
+  if len(fields)==2&&fields[0]=="usage_usec"{
+   n,e:=strconv.ParseUint(fields[1],10,64);return n,e==nil
+  }
+ }
+ return 0,false
 }

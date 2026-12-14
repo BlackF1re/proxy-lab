@@ -82,6 +82,19 @@ phase(){
  if [ "$busy" = 1 ]; then
   dd if=/dev/zero of=/tmp/bench-pressure bs=1048576 count=24 2>/dev/null
   yes >/dev/null & stresspid=$!
+ elif [ "$busy" = 2 ]; then
+  # Allocate only reclaimable fixture-owned tmpfs bytes, below the
+  # available headroom and filesystem limit. Never run the host out of RAM.
+  total=$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)
+  avail=$(awk '/^MemAvailable:/{printf "%d",$2/1024}' /proc/meminfo)
+  reserve=$((total/8))
+  [ "$reserve" -ge 32 ] || reserve=32
+  count=$((avail-reserve-24))
+  disk=$(df -k /tmp | awk 'END{printf "%d",$4/1024}')
+  [ "$count" -le "$((disk-8))" ] || count=$((disk-8))
+  [ "$count" -ge 16 ] || fail "insufficient safe memory stress headroom"
+  dd if=/dev/zero of=/tmp/bench-pressure bs=1048576 count="$count" 2>/dev/null || fail "memory stress allocation"
+  echo "BENCH_MEMORY_STRESS $count"
  fi
  echo "BENCH_PHASE $name"
  end=$(( $(date +%s)+duration ))
@@ -147,7 +160,9 @@ fi
 kill -0 "$pid" 2>/dev/null || fail "engine exited after readiness"
 phase light 42 0
 phase busy 30 1
-phase recovery 100 0
+phase recovery 80 0
+phase memory 38 2
+phase memory-recovery 50 0
 touch /root/bench-data/bench-stop
 set +e
 wait "$pid"

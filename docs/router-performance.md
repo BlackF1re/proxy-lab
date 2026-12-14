@@ -11,10 +11,10 @@ OpenWrt 25.12.6, QEMU Malta MIPS32 little-endian, one emulated CPU and fresh per
 1. End-to-end fixture preflight (HTTPS, parser, SQLite, availability, quality).
 2. Baseline light/busy routing with checker stopped.
 3. Bounded cold start until first real publication.
-4. Light load, competing CPU and RAM pressure plus busy forwarded traffic, and recovery.
+4. Light load, competing CPU plus RAM pressure and busy forwarded traffic, recovery, then an independent bounded tmpfs memory pressure/recovery phase.
 5. Record effective CPU ceiling and target per phase, actual guest memory, cgroup usage, RSS, CPU time, classification, throughput and routing latency/loss.
 
-All cases must pass. A controller that never grows, fails to yield or fails to recover cannot pass the suite. Incomplete measurements, OOM, unsafe memory envelopes, classification errors and routing regression fail CI; raw artifacts are retained. Deterministic unit tests also cover memory pressure and insufficient startup headroom.
+All cases must pass. A controller that never grows, fails to yield or fails to recover cannot pass the suite. Incomplete measurements, OOM, unsafe memory envelopes, classification errors and routing regression fail CI; raw artifacts are retained. The independent memory phase observes the Go memory target via governor.csv. Deterministic unit tests also cover memory pressure and insufficient startup headroom.
 
 The hard memory cap is set by the privileged launcher and bounds all process memory; runtime adapts Go's soft target and admission within that cap. Manual caps are optional overrides, not recommended profiles. The parent CPU cgroup and nice +10 protect competing processes.
 

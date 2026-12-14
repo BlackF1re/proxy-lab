@@ -13,6 +13,9 @@ type routerSignals struct {
  cpuPSI, memoryPSI, ioPSI, softIRQ float64
  forwardPPS float64
  networkCongested bool
+ externalCPU float64
+ externalKnown bool
+ memoryCeiling int64
 }
 
 type routerDecision struct {
@@ -50,6 +53,7 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
  headroom:=ceiling
  if cpu>=0&&host>=0{
   external:=max(0.,host-cpu)
+  if s.externalKnown{external=max(0.,s.externalCPU)}
   headroom=max(5,min(ceiling,int((.80-external)*100)))
  }
  switch{

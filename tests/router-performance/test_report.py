@@ -8,7 +8,9 @@ class TestSelection(unittest.TestCase):
                     min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
                     availability_fp=0,quality_fp=0,availability_fn=0,quality_fn=0,
                     ready=True,measurement_stopped=True,target_light=35,target_busy=5,target_recovery=20,target_max=35,probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
-                    routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","light","busy","recovery")})
+                    memory_stress_mib=64,go_recovery_last=64,go_memory_min=42,
+                    routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","light","busy","recovery","memory","memory-recovery")},
+                    **{"go_memory-recovery_max":56})
 
     def test_feasible(self):
         self.assertEqual(evaluate(self.fixture()),[])
@@ -41,3 +43,8 @@ class TestSelection(unittest.TestCase):
         r=self.fixture()
         r.update(requested_cpu="auto",initial_cpu_percent=35)
         self.assertIn("automatic controller never increased",evaluate(r))
+
+    def test_memory_regression(self):
+        r=self.fixture()
+        r["go_memory_min"]=64
+        self.assertIn("memory target did not decrease under stress",evaluate(r))

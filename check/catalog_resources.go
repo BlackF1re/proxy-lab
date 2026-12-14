@@ -26,6 +26,10 @@ type catalogResource struct{
  throttleUsec uint64
  throttleTime time.Time
  stallRatio float64
+ capacity float64
+ groupCPUPath string
+ groupCPUUsage uint64
+ groupCPUTime time.Time
 }
 
 // The privileged launcher can impose a stricter ceiling; the UI controls the
@@ -45,7 +49,9 @@ func(r *catalogResource) processCPU(now time.Time,seconds float64)float64{
  previous,stamp:=r.lastCPU,r.lastTime
  r.lastCPU,r.lastTime=seconds,now
  if stamp.IsZero()||seconds<previous||!now.After(stamp){return -1}
- return (seconds-previous)/now.Sub(stamp).Seconds()/float64(catalogCPUCores())
+ capacity:=r.capacity
+ if capacity<=0{capacity=float64(catalogCPUCores())}
+ return (seconds-previous)/now.Sub(stamp).Seconds()/capacity
 }
 
 // The portable runtime estimate includes Go CPU classes, including GC, but
@@ -156,7 +162,7 @@ func catalogWorkerCeilings(memory int64)(int,int,int,int){
 // when Linux can supply a finite estimate.
 func catalogSoftEnvelope(previous,hard int64)int64{
  if hard<=0{return previous}
- cap:=max(int64(32<<20),hard*2/3)
+ cap:=hard*2/3
  if previous>0&&previous<math.MaxInt64{cap=min(cap,previous)}
  return cap
 }
