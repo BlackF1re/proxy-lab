@@ -29,6 +29,7 @@ jobs:
           python3 -m compileall -q tests/router-performance
           python3 -m unittest discover -s tests/router-performance -p 'test_*.py'
           sh -n tests/router-performance/guest.sh
+          sh -n tests/router-performance/install-bench-nic.sh
           sh -n packaging/openwrt/proxy-lab-resources
           sh -n packaging/openwrt/proxy-lab-launch
       - name: Build with the hEX OpenWrt toolchain
@@ -61,12 +62,15 @@ jobs:
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends qemu-system-mips iproute2 iputils-ping e2fsprogs openssl
+      - name: Boot and validate shared infrastructure first
+        run: |
+          python3 tests/router-performance/run.py --smoke --binary dist/check-storage.test --ram 256 --nodes 2000 --out smoke
       - name: Validate automatic sizing and manual safety override
         env:
           NODES: ${{ inputs.nodes || '10000' }}
         run: |
           mkdir -p cases
-          for profile in 192:auto:auto 256:auto:auto 512:auto:auto 256:35:80; do
+          for profile in 256:auto:auto 192:auto:auto 512:auto:auto 256:35:80; do
             ram="${profile%%:*}"; rest="${profile#*:}"; cpu="${rest%%:*}"; mem="${rest#*:}"
             echo "::group::Guest $ram MiB / CPU $cpu / RAM cap $mem"
             if ! python3 tests/router-performance/run.py --binary dist/check-storage.test --ram "$ram" --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$ram-$cpu-$mem"; then
@@ -74,6 +78,14 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Upload startup validation traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: router-smoke
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload all measurements and serial traces
         if: always()
         uses: actions/upload-artifact@v4

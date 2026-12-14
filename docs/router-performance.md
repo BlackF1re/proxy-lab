@@ -23,3 +23,5 @@ The hard memory cap is set by the privileged launcher and bounds all process mem
 [Kernel PSI](https://docs.kernel.org/accounting/psi.html) · [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).
 
 The guest uses the release-matched, SHA-256-pinned e1000 kernel module rather than PCnet, whose TX watchdog reset in prior trials. Routing measurements use independently timed UDP sender/receiver processes and ICMP; each phase has separate endpoint logs. Missing results, real packet loss, insufficient offered load or NIC watchdog resets fail the suite rather than aborting the remaining measurements.
+
+Before the full four-case suite, a separate smoke run boots a 256 MiB guest, installs the hash-pinned network module, checks the actual parser/SQLite/TLS/adapter, and measures both forwarding baselines. A failure stops the long sweep and retains the exact startup error and serial trace. The isolated guest accepts only the SHA-256-pinned local E1000 APK in a single offline transaction (the release key is absent from the base rootfs); no installed-device package trust policy is modified. The smoke result is not a substitute for the four full workload cases.

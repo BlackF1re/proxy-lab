@@ -5,9 +5,12 @@ reported=0
 fail(){ echo "BENCH_ERROR $*"; exit 1; }
 trap 'rc=$?; if [ "$reported" = 0 ]; then echo "BENCH_FINISH $rc"; fi' EXIT
 . /root/bench-settings
-# PCnet emulation produced repeated TX watchdog resets. Use the signed,
-# release-matched e1000 module installed offline before configuring NICs.
-apk --no-network add /root/kmod-e1000-6.12.112-r1.apk || fail "install pinned e1000 driver"
+# This guest is disposable and has no external network. The module is
+# pinned by SHA-256 on the host AND checked again inside the image. The
+# release package signing key is absent from this rootfs, so accept only
+# this exact local package in this single offline transaction; never alter
+# trusted keys or production package installation policy.
+/root/install-bench-nic.sh || fail "install pinned e1000 driver"
 modprobe e1000 || fail "load e1000 driver"
 sleep 2
 lan=""
@@ -127,6 +130,13 @@ sync
 echo 3 > /proc/sys/vm/drop_caches
 phase baseline-light 30 0
 phase baseline-busy 30 1
+if [ "$SMOKE" = 1 ]; then
+ echo "BENCH_SMOKE_OK"
+ reported=1
+ echo "BENCH_FINISH 0"
+ sync
+ exit 0
+fi
 mkdir -p /root/bench-data
 (
  echo $$ > /dev/null

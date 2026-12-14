@@ -1,7 +1,7 @@
 import pathlib
 import tempfile
 import unittest
-from run import GuestFinished, wait_marker
+from run import GuestFinished, wait_marker, smoke_failures
 
 class Running:
     def poll(self):
@@ -29,3 +29,20 @@ class TestPhaseMarkers(unittest.TestCase):
             serial.write_text("BENCH_ERROR fixture preflight\nBENCH_FINISH 1\n")
             with self.assertRaisesRegex(RuntimeError,"infrastructure"):
                 wait_marker(serial,Running(),"BENCH_PHASE light",1)
+
+    def test_smoke_requires_real_network(self):
+        text="BENCH_NIC e1000\nBENCH_SMOKE_OK\nBENCH_FINISH 0\n"
+        routes={phase:dict(udp_ok=True,ping_loss=0,udp_loss=0,mbps=rate,p95_ms=1)
+                for phase,rate in (("baseline-light",1),("baseline-busy",4))}
+        self.assertEqual(smoke_failures(text,routes),[])
+        self.assertIn("NIC watchdog reset",smoke_failures(text+"NETDEV WATCHDOG",routes))
+        routes["baseline-busy"]["mbps"]=0
+        self.assertIn("baseline-busy: failed routing baseline",smoke_failures(text,routes))
+        self.assertTrue(smoke_failures("BENCH_FINISH 0",{}))
+
+    def test_error_preserves_guest_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            serial=pathlib.Path(tmp)/"serial.log"
+            serial.write_text("BENCH_ERROR install pinned e1000 driver\nBENCH_FINISH 1\n")
+            with self.assertRaisesRegex(RuntimeError,"install pinned e1000 driver"):
+                wait_marker(serial,Running(),"BENCH_PHASE baseline-light",1)

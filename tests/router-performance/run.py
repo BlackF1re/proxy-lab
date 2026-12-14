@@ -80,7 +80,7 @@ def cleanup_network():
         sp.run(["sudo", "ip", "netns", "del", "plbench-" + name], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
-def inject(work, binary, cpu, mem, nodes):
+def inject(work, binary, cpu, mem, nodes, smoke=False):
     image = work / "rootfs.img"
     with image.open("wb") as out:
         cmd("gzip", "-dc", work / "rootfs-ext4.img.gz", stdout=out)
@@ -95,12 +95,13 @@ def inject(work, binary, cpu, mem, nodes):
     root("mount", "-o", "loop", image, mount)
     try:
         settings = work / "settings"
-        settings.write_text(f"CPU={cpu}\nMEM={mem}\nNODES={nodes}\n")
+        settings.write_text(f"CPU={cpu}\nMEM={mem}\nNODES={nodes}\nSMOKE={int(smoke)}\n")
         rc = work / "rc.local"
         rc.write_text("#!/bin/sh\n(/root/router-bench.sh >/dev/console 2>&1) &\nexit 0\n")
         for src, dest, mode in [
             (binary, "root/check-storage.test", "0755"),
             (HERE / "guest.sh", "root/router-bench.sh", "0755"),
+            (HERE / "install-bench-nic.sh", "root/install-bench-nic.sh", "0755"),
             (HERE.parent.parent / "packaging/openwrt/proxy-lab-resources", "root/proxy-lab-resources", "0755"),
             (settings, "root/bench-settings", "0600"),
             (work / "fixture.crt", "root/fixture.crt", "0644"),
@@ -124,8 +125,9 @@ def wait_marker(serial, process, marker, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         text = serial.read_text(errors="replace")
-        if "BENCH_ERROR " in text:
-            raise RuntimeError("guest infrastructure failed before " + marker)
+        failure = re.search(r"BENCH_ERROR ([^\r\n]+)", text)
+        if failure:
+            raise RuntimeError("guest infrastructure: " + failure.group(1) + " (before " + marker + ")")
         if "BENCH_FINISH " in text and marker != "BENCH_FINISH ":
             raise GuestFinished("guest finished before " + marker)
         if marker in text:
@@ -213,12 +215,27 @@ def parse_samples(text, out):
     return rows
 
 
+def smoke_failures(text, routes):
+    errors = []
+    if "BENCH_NIC e1000" not in text or "BENCH_SMOKE_OK" not in text or "BENCH_FINISH 0" not in text:
+        errors.append("guest driver, parser or baseline did not finish")
+    if "NETDEV WATCHDOG" in text:
+        errors.append("NIC watchdog reset")
+    for phase, rate in (("baseline-light", 1.), ("baseline-busy", 4.)):
+        r = routes.get(phase, {})
+        if (not r.get("udp_ok") or r.get("ping_loss", 100)>2 or
+                r.get("udp_loss", 100)>5 or r.get("mbps", 0)<.9*rate or
+                r.get("p95_ms") is None):
+            errors.append(phase + ": failed routing baseline")
+    return errors
+
+
 def run(args, work, out, summary):
     download(work)
     cmd("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
         "-subj", "/CN=router-fixture", "-addext", "subjectAltName=IP:198.51.100.1",
         "-keyout", work / "fixture.key", "-out", work / "fixture.crt")
-    image = inject(work, args.binary, args.cpu, args.mem, args.nodes)
+    image = inject(work, args.binary, args.cpu, args.mem, args.nodes, args.smoke)
     network("lan", "192.0.2")
     network("wan", "198.51.100")
     serial = out / "serial.log"
@@ -242,7 +259,7 @@ def run(args, work, out, summary):
                            stdout=qemu_log, stderr=sp.STDOUT)
             routes = {}
             try:
-                for phase in PHASES:
+                for phase in (PHASES[:2] if args.smoke else PHASES):
                     if phase == "light":
                         wait_marker(serial, qemu, "BENCH_WORK_READY ", 340)
                     wait_marker(serial, qemu, "BENCH_PHASE " + phase, 340)
@@ -254,6 +271,14 @@ def run(args, work, out, summary):
                 # profile is a legitimate rejection, not a missing report.
                 summary["case_failure"] = str(exc)
             text = wait_marker(serial, qemu, "BENCH_FINISH ", 240)
+            if args.smoke:
+                summary["smoke"] = True
+                failures = smoke_failures(text, routes)
+                summary["smoke_failures"] = failures
+                if failures:
+                    raise RuntimeError("infrastructure smoke: " + "; ".join(failures))
+                print("INFRASTRUCTURE_SMOKE_PASS", flush=True)
+                return
             limits = re.findall(r"BENCH_LIMITS (\d+) (\d+) (\d+) (\d+)", text)
             if not limits:
                 raise RuntimeError("missing automatic sizing result")
@@ -337,6 +362,7 @@ def run(args, work, out, summary):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--binary", type=pathlib.Path, required=True)
+    p.add_argument("--smoke", action="store_true", help="validate guest boot, driver, real fixture and both routing baselines only")
     p.add_argument("--cpu", default="auto")
     p.add_argument("--mem", default="auto")
     p.add_argument("--ram", type=int, choices=(192, 256, 512), default=256)
