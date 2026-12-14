@@ -51,13 +51,14 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_gc_ids");err!=nil{return err}
 	// Expired/retired source snapshots are removed in small batches.
 	var sid int64
-	err=tx.QueryRowContext(ctx,`SELECT s.id FROM catalog_sources s WHERE (s.last_success<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))
-		AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=s.id) ORDER BY s.id LIMIT 1`,stamp-30*86400,stamp-7*86400).Scan(&sid)
+	err=tx.QueryRowContext(ctx,`SELECT s.id FROM catalog_sources s WHERE (coalesce(s.last_success,0)<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))
+		AND EXISTS(SELECT 1 FROM catalog_memberships m LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.source_id=s.id AND (max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))) ORDER BY s.id LIMIT 1`,stamp-30*86400,stamp-7*86400,stamp-30*86400,stamp-7*86400).Scan(&sid)
 	if err!=nil&&err!=sql.ErrNoRows{return err}
 	if err==nil{
-		if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_gc_ids SELECT config_id FROM catalog_memberships WHERE source_id=? ORDER BY config_id LIMIT 2048",sid);err!=nil{return err}
+		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT m.config_id FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.source_id=? AND (max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?)) ORDER BY m.config_id LIMIT 2048`,sid,stamp-30*86400,stamp-7*86400);err!=nil{return err}
 		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_orphans SELECT g.id,? FROM catalog_gc_ids g WHERE NOT EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=g.id AND m.source_id<>?)",stamp,sid);err!=nil{return err}
 		for _,q:=range []string{
+			"DELETE FROM catalog_partial_seen WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",
 			"DELETE FROM catalog_memberships WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",
 			"DELETE FROM catalog_source_versions WHERE source_id=?",
 			"DELETE FROM catalog_http_validators WHERE source_id=?",

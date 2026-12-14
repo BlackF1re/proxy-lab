@@ -88,6 +88,14 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	deferredSources := make([]bool, len(subUrls))
 	cache := labSourceCache(ctx)
 	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var spoolDir string
+	if base,ok:=ctx.Value(labSourceSpoolKey{}).(string);ok&&base!=""{
+		var err error
+		spoolDir,err=os.MkdirTemp(base,".catalog-source-")
+		if err!=nil{return err}
+		defer os.RemoveAll(spoolDir)
+	}
 	client := newSubscriptionClient(ctx)
 	defer client.CloseIdleConnections()
 	load := func(i int) (nodes []map[string]any, cacheErr error, status string, version LabSourceVersion) {
@@ -98,11 +106,12 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		var err error
 		cached, deferred, attempted := false, false, false
 		unchanged, malformed := false, false
+		partial := false
 		_, catalogSnapshot := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, LabSourceVersion) error)
 		defer func() {
 			if parsed[i] {
 				status = "ok"
-				if len(nodes) == 0 {
+				if len(nodes) == 0 && version.Count==0 {
 					status = "empty"
 				}
 			}
@@ -114,6 +123,10 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			}
 			if malformed && catalogSnapshot {
 				status = "invalid_catalog_snapshot"
+			}
+			if partial{
+				status="partial"
+				if len(nodes)==0&&version.Count==0{status="invalid_catalog_snapshot"}
 			}
 			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
 				started := time.Now()
@@ -197,6 +210,26 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			}
 			if unchanged {
 				parsed[i] = true
+				return
+			}
+		}
+		if spoolDir!=""&&!cached{
+			start:=time.Now()
+			path,count,incomplete,handled,err:=spoolCatalogSource(ctx,spoolDir,data)
+			if err!=nil{cacheErr=err;return}
+			if handled{
+				recordSourceTiming(ctx,SourceDecode,start)
+				version.Spool,version.Count=path,count
+				rawCount=count
+				partial=incomplete
+				parsed[i]=true
+				return
+			}
+			// Complex YAML requires a full document parser (aliases and
+			// dual-representation Reality included). Bound that fallback on
+			// the router instead of risking an OOM and losing the service.
+			if len(data)>1<<20{
+				status="resource_limit"
 				return
 			}
 		}

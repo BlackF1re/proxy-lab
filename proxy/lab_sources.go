@@ -144,6 +144,8 @@ type LabSourceVersion struct{
 	Hash string
 	ETag string
 	LastModified string
+	Spool string // private transient JSON stream; never persisted as a validator
+	Count int
 }
 
 type labSourceValidatorsKey struct{}
@@ -161,4 +163,14 @@ func ResolveLabSourceURLs(ctx context.Context)[]string{
 	out:=make([]string,0,len(entries))
 	for _,entry:=range entries{out=append(out,entry.url)}
 	return out
+}
+
+
+type labSourceSpoolKey struct{}
+
+// WithLabSourceSpool enables bounded parsing of common large subscriptions.
+// Spools live only for the duration of GetProxies and are private to the
+// catalog snapshot consumer.
+func WithLabSourceSpool(ctx context.Context,base string)context.Context{
+ return context.WithValue(ctx,labSourceSpoolKey{},base)
 }

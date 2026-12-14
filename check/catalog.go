@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
 	"log/slog"
 	"os"
 	"slices"
@@ -63,6 +66,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		"CREATE TABLE IF NOT EXISTS catalog_http_validators(source_id INTEGER PRIMARY KEY, etag TEXT NOT NULL, last_modified TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_partial_seen(source_id INTEGER NOT NULL,config_id INTEGER NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE TABLE IF NOT EXISTS catalog_schema(version INTEGER PRIMARY KEY CHECK(version=1))",
 		"INSERT OR IGNORE INTO catalog_schema VALUES(1)",
 	} {
@@ -154,16 +158,20 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 
 func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes []map[string]any,now time.Time,v proxyutils.LabSourceVersion)error{
 	bodyHash:=v.Hash
-	success := status == "ok" || status == "empty" || status == "cached" || status == "unchanged"
-	// Do not treat a malformed configuration as an authoritative deletion.
-	if success {
-		for _, node := range nodes {
-			if server, ok := node["server"].(string); !ok || server == "" {
-				success, status = false, "invalid_catalog_snapshot"
-				break
-			}
+	success := status == "ok" || status == "empty" || status == "cached" || status == "unchanged" || status=="partial"
+	// Preserve valid entries in partially decoded snapshots without treating
+	// missing entries as removals. Individual sightings have their own age.
+	if (success||status=="invalid_catalog_snapshot")&&len(nodes)>0{
+		valid:=nodes[:0]
+		for _,node:=range nodes{
+			if server,ok:=node["server"].(string);ok&&server!=""{valid=append(valid,node)}
+		}
+		if len(valid)!=len(nodes)||status=="invalid_catalog_snapshot"{
+			if len(valid)>0{status="partial";success=true}else{status="invalid_catalog_snapshot";success=false}
+			nodes=valid
 		}
 	}
+	partial:=status=="partial"
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -218,15 +226,29 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		return err
 	}
 	defer stmt.Close()
-	for _, node := range nodes {
-		raw, hash, err := catalogConfig(node)
-		if err != nil {
-			return err
+	stageNode:=func(node map[string]any)error{
+		raw,hash,err:=catalogConfig(node)
+		if err!=nil{return err}
+		name,_:=node["name"].(string)
+		_,err=stmt.ExecContext(ctx,hash[:],raw,name)
+		return err
+	}
+	for _,node:=range nodes{if err:=stageNode(node);err!=nil{return err}}
+	if v.Spool!=""{
+		file,err:=os.Open(v.Spool)
+		if err!=nil{return err}
+		defer file.Close()
+		decoder:=json.NewDecoder(file)
+		count:=0
+		for{
+			var node map[string]any
+			err:=decoder.Decode(&node)
+			if err==io.EOF{break}
+			if err!=nil{return err}
+			if err=stageNode(node);err!=nil{return err}
+			count++
 		}
-		name, _ := node["name"].(string)
-		if _, err := stmt.ExecContext(ctx,hash[:],raw,name); err != nil {
-			return err
-		}
+		if count!=v.Count{return fmt.Errorf("incomplete catalog spool")}
 	}
 	if err := stmt.Close(); err != nil {
 		return err
@@ -237,11 +259,17 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
 		return err
 	}
+	if partial{
+		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_partial_seen SELECT ?,k.id,? FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash WHERE true
+			ON CONFLICT(source_id,config_id) DO UPDATE SET seen=excluded.seen`,sid,now.Unix());err!=nil{return err}
+	}else{
 	if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_orphans(config_id,since)
 		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)
 		AND NOT EXISTS(SELECT 1 FROM catalog_memberships other WHERE other.config_id=m.config_id AND other.source_id<>?)`,now.Unix(),sid,sid);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
 		return err
+	}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_partial_seen WHERE source_id=?",sid);err!=nil{return err}
 	}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_orphans WHERE config_id IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)");err!=nil{return err}
 	// Changed membership sets invalidate the per-policy seed marker.
@@ -249,6 +277,10 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
 		return err
+	}
+	if partial{
+		bodyHash=""
+		v.Hash,v.ETag,v.LastModified="","",""
 	}
 	if bodyHash == "" {
 		if _, err = tx.ExecContext(ctx,"DELETE FROM catalog_source_versions WHERE source_id=?",sid); err != nil {
@@ -262,6 +294,10 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if err:=saveCatalogValidators(ctx,tx,sid,v);err!=nil{return err}
 	if _,err:=tx.ExecContext(ctx,"DELETE FROM catalog_source_activity WHERE source_id=?",sid);err!=nil{return err}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
+	if partial{
+		if _,err=tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),next,sid);err!=nil{return err}
+		return tx.Commit()
+	}
 	if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 		return err
 	}
@@ -299,6 +335,7 @@ func RefreshLabCatalog(ctx context.Context) error {
 	ctx,stop,err:=catalog.lock(ctx)
 	if err!=nil{return err}
 	defer stop()
+	cleanCatalogSpools(base)
 	return catalog.refresh(ctx)
 }
 
@@ -311,6 +348,7 @@ func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 	control:=catalog.control
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
+	if lowMemoryProfile(){ctx=proxyutils.WithLabSourceSpool(ctx,os.Getenv("SUB_CHECK_AUDIT_DIR"))}
 	if override!=nil{
 		ctx=proxyutils.WithLabSources(ctx,*override,control.FetchWorkers)
 	}else if control.Sources != nil {
@@ -416,4 +454,14 @@ func(c *labCatalog) seedSourceJobs(ctx context.Context,tx *sql.Tx,sid int64,now 
 		WHERE m.source_id=?`,scope,scope,now.Unix(),labScope(c.control),sid);err!=nil{return err}
 	_,err:=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_source_job_seed VALUES(?,?)",scope,sid)
 	return err
+}
+
+
+// Only the engine holding the directory lease may clean crash leftovers.
+func cleanCatalogSpools(base string){
+ entries,err:=os.ReadDir(base)
+ if err!=nil{return}
+ for _,entry:=range entries{
+  if entry.IsDir()&&strings.HasPrefix(entry.Name(),".catalog-source-"){_ = os.RemoveAll(filepath.Join(base,entry.Name()))}
+ }
 }

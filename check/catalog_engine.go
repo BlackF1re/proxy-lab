@@ -305,6 +305,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	locked,unlock,err:=c.lock(parent)
 	if err!=nil{return err}
 	defer unlock()
+	cleanCatalogSpools(base)
 	qualityInterval,err:=catalogQualityInterval()
 	if err!=nil{return err}
 	c.qualityInterval=qualityInterval
