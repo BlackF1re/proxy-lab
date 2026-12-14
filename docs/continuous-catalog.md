@@ -63,3 +63,6 @@ CI covers one million configurations, ten million memberships, recovery, selecti
 ## Design references
 
 [Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) · [Kubernetes probes](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/) · [Prometheus blackbox exporter](https://github.com/prometheus/blackbox_exporter) · [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) · [Mihomo](https://github.com/MetaCubeX/mihomo).
+
+## Bounded router catalogs
+Managed OpenWrt deployments limit one source transaction and retain at most three detailed observations per kind per configuration on subsequent writes. The rolling quality window is independent. Source snapshots truncated by the storage budget are partial, not authoritative; a full catalog can continue refreshing existing members and revalidating its pool. Aged confirmed failures and superseded acquisition scopes are reclaimed incrementally under pressure. This is a bounded working set, not a complete copy of the Internet's public configurations.

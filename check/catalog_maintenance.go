@@ -91,6 +91,13 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)e
 	if len(compact)>0&&compact[0]{
 		if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_observations WHERE id IN (SELECT id FROM catalog_observations WHERE checked<? ORDER BY checked,id LIMIT 4096)",stamp-3600);err!=nil{return err}
 	}
+	// Under storage pressure, release retired acquisition policies and
+	// very old confirmed failures in small increments. Never evict a fresh,
+	// eligible or leased configuration. Managed devices retain a bounded
+	// rolling working set instead of filling permanently with dead nodes.
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&len(compact)>0&&compact[0]{
+		if err:=c.reclaimManagedCatalog(ctx,tx,stamp);err!=nil{return err}
+	}
 	// Retain previous policy state for rollback for 30 days, then drop it
 	// incrementally. A newly selected old scope can be re-seeded.
 	var stale string
@@ -105,6 +112,18 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)e
 		}
 	}
 	return tx.Commit()
+}
+
+// Used pages, not file length: SQLite can reuse freelist pages. Keep
+// substantial headroom below max_page_count for updates and indexes.
+func catalogAtCapacity(ctx context.Context,tx *sql.Tx)(bool,error){
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return false,nil}
+ var pages,free,size int64
+ for _,q:=range []struct{d *int64;s string}{{&pages,"PRAGMA page_count"},{&free,"PRAGMA freelist_count"},{&size,"PRAGMA page_size"}}{
+  if e:=tx.QueryRowContext(ctx,q.s).Scan(q.d);e!=nil{return false,e}
+ }
+ limit,e:=catalogStorageLimit();if e!=nil{return false,e}
+ return (pages-free)*size>=limit*55/100,nil
 }
 
 func catalogStorageLimit()(int64,error){
@@ -147,4 +166,47 @@ func(r *catalogRuntime) measureStorageHeadroom(){
  pressure:=!catalogStoragePresent()||(available>=0&&available<catalogStorageReserve())
  if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&available<0{pressure=true}
  r.diskPressure.Store(pressure)
+}
+
+func(c *labCatalog) reclaimManagedCatalog(ctx context.Context,tx *sql.Tx,stamp int64)error{
+ // Older acquisition scopes (e.g. changed protocol selection) can be
+ // reacquired if reselected; reclaim their memberships first.
+ if _,e:=tx.ExecContext(ctx,`DELETE FROM catalog_gc_ids`);e!=nil{return e}
+ var sid int64
+ e:=tx.QueryRowContext(ctx,`SELECT s.id FROM catalog_sources s WHERE s.scope<>? AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=s.id) ORDER BY s.id LIMIT 1`,c.scope).Scan(&sid)
+ if e!=nil&&e!=sql.ErrNoRows{return e}
+ if e==nil{
+  for _,q:=range []string{
+   "INSERT INTO catalog_gc_ids SELECT config_id FROM catalog_memberships WHERE source_id=? LIMIT 256",
+   "DELETE FROM catalog_partial_seen WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",
+   "DELETE FROM catalog_memberships WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",
+   "DELETE FROM catalog_source_versions WHERE source_id=?",
+   "DELETE FROM catalog_http_validators WHERE source_id=?",
+   "DELETE FROM catalog_source_job_seed WHERE source_id=?",
+   "UPDATE catalog_sources SET next_refresh=0,last_success=NULL WHERE id=?",
+  }{if _,e=tx.ExecContext(ctx,q,sid);e!=nil{return e}}
+  // INSERT statement above has only one source placeholder.
+  if _,e=tx.ExecContext(ctx,"DELETE FROM catalog_gc_ids WHERE EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=catalog_gc_ids.id)");e!=nil{return e}
+ }else{
+  // Avoid configurations with any nonfailed, leased, or eligible job in
+  // any policy. A small aged batch is sufficient to make forward progress.
+  if _,e=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT j.config_id FROM catalog_jobs j WHERE j.scope=? AND j.class=2 AND j.failures>=2 AND j.probe_checked<? AND NOT EXISTS(SELECT 1 FROM catalog_jobs other WHERE other.config_id=j.config_id AND (other.class<>2 OR other.eligible<>0 OR other.probe_lease<>'' OR other.quality_lease<>'')) ORDER BY j.probe_checked,j.config_id LIMIT 128`,c.jobScope(),stamp-86400);e!=nil{return e}
+ }
+ // Reset validators for every affected source before removing a relation;
+ // otherwise a 304 could falsely certify an evicted snapshot.
+ for _,q:=range []string{
+  "DELETE FROM catalog_source_versions WHERE source_id IN (SELECT source_id FROM catalog_memberships WHERE config_id IN (SELECT id FROM catalog_gc_ids))",
+  "DELETE FROM catalog_http_validators WHERE source_id IN (SELECT source_id FROM catalog_memberships WHERE config_id IN (SELECT id FROM catalog_gc_ids))",
+  "DELETE FROM catalog_source_job_seed WHERE source_id IN (SELECT source_id FROM catalog_memberships WHERE config_id IN (SELECT id FROM catalog_gc_ids))",
+  "DELETE FROM catalog_partial_seen WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_memberships WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_probe_hints WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_suspicions WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_observations WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_jobs WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_configs WHERE id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_orphans WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+  "DELETE FROM catalog_gc_ids",
+ }{if _,e=tx.ExecContext(ctx,q);e!=nil{return e}}
+ return nil
 }

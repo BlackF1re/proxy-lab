@@ -248,14 +248,14 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 	for ctx.Err()==nil{
 		// An existing source pass is bounded by the configured fetch worker
 		// limit and byte limit. Do not launch new passes under memory pressure.
-		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load()||r.catalogFull.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
-		if time.Since(discovered)>=10*time.Minute{
+		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		if !r.catalogFull.Load()&&time.Since(discovered)>=10*time.Minute{
 			if err:=r.catalog.discover(ctx);err!=nil{r.sourceError.Store(true);if !catalogWait(ctx,10*time.Second){return};continue}
 			discovered=time.Now()
 		}
 		passCtx,cancel:=context.WithCancel(ctx)
 		r.trackSource(cancel)
-		n,err:=r.catalog.refreshDue(passCtx,max(4,4*r.catalog.control.FetchWorkers))
+		n,err:=r.catalog.refreshDue(passCtx,max(4,4*r.catalog.control.FetchWorkers),r.catalogFull.Load())
 		interrupted:=passCtx.Err()!=nil
 		r.trackSource(nil)
 		cancel()
@@ -277,7 +277,7 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 func(r *catalogRuntime) seedLoop(ctx context.Context){
 	for ctx.Err()==nil{
 		if r.diskPressure.Load()||r.catalogFull.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
-		n,err:=r.catalog.seedJobs(ctx,4096)
+		n,err:=r.catalog.seedJobs(ctx,min(4096,catalogSeedBatchLimit()))
 		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
 		delay:=time.Second
 		if n==0||err!=nil{delay=10*time.Second}

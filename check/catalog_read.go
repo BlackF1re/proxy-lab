@@ -20,6 +20,7 @@ func readCatalog(base string,control *LabControl)(*labCatalog,error){
  db,err:=sql.Open(labSQLiteDriver,path)
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
+ if _,err=db.Exec("PRAGMA query_only=ON");err!=nil{db.Close();return nil,err}
  if _,err=db.Exec("PRAGMA busy_timeout=2000");err!=nil{db.Close();return nil,err}
  var exists int
  if err=db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='catalog_observations'").Scan(&exists);err!=nil||exists==0{db.Close();return nil,err}
@@ -79,7 +80,9 @@ func ReadCatalogNodeHistory(base string,control *LabControl,id string)(LabNodeHi
  c,err:=readCatalog(base,control)
  if err!=nil||c==nil{return out,err}
  defer c.db.Close()
- rows,err:=c.db.Query(`SELECT o.kind,o.checked,o.passed,o.reason,o.latency_ms,o.quality FROM catalog_observations o JOIN catalog_configs k ON k.id=o.config_id
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+ defer cancel()
+ rows,err:=c.db.QueryContext(ctx,`SELECT o.kind,o.checked,o.passed,o.reason,o.latency_ms,o.quality FROM catalog_observations o JOIN catalog_configs k ON k.id=o.config_id
  WHERE o.scope=? AND k.hash=? ORDER BY o.checked DESC,o.id DESC LIMIT 30`,c.jobScope(),hash)
  if err!=nil{return out,err}
  defer rows.Close()

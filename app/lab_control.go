@@ -155,7 +155,7 @@ func readLabJSON(path string) (json.RawMessage, bool) {
 }
 func (app *App) getLabStats(c *gin.Context) {
 	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
-	dirs, e := os.ReadDir(base)
+	dirs, e := os.ReadDir(check.CatalogPublicationBase(base))
 	if e != nil && !os.IsNotExist(e) {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not read reports","Не удалось прочитать отчёты")})
 		return
@@ -166,7 +166,7 @@ func (app *App) getLabStats(c *gin.Context) {
 		if !d.IsDir() || !strings.HasPrefix(d.Name(), "run-") {
 			continue
 		}
-		p := filepath.Join(base, d.Name())
+		p := filepath.Join(check.CatalogPublicationBase(base), d.Name())
 		status, ok := readLabJSON(filepath.Join(p, "status.json"))
 		if !ok {
 			continue
@@ -324,7 +324,7 @@ func (app *App) getLabSources(c *gin.Context) {
 		c.Status(400)
 		return
 	}
-	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), id)
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), id)
 	rows, e := readLabCSV(filepath.Join(dir, "sources.csv"))
 	if e != nil || len(rows) == 0 || len(rows[0]) < 12 {
 		c.JSON(404, gin.H{"error": uiMessage(c,"Source report unavailable","Отчёт источников недоступен")})
@@ -542,7 +542,7 @@ func (app *App) getLabNodeHistory(c *gin.Context) {
 func (app *App) downloadLabReport(c *gin.Context) {
 	id:=c.Query("run")
 	if !safeLabRun(id) {c.Status(http.StatusBadRequest);return}
-	dir:=filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"),id)
+	dir:=filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),id)
 	if _,ok:=readLabJSON(filepath.Join(dir,"status.json"));!ok {c.Status(http.StatusNotFound);return}
 	names:=[]string{"status.json","quality-status.json","sources.csv","quality-sources.csv","nodes.csv","quality.csv","memberships.csv"}
 	var files []string

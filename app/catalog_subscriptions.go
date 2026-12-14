@@ -19,7 +19,7 @@ import (
 // legacy static files from a paused, crashed, or not-yet-initialized engine.
 func (app *App) installCatalogSubscriptions(router *gin.Engine){
 	serve:=func(c *gin.Context,profile string){
-		nodes,err:=readFreshCatalogProfile(os.Getenv("SUB_CHECK_AUDIT_DIR"),profile,time.Now().Unix())
+		nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix())
 		if err!=nil{c.JSON(503,gin.H{"error":"No valid catalog generation"});return}
 		if nodes==nil{c.Status(404);return}
 		control,err:=check.ReadLabControl()

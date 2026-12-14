@@ -433,7 +433,7 @@ func managedManifest(run string) ([]byte, error) {
 	if !safeLabRun(run) {
 		return nil, errors.New("invalid run ID")
 	}
-	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run)
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run)
 	var status struct {
 		State        string         `json:"state"`
 		Engine       string         `json:"engine"`
@@ -534,7 +534,7 @@ func (app *App) publishNewestVPSRun() {
 	if err != nil || !cfg.Ready || !cfg.Auto {
 		return
 	}
-	entries, err := os.ReadDir(os.Getenv("SUB_CHECK_AUDIT_DIR"))
+	entries, err := os.ReadDir(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")))
 	if err != nil {
 		return
 	}
@@ -550,7 +550,7 @@ func (app *App) publishNewestVPSRun() {
 		if run <= cfg.LastRun {
 			break
 		}
-		if _, err := os.Stat(filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run, "status.json")); err != nil {
+		if _, err := os.Stat(filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run, "status.json")); err != nil {
 			if check.CatalogEngineEnabled(){rejected="latest catalog generation is incomplete";break}
 			continue
 		}

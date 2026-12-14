@@ -261,7 +261,7 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_suspicions WHERE scope=? AND config_id=?",scope,j.id);err!=nil{return false,err}
 	reason:="failed"
 	if alive{reason="ok"}else if len(reasons)>0&&reasons[0]!=""{reason=reasons[0]}
-	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms) VALUES(?,?,?,0,?,?,?)",scope,j.id,now.Unix(),alive,reason,latency.Milliseconds());err!=nil{return false,err}
+	if err:=writeCatalogObservation(ctx,tx,scope,j.id,now.Unix(),0,alive,reason,latency.Milliseconds(),nil);err!=nil{return false,err}
 	return true,nil
 	})
 }
@@ -302,7 +302,7 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 	if err!=nil{return false,err}
 	diagnostic,err:=json.Marshal(map[string]any{"policy":labQualityPolicy(c.control),"stage":o.stage,"large_mbps":o.large,"country":o.country,"egress_state":o.egressState,"content_passes":o.content})
 	if err!=nil{return false,err}
-	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms,quality) VALUES(?,?,?,1,?,?,?,?)",scope,j.id,now.Unix(),passed,o.stage,j.latency.Milliseconds(),diagnostic);err!=nil{return false,err}
+	if err:=writeCatalogObservation(ctx,tx,scope,j.id,now.Unix(),1,passed,o.stage,j.latency.Milliseconds(),diagnostic);err!=nil{return false,err}
 	return true,nil
 	})
 }
@@ -345,4 +345,16 @@ func catalogPoolByteLimit()int{
   if n,e:=catalogStorageLimit();e==nil{return int(min(int64(8<<20),max(int64(128<<10),n/16)))}
  }
  return 8<<20
+}
+
+func writeCatalogObservation(ctx context.Context,tx *sql.Tx,scope string,id,checked int64,kind int,passed bool,reason string,latency int64,quality []byte)error{
+ // Rolling quality scores are already durable in catalog_jobs.samples.
+ // On a managed router retain a small recent diagnostic window, not an
+ // unlimited second copy of all availability/quality checks.
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  if _,e:=tx.ExecContext(ctx,`DELETE FROM catalog_observations WHERE id IN (
+   SELECT id FROM catalog_observations WHERE scope=? AND config_id=? AND kind=? ORDER BY checked DESC,id DESC LIMIT -1 OFFSET 2)`,scope,id,kind);e!=nil{return e}
+ }
+ _,e:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms,quality) VALUES(?,?,?,?,?,?,?,?)",scope,id,checked,kind,passed,reason,latency,quality)
+ return e
 }
