@@ -1,0 +1,106 @@
+name: Router Performance Lab
+on:
+  pull_request:
+    paths: ['check/**', 'proxy/**', 'config/**', 'packaging/**', 'tests/router-performance/**', 'go.mod', 'go.sum', '.github/workflows/router-performance.yml']
+  workflow_dispatch:
+    inputs:
+      nodes:
+        description: 'Deterministic source size'
+        type: choice
+        options: ['2000', '10000']
+        default: '10000'
+permissions:
+  contents: read
+concurrency:
+  group: router-performance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build MIPS little-endian fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - name: Build with the hEX OpenWrt toolchain
+        env:
+          TARGET: linux-mipsle
+          TARGET_OS: linux
+          TARGET_ARCH: mipsle
+          TOOLCHAIN: ramips/mt7621
+          TOOLCHAIN_NAME: ramips-mt7621
+          TOOLCHAIN_SHA: 0521891369a3f9f8d85b35ef99e84fd533f7e6f1835a96b0f09d2b98d9d08946
+        run: bash packaging/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: router-bench-binary
+          path: dist/check-storage.test
+          if-no-files-found: error
+          retention-days: 3
+  measure:
+    name: OpenWrt · CPU ${{ matrix.cpu }}% · RAM ${{ matrix.mem }} MiB
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: 25, mem: 80}
+          - {cpu: 35, mem: 96}
+          - {cpu: 50, mem: 96}
+          - {cpu: 75, mem: 96}
+          - {cpu: 75, mem: 112}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@v4
+        with:
+          name: router-bench-binary
+          path: dist
+      - name: Install signed Ubuntu virtualization tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends qemu-system-mips iproute2 iputils-ping iperf3 e2fsprogs openssl
+      - name: Boot real OpenWrt guest and measure
+        env:
+          CPU: ${{ matrix.cpu }}
+          MEMORY: ${{ matrix.mem }}
+          NODES: ${{ inputs.nodes || '10000' }}
+        run: python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$CPU" --mem "$MEMORY" --nodes "$NODES" --out result
+      - name: Upload measurements and serial trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: router-case-${{ matrix.cpu }}-${{ matrix.mem }}
+          path: result/
+          if-no-files-found: warn
+          retention-days: 14
+  report:
+    name: Constrained optimum and routing regression
+    if: always()
+    needs: [build, measure]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: router-case-*
+          path: cases
+      - name: Publish actual measurements to Actions Summary
+        run: |
+          mkdir -p report
+          set +e
+          python3 tests/router-performance/report.py cases --output report/summary.md
+          rc=$?
+          set -e
+          cat report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: router-performance-report
+          path: report/
+          retention-days: 30

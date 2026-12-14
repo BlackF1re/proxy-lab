@@ -1,0 +1,253 @@
+"""Boot pinned OpenWrt/MIPS in a 256 MiB VM and measure real forwarded traffic."""
+import argparse
+import csv
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import statistics
+import subprocess as sp
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+PHASES = ("baseline-light", "baseline-busy", "light", "busy", "recovery")
+PREFIX = "https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/openwrt-25.12.6-malta-le-"
+FILES = {
+    "vmlinux.elf": "865d6e9054635ccd92c56c736f5d4fcd837988411f490060752f8cb0d106105c",
+    "rootfs-ext4.img.gz": "e746fffbf4c66703011ab4dea3ddbe9485e75a9ddb4a86ad6350e3c2e88ce6fa",
+}
+
+
+def cmd(*args, **kw):
+    return sp.run([str(a) for a in args], check=True, **kw)
+
+
+def root(*args, **kw):
+    return cmd("sudo", *args, **kw)
+
+
+def ns(name, *args):
+    return ["sudo", "ip", "netns", "exec", name, *map(str, args)]
+
+
+def download(work):
+    for name, expected in FILES.items():
+        target = work / name
+        cmd("curl", "-fSL", "--retry", "4", "--max-time", "180", PREFIX + name, "-o", target)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"SHA256 mismatch: {name}")
+
+
+def network(name, subnet):
+    # A bridge connects a TAP NIC to an isolated Linux endpoint namespace.
+    # Neither bridge has a host IP, physical NIC, or external default route.
+    bridge, tap, veth = "plb" + name, "plt" + name, "plv" + name
+    root("ip", "netns", "add", name)
+    root("ip", "link", "add", bridge, "type", "bridge")
+    root("ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", os.getuid())
+    root("ip", "link", "add", veth, "type", "veth", "peer", "name", "endpoint")
+    root("ip", "link", "set", "endpoint", "netns", name)
+    for dev in (tap, veth):
+        root("ip", "link", "set", dev, "master", bridge)
+        root("ip", "link", "set", dev, "up")
+    root("ip", "link", "set", bridge, "up")
+    cmd(*ns(name, "ip", "link", "set", "lo", "up"))
+    cmd(*ns(name, "ip", "addr", "add", subnet + ".1/24", "dev", "endpoint"))
+    cmd(*ns(name, "ip", "link", "set", "endpoint", "up"))
+    other = "198.51.100" if name == "lan" else "192.0.2"
+    cmd(*ns(name, "ip", "route", "add", other + ".0/24", "via", subnet + ".2"))
+
+
+def cleanup_network():
+    for name in ("lan", "wan"):
+        out = sp.run(["sudo", "ip", "netns", "pids", name], capture_output=True, text=True)
+        for pid in out.stdout.split():
+            sp.run(["sudo", "kill", "-TERM", pid], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        for dev in ("plv" + name, "plt" + name, "plb" + name):
+            sp.run(["sudo", "ip", "link", "del", dev], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["sudo", "ip", "netns", "del", name], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+def inject(work, binary, cpu, mem):
+    image = work / "rootfs.img"
+    with image.open("wb") as out:
+        cmd("gzip", "-dc", work / "rootfs-ext4.img.gz", stdout=out)
+    cmd("truncate", "-s", "512M", image)
+    # e2fsck status 1 means it corrected filesystem metadata.
+    result = sp.run(["e2fsck", "-fy", str(image)])
+    if result.returncode not in (0, 1):
+        raise RuntimeError("e2fsck failed")
+    cmd("resize2fs", image)
+    mount = work / "mount"
+    mount.mkdir()
+    root("mount", "-o", "loop", image, mount)
+    try:
+        settings = work / "settings"
+        settings.write_text(f"CPU={cpu}\nMEM={mem}\n")
+        rc = work / "rc.local"
+        rc.write_text("#!/bin/sh\n(/root/router-bench.sh >/dev/console 2>&1) &\nexit 0\n")
+        for src, dest, mode in [
+            (binary, "root/check-storage.test", "0755"),
+            (HERE / "guest.sh", "root/router-bench.sh", "0755"),
+            (settings, "root/bench-settings", "0600"),
+            (work / "fixture.crt", "root/fixture.crt", "0644"),
+            (HERE / "network", "etc/config/network", "0600"),
+            (HERE / "firewall", "etc/config/firewall", "0600"),
+            (rc, "etc/rc.local", "0755"),
+        ]:
+            root("install", "-m", mode, src, mount / dest)
+        root("sync")
+    finally:
+        root("umount", mount)
+    return image
+
+
+def wait_marker(serial, process, marker, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        text = serial.read_text(errors="replace")
+        if marker in text:
+            return text
+        if "BENCH_ERROR " in text or "BENCH_FINISH " in text:
+            raise RuntimeError("guest benchmark failed before " + marker)
+        if process.poll() is not None:
+            raise RuntimeError("QEMU exited before " + marker)
+        time.sleep(.25)
+    raise TimeoutError(marker)
+
+
+def percentile(values, p):
+    return sorted(values)[min(len(values)-1, max(0, int(p*len(values)+.999)-1))] if values else None
+
+
+def route_measure(phase, out):
+    # Actual LAN->WAN packets cross both emulated NICs and OpenWrt forwarding.
+    rate = "4M" if "busy" in phase else "1M"
+    ping = sp.Popen(ns("lan", "ping", "-n", "-i", ".2", "-w", "15", "198.51.100.1"),
+                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    traffic = sp.run(ns("lan", "iperf3", "-c", "198.51.100.1", "-u", "-b", rate, "-t", "12", "-J"),
+                     capture_output=True, text=True, timeout=18)
+    ping_text, _ = ping.communicate(timeout=20)
+    (out / f"{phase}-ping.txt").write_text(ping_text)
+    (out / f"{phase}-iperf.json").write_text(traffic.stdout)
+    delays = [float(x) for x in re.findall(r"time=([0-9.]+) ms", ping_text)]
+    loss = re.search(r"([0-9.]+)% packet loss", ping_text)
+    report = json.loads(traffic.stdout or "{}")
+    end = report.get("end", {})
+    received = end.get("sum_received", end.get("sum", {}))
+    return dict(p95_ms=percentile(delays, .95), p99_ms=percentile(delays, .99),
+                ping_loss=float(loss.group(1)) if loss else 100.,
+                mbps=received.get("bits_per_second", 0)/1e6,
+                udp_loss=received.get("lost_percent", 100.),
+                iperf_ok=traffic.returncode == 0 and bool(received))
+
+
+def parse_samples(text, out):
+    rows = []
+    for match in re.finditer(r"BENCH_SAMPLE ([a-z-]+) (\d+) (-?\d+) (-?\d+) (\d+) (\d+) (\d+) (\d+) (-?\d+)", text):
+        phase, *nums = match.groups()
+        rows.append(dict(zip(("phase", "time", "memory_bytes", "memory_peak_bytes",
+                              "available_kib", "rss_kib", "cpu_usec", "oom_kill",
+                              "cpu_target"), [phase, *map(int, nums)])))
+    if not rows:
+        raise RuntimeError("no guest resource samples")
+    with (out / "samples.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+def run(args, work, out, summary):
+    download(work)
+    cmd("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "-subj", "/CN=router-fixture", "-addext", "subjectAltName=IP:198.51.100.1",
+        "-keyout", work / "fixture.key", "-out", work / "fixture.crt")
+    image = inject(work, args.binary, args.cpu, args.mem)
+    network("lan", "192.0.2")
+    network("wan", "198.51.100")
+    serial = out / "serial.log"
+    serial.touch()
+    with (out / "fixture.log").open("w") as fixture_log, (out / "qemu.log").open("w") as qemu_log:
+        fixture = sp.Popen(ns("wan", "python3", HERE / "fixture.py", "--nodes", args.nodes,
+                             "--cert", work / "fixture.crt", "--key", work / "fixture.key"),
+                           stdout=fixture_log, stderr=sp.STDOUT)
+        iperf = sp.Popen(ns("wan", "iperf3", "-s"), stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        qemu = None
+        try:
+            wait_marker(out / "fixture.log", fixture, "FIXTURE_READY", 20)
+            qemu = sp.Popen(["qemu-system-mipsel", "-M", "malta", "-cpu", "24Kc",
+                            "-m", "256", "-smp", "1", "-kernel", str(work / "vmlinux.elf"),
+                            "-drive", f"file={image},format=raw,if=ide",
+                            "-append", "root=/dev/sda rootwait rw console=ttyS0",
+                            "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
+                            "-no-reboot", "-netdev", "tap,id=wan,ifname=pltwan,script=no,downscript=no",
+                            "-device", "pcnet,netdev=wan,mac=52:54:00:10:00:02",
+                            "-netdev", "tap,id=lan,ifname=pltlan,script=no,downscript=no",
+                            "-device", "pcnet,netdev=lan,mac=52:54:00:10:00:01"],
+                           stdout=qemu_log, stderr=sp.STDOUT)
+            routes = {}
+            for phase in PHASES:
+                wait_marker(serial, qemu, "BENCH_PHASE " + phase, 300)
+                routes[phase] = route_measure(phase, out)
+                summary["routes"] = routes
+            text = wait_marker(serial, qemu, "BENCH_FINISH ", 240)
+            result = re.findall(r"BENCH_RESULT (\{[^\r\n]+\})", text)
+            finish = re.findall(r"BENCH_FINISH (\d+)", text)
+            rows = parse_samples(text, out)
+            if not result or not finish:
+                raise RuntimeError("no complete engine result")
+            summary.update(json.loads(result[-1]))
+            active = [r for r in rows if r["phase"] not in ("baseline-light", "baseline-busy")]
+            summary.update(exit_code=int(finish[-1]),
+                           peak_memory_mib=max(max(r["memory_bytes"], r["memory_peak_bytes"]) for r in active)/2**20,
+                           peak_rss_mib=max(r["rss_kib"] for r in active)/1024,
+                           min_available_mib=min(r["available_kib"] for r in active)/1024,
+                           oom_kill=max(r["oom_kill"] for r in active),
+                           cpu_seconds=max(r["cpu_usec"] for r in active)/1e6,
+                           target_min=min((r["cpu_target"] for r in active if r["cpu_target"]>=0),default=None),
+                           target_max=max((r["cpu_target"] for r in active if r["cpu_target"]>=0),default=None))
+            for phase in ("light", "busy", "recovery"):
+                selected = [r["cpu_target"] for r in active if r["phase"]==phase and r["cpu_target"]>=0]
+                summary["target_" + phase] = statistics.median(selected) if selected else None
+            if summary["exit_code"] != 0:
+                raise RuntimeError("checker exited nonzero")
+        finally:
+            if qemu and qemu.poll() is None:
+                qemu.terminate()
+                try:
+                    qemu.wait(timeout=10)
+                except sp.TimeoutExpired:
+                    qemu.kill()
+                    qemu.wait()
+            fixture.terminate()
+            iperf.terminate()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--binary", type=pathlib.Path, required=True)
+    p.add_argument("--cpu", type=int, choices=range(5, 101), required=True)
+    p.add_argument("--mem", type=int, choices=range(64, 129), required=True)
+    p.add_argument("--nodes", type=int, choices=(2000, 10000), default=10000)
+    p.add_argument("--out", type=pathlib.Path, required=True)
+    args = p.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    summary = dict(cpu_ceiling=args.cpu, memory_limit_mib=args.mem, fixture_nodes=args.nodes,
+                   platform="OpenWrt 25.12.6 Malta MIPS32 LE / 256 MiB / 1 vCPU")
+    try:
+        with tempfile.TemporaryDirectory(prefix="router-perf-") as tmp:
+            run(args, pathlib.Path(tmp), args.out, summary)
+    except Exception as e:
+        summary["error"] = str(e)
+        raise
+    finally:
+        cleanup_network()
+        (args.out / "result.json").write_text(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    main()

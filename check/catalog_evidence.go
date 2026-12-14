@@ -4,6 +4,7 @@ import (
  "context"
  "database/sql"
  "net/http"
+ "net"
  "os"
  "strings"
  "sync"
@@ -56,6 +57,8 @@ func(h *catalogHealth) check(ctx context.Context,key string,ttl time.Duration,ex
 func(h *catalogHealth) control(ctx context.Context,exclude string,test func(*http.Client)bool)bool{
  timeout:=max(8*time.Second,time.Duration(config.GlobalConfig.Timeout)*time.Millisecond)
  transport:=&http.Transport{Proxy:nil,DisableKeepAlives:true,TLSHandshakeTimeout:timeout,DialContext:(proxyutils.LabPublicDialer{Timeout:timeout,MihomoDNS:true}).DialContext}
+ // The explicit trusted-network mode is also used by isolated integration fixtures.
+ if proxyutils.LabTrustedNetwork(){transport.DialContext=(&net.Dialer{Timeout:timeout}).DialContext}
  defer transport.CloseIdleConnections()
  if test(&http.Client{Transport:transport,Timeout:timeout}){return true}
  if h.catalog==nil||ctx.Err()!=nil{return false}

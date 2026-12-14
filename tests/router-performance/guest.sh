@@ -1,0 +1,112 @@
+#!/bin/sh
+# Runs only in the disposable OpenWrt image.
+set -eu
+fail(){ echo "BENCH_ERROR $*"; echo "BENCH_FINISH 1"; exit 1; }
+. /root/bench-settings
+lan=""
+wan=""
+for dev in /sys/class/net/*; do
+ case "$(cat "$dev/address")" in
+  52:54:00:10:00:01) lan="${dev##*/}";;
+  52:54:00:10:00:02) wan="${dev##*/}";;
+ esac
+done
+[ -n "$lan" ] && [ -n "$wan" ] || fail "two NICs required"
+uci set network.lan.device="$lan"
+uci set network.wan.device="$wan"
+uci commit network
+/etc/init.d/network restart
+/etc/init.d/firewall restart
+echo 1 > /proc/sys/net/ipv4/ip_forward
+for i in $(seq 1 30); do
+ ping -c 1 -W 1 198.51.100.1 >/dev/null 2>&1 && break
+ sleep 1
+done
+ping -c 1 -W 2 198.51.100.1 >/dev/null || fail "WAN fixture unreachable"
+[ -f /sys/fs/cgroup/cgroup.controllers ] || mount -t cgroup2 none /sys/fs/cgroup
+cg=/sys/fs/cgroup/proxy-lab
+grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
+grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
+if grep -qw cpu /sys/fs/cgroup/cgroup.controllers; then
+ grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control || (echo +cpu > /sys/fs/cgroup/cgroup.subtree_control) || true
+fi
+mkdir -p "$cg"
+echo $((MEM*1048576)) > "$cg/memory.max"
+echo 0 > "$cg/memory.swap.max"
+[ ! -f "$cg/memory.high" ] || echo $((MEM*1048576*9/10)) > "$cg/memory.high"
+[ ! -f "$cg/cpu.weight" ] || echo 10 > "$cg/cpu.weight"
+cpus="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo)"
+quota=$((CPU*cpus*1000))
+managed=0
+group="$cg"
+if [ -f "$cg/cpu.max" ] && printf '%s 100000\n' "$quota" > "$cg/cpu.max"; then
+ if grep -qw cpu "$cg/cgroup.subtree_control" || (echo +cpu > "$cg/cgroup.subtree_control"); then
+  mkdir -p "$cg/workload"
+  group="$cg/workload"
+  if printf '%s 100000\n' "$quota" > "$group/cpu.max"; then managed=1; fi
+ fi
+fi
+echo "BENCH_SYSTEM $(uname -m) $(uname -r) cpus=$cpus managed=$managed mem=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)"
+pid=0
+stresspid=0
+cleanup(){
+ if [ "$stresspid" -gt 0 ]; then kill "$stresspid" 2>/dev/null || true; fi
+ rm -f /tmp/bench-pressure
+ if [ "$pid" -gt 0 ]; then kill "$pid" 2>/dev/null || true; fi
+}
+trap cleanup EXIT INT TERM
+readnum(){ if [ -r "$1" ]; then cat "$1"; else echo -1; fi; }
+sample(){
+ avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+ rss=0
+ if [ "$pid" -gt 0 ] && [ -r "/proc/$pid/status" ]; then rss=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status"); fi
+ usage=$(awk '$1=="usage_usec"{print $2}' "$cg/cpu.stat")
+ oom=$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events")
+ target=-1
+ if [ -r "$group/cpu.max" ]; then
+  target=$(awk -v n="$cpus" '$1!="max"{printf "%d",$1*100/($2*n)} $1=="max"{print -1}' "$group/cpu.max")
+ fi
+ echo "BENCH_SAMPLE $1 $(date +%s) $(readnum "$cg/memory.current") $(readnum "$cg/memory.peak") ${avail:-0} ${rss:-0} ${usage:-0} ${oom:-0} $target"
+}
+phase(){
+ name="$1"; duration="$2"; busy="$3"
+ if [ "$busy" = 1 ]; then
+  dd if=/dev/zero of=/tmp/bench-pressure bs=1048576 count=24 2>/dev/null
+  yes >/dev/null & stresspid=$!
+ fi
+ echo "BENCH_PHASE $name"
+ end=$(( $(date +%s)+duration ))
+ while [ "$(date +%s)" -lt "$end" ]; do
+  sample "$name"
+  sleep 2
+ done
+ if [ "$stresspid" -gt 0 ]; then kill "$stresspid" 2>/dev/null || true; wait "$stresspid" 2>/dev/null || true; stresspid=0; fi
+ rm -f /tmp/bench-pressure
+}
+phase baseline-light 20 0
+phase baseline-busy 24 1
+mkdir -p /root/bench-data
+(
+ echo $$ > /dev/null
+ # The child enters the same resource hierarchy as the packaged service.
+ exec sh -c 'echo $$ > "$1/cgroup.procs"; shift; exec "$@"' sh "$group" \
+ env GOMEMLIMIT="$((MEM*2/3))MiB" GOGC=50 PROXY_LAB_LOW_MEMORY=1 \
+ PROXY_LAB_ENGINE=catalog PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
+ PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$CPU" \
+ PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=115 \
+ SUB_CHECK_AUDIT_DIR=/root/bench-data SUB_CHECK_TRUST_PRIVATE_NETWORK=1 \
+ SSL_CERT_FILE=/root/fixture.crt PROXY_LAB_QUALITY_MIB_PER_HOUR=2048 \
+ nice -n 10 /root/check-storage.test -test.run '^TestRouterPerformance$' -test.v -test.timeout=8m
+) &
+pid=$!
+phase light 42 0
+phase busy 30 1
+phase recovery 42 0
+set +e
+wait "$pid"
+code=$?
+set -e
+pid=0
+sample final
+echo "BENCH_FINISH $code"
+sync
