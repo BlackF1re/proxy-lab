@@ -30,6 +30,7 @@ jobs:
           python3 -m unittest discover -s tests/router-performance -p 'test_*.py'
           sh -n tests/router-performance/guest.sh
           sh -n tests/router-performance/storage-smoke.sh
+          sh -n tests/router-performance/launcher-smoke.sh
           sh -n packaging/openwrt/proxy-lab-storage
           sh -n packaging/openwrt/proxy-lab-payload
           sh -n tests/router-performance/install-bench-nic.sh
@@ -39,16 +40,32 @@ jobs:
         env:
           TARGET: linux-mipsle
           ROUTER_TEST: '1'
+          ROUTER_APK: '1'
           TARGET_OS: linux
           TARGET_ARCH: mipsle
           TOOLCHAIN: ramips/mt7621
           TOOLCHAIN_NAME: ramips-mt7621
           TOOLCHAIN_SHA: 0521891369a3f9f8d85b35ef99e84fd533f7e6f1835a96b0f09d2b98d9d08946
         run: bash packaging/build.sh
+      - name: Prepare exact local launcher payload fixture
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          archive="dist/proxy-lab-$version-linux-mipsle-router.gz"
+          raw="$(mktemp)"
+          trap 'rm -f "$raw"' EXIT
+          gzip -dc "$archive" > "$raw"
+          printf '%s %s %s %s %s %s\n' "$version" linux-mipsle "$(wc -c < "$archive")" "$(wc -c < "$raw")" "$(sha256sum "$archive" | cut -d ' ' -f1)" "$(sha256sum "$raw" | cut -d ' ' -f1)" > dist/payload.meta
+          mv "$archive" dist/router-payload.gz
+          GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/proxy-lab-nnp packaging/openwrt/nnp.go
       - uses: actions/upload-artifact@v4
         with:
           name: router-bench-binary
-          path: dist/check-storage.test
+          path: |
+            dist/check-storage.test
+            dist/payload.meta
+            dist/router-payload.gz
+            dist/proxy-lab-nnp
           if-no-files-found: error
           retention-days: 3
   measure:

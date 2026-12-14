@@ -134,6 +134,7 @@ echo 3 > /proc/sys/vm/drop_caches
 phase baseline-light 30 0
 phase baseline-busy 30 1
 if [ "$SMOKE" = 1 ]; then
+ /root/launcher-smoke.sh || fail "volatile service launch"
  echo "BENCH_SMOKE_OK"
  reported=1
  echo "BENCH_FINISH 0"
