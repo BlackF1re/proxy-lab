@@ -46,5 +46,18 @@ class TestSelection(unittest.TestCase):
 
     def test_memory_regression(self):
         r=self.fixture()
+        # No reduction, but recovery is otherwise valid. Isolate the
+        # failure so the preceding recovery-safety check cannot mask it.
         r["go_memory_min"]=64
+        r["go_memory-recovery_max"]=64
         self.assertIn("memory target did not decrease under stress",evaluate(r))
+
+    def test_memory_recovery_regression(self):
+        r=self.fixture()
+        r["go_memory-recovery_max"]=32
+        self.assertIn("memory target did not adapt safely",evaluate(r))
+
+    def test_missing_memory_telemetry(self):
+        r=self.fixture()
+        del r["go_memory_min"]
+        self.assertIn("missing memory controller telemetry",evaluate(r))
