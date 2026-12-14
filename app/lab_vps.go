@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/utils"
+	"github.com/BlackF1re/proxy-lab/check"
 	"github.com/gin-gonic/gin"
 )
 
@@ -434,6 +435,7 @@ func managedManifest(run string) ([]byte, error) {
 	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), run)
 	var status struct {
 		State        string         `json:"state"`
+		Engine       string         `json:"engine"`
 		Finished     time.Time      `json:"finished"`
 		Sources      int            `json:"sources"`
 		SourceStatus map[string]int `json:"source_status"`
@@ -444,7 +446,7 @@ func managedManifest(run string) ([]byte, error) {
 		return nil, errors.New("run is outdated or incomplete")
 	}
 	okSources := status.SourceStatus["ok"] + status.SourceStatus["cached"] + status.SourceStatus["empty"]
-	if status.Sources > 0 && okSources*100 < 80*status.Sources {
+	if status.Engine!="catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
 		return nil, errors.New("less than 80% of sources were available; previous publication preserved")
 	}
 	var quality struct {
@@ -452,7 +454,7 @@ func managedManifest(run string) ([]byte, error) {
 		Exported int  `json:"exported"`
 	}
 	b, ok = readLabJSON(filepath.Join(dir, "quality-status.json"))
-	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || quality.Exported < 1 {
+	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine!="catalog") {
 		return nil, errors.New("quality pool is incomplete or empty")
 	}
 	f, err := os.Open(filepath.Join(dir, "quality-managed.json"))
@@ -539,6 +541,8 @@ func (app *App) publishNewestVPSRun() {
 		if !entry.IsDir() || !safeLabRun(run) {
 			continue
 		}
+		if check.CatalogEngineEnabled() && !strings.Contains(run,"-catalog-"){continue}
+		if !check.CatalogEngineEnabled() && strings.Contains(run,"-catalog-"){continue}
 		if run <= cfg.LastRun {
 			break
 		}

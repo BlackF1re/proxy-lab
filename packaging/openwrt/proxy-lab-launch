@@ -6,6 +6,8 @@ mount="$(uci -q get proxy-lab.main.mount)"
 root="$(uci -q get proxy-lab.main.directory)"
 mem="$(uci -q get proxy-lab.main.memory_mib)"
 workers="$(uci -q get proxy-lab.main.workers)"
+engine="$(uci -q get proxy-lab.main.engine || echo round)"
+case "$engine" in round|catalog) ;; *) fail "invalid engine";; esac
 case "$mount" in /*) ;; *) fail "invalid mount";; esac
 case "$root" in "$mount"/*) ;; *) fail "directory must be on configured mount";; esac
 case "$mem:$workers" in *[!0-9:]*) fail "invalid limits";; esac
@@ -64,5 +66,5 @@ test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.s
 /usr/libexec/proxy-lab-guard
 cd "$state"
 echo 0 > "$cg/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 GOMAXPROCS=2 PROXY_LAB_LOW_MEMORY=1 TMPDIR="$state/tmp" LOG_LEVEL=info \
+exec env GOMEMLIMIT="$((mem*2/3))MiB" GOGC=50 GOMAXPROCS=2 PROXY_LAB_LOW_MEMORY=1 PROXY_LAB_ENGINE="$engine" TMPDIR="$state/tmp" LOG_LEVEL=info \
  nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$state/config.yaml"

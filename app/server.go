@@ -87,6 +87,9 @@ func (app *App) newRouter() (*gin.Engine, error) {
 
 	// 静态文件路由 - 订阅服务相关，始终启用
 	// 最初不应该不带路径，现在保持兼容
+	if check.CatalogEngineEnabled(){
+		app.installCatalogSubscriptions(router)
+	}else{
 	router.StaticFile("/all.yaml", saver.OutputPath+"/all.yaml")
 	router.StaticFile("/all.txt", saver.OutputPath+"/all.txt")
 	router.StaticFile("/base64.txt", saver.OutputPath+"/base64.txt")
@@ -96,6 +99,7 @@ func (app *App) newRouter() (*gin.Engine, error) {
 	router.StaticFile("/bdg.yaml", saver.OutputPath+"/bdg.yaml")
 
 	router.Static("/sub/", saver.OutputPath)
+	}
 
 	// Public export: serves only files generated from the admin page, never converts.
 	// Not under /sub/, which would conflict with the static route above.
@@ -156,6 +160,10 @@ func (app *App) newRouter() (*gin.Engine, error) {
 
 // exportHandler serves a generated export. It is public and never triggers a conversion.
 func (app *App) exportHandler(c *gin.Context) {
+	if check.CatalogEngineEnabled(){
+		c.String(http.StatusServiceUnavailable,"Catalog mode serves freshness-filtered YAML subscriptions; static exports are disabled")
+		return
+	}
 	id := c.Param("target")
 	if t, ok := export.Lookup(id); !ok || t.Preset {
 		c.String(http.StatusNotFound, export.ErrUnknownTarget.Error())

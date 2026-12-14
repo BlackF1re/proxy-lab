@@ -218,6 +218,10 @@ func safeLabRun(s string) bool {
 	return true
 }
 func (app *App) publishLab(c *gin.Context) {
+	if check.CatalogEngineEnabled(){
+		c.JSON(409,gin.H{"error":uiMessage(c,"Use the managed VPS publisher for catalog expiry support","Используй управляемую VPS-публикацию с поддержкой срока действия узлов")})
+		return
+	}
 	var req struct {
 		Run     string `json:"run"`
 		Confirm bool   `json:"confirm"`

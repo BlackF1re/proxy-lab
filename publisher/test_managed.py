@@ -53,6 +53,26 @@ class PublisherTest(unittest.TestCase):
         self.assertNotIn("top", self.catalog.state["profiles"])
         self.assertIsNone(self.catalog.download("top", new))
 
+    def test_catalog_expiry_and_authoritative_empty(self):
+        from unittest.mock import patch
+        stamp = self.stamp
+        data = json.loads(publication(stamp))
+        data.update(engine="catalog", expires_at=[stamp + 30, stamp + 120])
+        self.catalog.publish(json.dumps(data).encode(), 0)
+        token = self.catalog.state["profiles"]["global"]["token"]
+        with patch("managed.time.time", return_value=stamp + 31):
+            self.assertEqual([p["name"] for p in self.catalog.download("global", token)["proxies"]], ["Node 1"])
+            self.assertEqual(next(x["nodes"] for x in self.catalog.view()["profiles"] if x["id"] == "global"), 1)
+            self.catalog = Catalog(self.root)
+            self.assertEqual(len(self.catalog.download("global", token)["proxies"]), 1)
+        empty = {"version": 2, "checked_at": stamp + 1, "engine": "catalog",
+                 "proxies": [], "profiles": {"global": [], "preferred": []}, "expires_at": []}
+        self.catalog.publish(json.dumps(empty).encode(), 1)
+        self.assertEqual(self.catalog.download("global", token), {"proxies": []})
+        invalid = dict(data, checked_at=stamp + 2, expires_at=[stamp + 1, stamp + 120])
+        with self.assertRaises(ValueError):
+            self.catalog.publish(json.dumps(invalid).encode(), 2)
+
     def test_http_contract(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.admin, server.upload, server.catalog = b"admin-test", b"upload-test", self.catalog

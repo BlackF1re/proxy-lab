@@ -48,10 +48,18 @@ class Catalog:
         finally:
             Path(stage.name).unlink(missing_ok=True)
 
+    @staticmethod
+    def fresh_indexes(state, indexes, now):
+        expiry = state.get("expires_at")
+        if expiry is None:
+            return indexes  # Backward compatible legacy generations.
+        return [i for i in indexes if expiry[i] > now]
+
     def view(self):
         state = self.state
+        now = int(time.time())
         return {"revision": state["revision"], "checked_at": state["checked_at"], "profiles": [
-            {"id": name, "nodes": len(item["indexes"]), "path": f'/subscriptions/{item["token"]}/{name}.yaml'}
+            {"id": name, "nodes": len(self.fresh_indexes(state, item["indexes"], now)), "path": f'/subscriptions/{item["token"]}/{name}.yaml'}
             for name, item in sorted(state["profiles"].items())
         ]}
 
@@ -70,9 +78,20 @@ class Catalog:
             now = int(time.time())
             if type(stamp) is not int or not now - 86400 <= stamp <= now + 60 or stamp <= old["checked_at"]:
                 raise Conflict()
-            if not isinstance(nodes, list) or not 0 < len(nodes) <= 100000:
+            continuous = data.get("engine") == "catalog"
+            if not isinstance(nodes, list) or len(nodes) > 100000 or (not nodes and not continuous):
                 raise ValueError()
-            if len(nodes) * 2 < len(old.get("proxies", [])):
+            expiry = data.get("expires_at")
+            if continuous:
+                # The authenticated continuous engine may retire confirmed
+                # failures or expired nodes, including a fully empty pool.
+                # Expiry is tied to the observation, never to request time.
+                if (not isinstance(expiry, list) or len(expiry) != len(nodes)
+                        or not all(type(x) is int and stamp < x <= stamp + 86400 for x in expiry)):
+                    raise ValueError()
+            elif expiry is not None or data.get("engine") is not None:
+                raise ValueError()
+            elif len(nodes) * 2 < len(old.get("proxies", [])):
                 raise Conflict()
             names = set()
             for node in nodes:
@@ -101,13 +120,16 @@ class Catalog:
                 if name in deleted:
                     continue
                 existing = old["profiles"].get(name)
-                if not indexes and existing and existing["indexes"]:
+                if not continuous and not indexes and existing and existing["indexes"]:
                     raise ValueError()
                 current[name] = {"token": existing["token"] if existing else secrets.token_hex(32),
                                  "indexes": indexes}
-            self.save({"revision": revision + 1, "checked_at": stamp, "digest": digest,
-                       "proxies": nodes, "profiles": current,
-                       "deleted": {name: deleted[name] for name in deleted if name in profiles or stamp <= deleted[name]}})
+            state = {"revision": revision + 1, "checked_at": stamp, "digest": digest,
+                     "proxies": nodes, "profiles": current,
+                     "deleted": {name: deleted[name] for name in deleted if name in profiles or stamp <= deleted[name]}}
+            if continuous:
+                state["expires_at"] = expiry
+            self.save(state)
 
     def modify(self, name, revision, remove):
         with self.lock:
@@ -129,7 +151,7 @@ class Catalog:
         state = self.state
         profile = state["profiles"].get(name)
         if profile and hmac.compare_digest(token, profile["token"]):
-            return {"proxies": [state["proxies"][i] for i in profile["indexes"]]}
+            return {"proxies": [state["proxies"][i] for i in self.fresh_indexes(state, profile["indexes"], int(time.time()))]}
         return None
 
 
