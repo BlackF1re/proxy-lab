@@ -29,12 +29,16 @@ jobs:
           python3 -m compileall -q tests/router-performance
           python3 -m unittest discover -s tests/router-performance -p 'test_*.py'
           sh -n tests/router-performance/guest.sh
+          sh -n tests/router-performance/storage-smoke.sh
+          sh -n packaging/openwrt/proxy-lab-storage
+          sh -n packaging/openwrt/proxy-lab-payload
           sh -n tests/router-performance/install-bench-nic.sh
           sh -n packaging/openwrt/proxy-lab-resources
           sh -n packaging/openwrt/proxy-lab-launch
       - name: Build with the hEX OpenWrt toolchain
         env:
           TARGET: linux-mipsle
+          ROUTER_TEST: '1'
           TARGET_OS: linux
           TARGET_ARCH: mipsle
           TOOLCHAIN: ramips/mt7621

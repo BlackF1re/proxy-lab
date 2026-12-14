@@ -48,3 +48,8 @@ docker run --rm --platform linux/amd64 \
       make_package "$1-r1" "$2" "/out/.smoke/proxy-lab-$1-r1_$2.apk"
     fi
   ' sh "$version" "$APK_ARCH"
+
+# Prevent accidental reintroduction of the full checker into the system APK.
+apk_bytes="$(wc -c < "dist/proxy-lab-$version-r0_$APK_ARCH.apk")"
+printf 'Router bootstrap APK: %s bytes\n' "$apk_bytes"
+test "$apk_bytes" -le 2097152 || { echo "bootstrap APK exceeds 2 MiB" >&2; exit 1; }

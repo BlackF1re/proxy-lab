@@ -22,7 +22,9 @@ if [[ -n "${TOOLCHAIN:-}" ]]; then
   export GOMIPS=softfloat CGO_ENABLED=1
   tags=headless,sqlite_cgo,netgo,osusergo,sqlite_omit_load_extension
   ld="$ld -linkmode external -extldflags=-static"
-  go test -c -tags="$tags" -mod=readonly -ldflags='-linkmode external -extldflags=-static' -o dist/check-storage.test ./check
+  test_tags="$tags"
+  if [[ -n "${ROUTER_APK:-}${ROUTER_TEST:-}" ]]; then test_tags="$tags,no_tailscale,no_zerotier,no_easytier,router_lite"; fi
+  go test -c -tags="$test_tags" -mod=readonly -ldflags='-linkmode external -extldflags=-static' -o dist/check-storage.test ./check
 fi
 go build -tags="$tags" -mod=readonly -trimpath -buildvcs=false -ldflags="$ld" -o "$stage/$exe" .
 cp LICENSE NOTICE.md "$stage/"
@@ -32,5 +34,8 @@ if [[ -n "${ROUTER_APK:-}" ]]; then
   router_tags="$tags,no_tailscale,no_zerotier,no_easytier,router_lite"
   go build -tags="$router_tags" -mod=readonly -trimpath -buildvcs=false -ldflags="$ld" -o "$stage/proxy-lab-router" .
   gzip -n -c "$stage/proxy-lab-router" > "dist/proxy-lab-$version-$TARGET-router.gz"
-  printf '%s %s\n' "$(wc -c < "$stage/$exe")" "$(wc -c < "$stage/proxy-lab-router")" | tee "dist/router-size-$TARGET.txt"
+  full_size="$(wc -c < "$stage/$exe")"
+  router_size="$(wc -c < "$stage/proxy-lab-router")"
+  printf 'Full binary: %s bytes; router binary: %s bytes\n' "$full_size" "$router_size"
+  test "$router_size" -lt "$full_size" || { echo "router build is not smaller" >&2; exit 1; }
 fi

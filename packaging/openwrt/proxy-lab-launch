@@ -63,6 +63,7 @@ if [ ! -d "$runtime" ]; then mkdir -m0755 "$runtime"; fi
 [ "$(find "$runtime" -maxdepth 0 -type d -user 0 -perm 0755 -print)" = "$runtime" ] || fail "unsafe runtime directory"
 if awk -v p="$runtime" '$2==p{found=1} END{exit !found}' /proc/mounts; then
  awk -v p="$runtime" '$2==p&&$1=="proxy-lab-runtime"&&$3=="tmpfs"{ok=1} END{exit !ok}' /proc/mounts || fail "unexpected runtime mount"
+ mount -o "remount,size=${runtime_cap}m,nosuid,nodev" "$runtime" || fail "existing runtime data exceeds current RAM budget; stop and restart after clearing volatile state or reboot"
 else
  mount -t tmpfs -o "size=${runtime_cap}m,mode=0755,nosuid,nodev" proxy-lab-runtime "$runtime" || fail "cannot create bounded runtime tmpfs"
 fi

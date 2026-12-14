@@ -121,6 +121,9 @@ phase(){
  if [ "$stresspid" -gt 0 ]; then kill "$stresspid" 2>/dev/null || true; wait "$stresspid" 2>/dev/null || true; stresspid=0; fi
  rm -f /tmp/bench-pressure
 }
+# Exercise actual OpenWrt tmpfs/bind mount behavior in the disposable guest.
+# The same mount planner is used by the package launcher.
+/root/storage-smoke.sh || fail "storage smoke"
 # Fail before measuring if the real parser, SQLite, TLS or adapter is broken.
 env PROXY_LAB_ROUTER_BENCH=1 SUB_CHECK_TRUST_PRIVATE_NETWORK=1 SSL_CERT_FILE=/root/fixture.crt \
  /root/check-storage.test -test.run '^TestRouterFixturePreflight$' -test.v -test.timeout=3m || fail "fixture preflight"
@@ -143,7 +146,7 @@ mkdir -p /root/bench-data
  # The child enters the same resource hierarchy as the packaged service.
  exec sh -c 'echo $$ > "$1/cgroup.procs"; shift; exec "$@"' sh "$group" \
  env GOMEMLIMIT="$((MEM*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$MEM" GOGC=50 PROXY_LAB_LOW_MEMORY="$([ "$MEM" -le 192 ] && echo 1 || echo 0)" \
- PROXY_LAB_ENGINE=catalog PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
+ PROXY_LAB_ENGINE=catalog PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE=block PROXY_LAB_CATALOG_MAX_MIB=128 PROXY_LAB_STORAGE_RESERVE_MIB=8 PROXY_LAB_WRITE_BATCH_MS="$([ "$requested_cpu" = auto ] && echo 150 || echo 1000)" PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
  PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$INITIAL" \
  PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$([ "$requested_cpu" = auto ] && echo 0 || echo "$CPU")" ROUTER_BENCH_SECONDS=600 ROUTER_BENCH_NODES="$NODES" \
  SUB_CHECK_AUDIT_DIR=/root/bench-data SUB_CHECK_TRUST_PRIVATE_NETWORK=1 \

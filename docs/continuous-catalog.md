@@ -39,7 +39,7 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 | `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | auto (20% starting target) |
 | Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s per CPU (low-memory mode) |
 | `memory_mib` (OpenWrt) | Go memory limit + cgroup | auto (safe startup envelope, 64–2048 MiB) |
-| `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | 8192 |
+| `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | auto on managed OpenWrt; 8192 elsewhere |
 | `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
 | `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
 | `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
