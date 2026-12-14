@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"github.com/BlackF1re/proxy-lab/config"
 )
 
 const (
@@ -36,7 +37,10 @@ type catalogSample struct {
 }
 
 func (c *labCatalog) jobScope() string {
-	return fmt.Sprintf("%x",sha256.Sum256([]byte(c.scope+"|"+labScope(c.control)+"|"+labQualityPolicy(c.control))))
+	window,passes:=0,0
+	if c.control.Quality!=nil{window,passes=c.control.Quality.QualityWindow,c.control.Quality.QualityMinPasses}
+	dns,_:=json.Marshal(config.GlobalConfig.DNS)
+	return fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%d|%s",c.scope,labScope(c.control),labQualityPolicy(c.control),window,passes,dns))))
 }
 
 func initCatalogJobs(tx *sql.Tx) error {
@@ -255,15 +259,22 @@ func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalog
 		c.jobScope(),now.Add(-c.qualityFreshness()).Unix(),now.Add(-c.probeFreshness()).Unix(),c.scope,c.sourceCutoff(now),limit)
 	if err!=nil{return nil,err}
 	defer rows.Close()
-	var out []catalogPoolResult
+	out:=make([]catalogPoolResult,0,min(limit,128))
+	var bytesUsed int
 	for rows.Next(){
 		var raw []byte
 		var probe,quality int64
 		if err:=rows.Scan(&raw,&probe,&quality);err!=nil{return nil,err}
+		bytesUsed+=len(raw)
+		if bytesUsed>8<<20{break}
 		var p catalogPoolResult
 		decoder:=json.NewDecoder(bytes.NewReader(raw))
 		if err:=decoder.Decode(&p);err!=nil{return nil,err}
 		p.Expires=min(probe+int64(c.probeFreshness()/time.Second),quality+int64(c.qualityFreshness()/time.Second))
+		if p.Expires<=now.Unix(){continue}
+		rawProxy,err:=json.Marshal(p.Result.Proxy)
+		if err!=nil{return nil,err}
+		if err:=decodeCatalogConfig(rawProxy,&p.Result.Proxy);err!=nil{return nil,err}
 		out=append(out,p)
 	}
 	return out,rows.Err()

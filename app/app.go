@@ -250,6 +250,16 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 		}
 		app.checking.Store(false)
 	}()
+	if check.CatalogEngineEnabled() && os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {
+		err:=check.RunLabCatalog(ctx,save.SaveLabQuality)
+		if err!=nil && !errors.Is(err,context.Canceled){
+			message:=err.Error()
+			if len(message)>500{message=message[:500]}
+			app.labError.Store(&message)
+			slog.Error("Catalog engine stopped","error",err)
+		}
+		return
+	}
 	run := save.BeginRun()
 	run.Stats = &check.RoundStats{}
 	nodeCount, err := app.checkProxies(ctx,run.Stats)

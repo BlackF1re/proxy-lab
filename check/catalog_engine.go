@@ -1,0 +1,284 @@
+package check
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+	"github.com/BlackF1re/proxy-lab/utils"
+	"github.com/juju/ratelimit"
+)
+
+func CatalogEngineEnabled()bool{return os.Getenv("PROXY_LAB_ENGINE")=="catalog"}
+
+type catalogRuntime struct{
+	catalog *labCatalog
+	base string
+	health catalogHealth
+	probeLimit atomic.Int32
+	qualityLimit atomic.Int32
+	probes atomic.Uint64
+	qualities atomic.Uint64
+	sourcePasses atomic.Uint64
+	sourceError atomic.Bool
+	workerError atomic.Bool
+	memoryPressure atomic.Bool
+	lastPublication atomic.Int64
+	published atomic.Int64
+}
+
+type catalogHealth struct{
+	mu sync.Mutex
+	checked time.Time
+	ok bool
+}
+
+// A failed local control request is inconclusive, not evidence of a failed
+// remote configuration. Positive node results are still accepted offline.
+func(h *catalogHealth)reachable(ctx context.Context)bool{
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.checked.IsZero() && time.Since(h.checked)<30*time.Second{return h.ok}
+	target:=os.Getenv("PROXY_LAB_HEALTH_URL")
+	if target==""{target="https://example.com/"}
+	transport:=&http.Transport{Proxy:nil,DisableKeepAlives:true,TLSHandshakeTimeout:5*time.Second}
+	defer transport.CloseIdleConnections()
+	client:=&http.Client{Transport:transport,Timeout:8*time.Second}
+	resp,err:=qualityRequest(client,target,8*time.Second,ctx)
+	ok:=false
+	if err==nil{
+		ok=resp.StatusCode>=200 && resp.StatusCode<300
+		resp.Body.Close()
+	}
+	if ctx.Err()==nil{h.checked,h.ok=time.Now(),ok}
+	return ok
+}
+
+func catalogWait(ctx context.Context,d time.Duration)bool{
+	t:=time.NewTimer(d)
+	defer t.Stop()
+	select{case <-ctx.Done():return false;case <-t.C:return true}
+}
+
+func (r *catalogRuntime) workerFailed(err error){
+	r.workerError.Store(true)
+	// SQL and transport errors may contain raw source credentials. Keep
+	// diagnostics generic on the public console.
+	slog.Warn("Catalog worker operation failed","kind",fmt.Sprintf("%T",err))
+}
+
+func (r *catalogRuntime) release(job *catalogJob,quality bool){
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+	defer cancel()
+	if err:=r.catalog.releaseJob(ctx,job,quality,time.Now());err!=nil{r.workerFailed(err)}
+}
+
+func catalogAudit(ctx context.Context,c *LabControl,node map[string]any)*sourceAudit{
+	id:=proxyutils.ConfigID(node)
+	return &sourceAudit{ctx:ctx,control:c,quality:c.Quality,nodes:map[string]*auditNode{id:{server:auditField(node["server"])}},qualityResults:map[string]qualityOutcome{}}
+}
+
+func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
+	// Stagger workers over a fixed fair cycle: working 30%, new 60%,
+	// retry 10%. Unused shares can be borrowed by any due class.
+	order:=[]int{catalogAlive,catalogNew,catalogNew,catalogFailed,catalogNew,catalogAlive,catalogNew,catalogNew,catalogAlive,catalogNew}
+	turn:=index
+	for ctx.Err()==nil{
+		if index>=int(r.probeLimit.Load()){
+			if !catalogWait(ctx,time.Second){return};continue
+		}
+		j,err:=r.catalog.claimJob(ctx,false,order[turn%len(order)],time.Now())
+		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
+		if j==nil{if !catalogWait(ctx,time.Second){return};continue}
+		turn++
+		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
+		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
+		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
+		result:=pc.checkAlive(j.node)
+		if taskCtx.Err()!=nil{
+			cancel()
+			r.release(j,false)
+			continue
+		}
+		// Succeed immediately, but require a healthy control path before
+		// recording a negative observation.
+		if result==nil && !r.health.reachable(taskCtx){
+			cancel()
+			r.release(j,false)
+			continue
+		}
+		var latency time.Duration
+		if result!=nil{latency=result.Latency}
+		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now())
+		cancel()
+		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{r.probes.Add(1)}
+	}
+}
+
+func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
+	for ctx.Err()==nil{
+		if index>=int(r.qualityLimit.Load()){
+			if !catalogWait(ctx,time.Second){return};continue
+		}
+		j,err:=r.catalog.claimJob(ctx,true,catalogAlive,time.Now())
+		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
+		if j==nil{if !catalogWait(ctx,time.Second){return};continue}
+		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
+		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
+		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
+		result:=pc.checkMedia(aliveResult{Proxy:j.node,Latency:j.latency})
+		if result!=nil && a.prepareQuality(result){a.checkQuality(result)}
+		o:=a.qualityResults[proxyutils.ConfigID(j.node)]
+		if result==nil || taskCtx.Err()!=nil || (o.stage!="passed" && !r.health.reachable(taskCtx)){
+			cancel()
+			r.release(j,true)
+			continue
+		}
+		ok,err:=r.catalog.completeQuality(taskCtx,j,*result,o,time.Now())
+		cancel()
+		if err!=nil{r.workerFailed(err);r.release(j,true)}else if ok{r.qualities.Add(1)}
+	}
+}
+
+func(r *catalogRuntime) sourceLoop(ctx context.Context){
+	for ctx.Err()==nil{
+		// An existing source pass is bounded by the configured fetch worker
+		// limit and byte limit. Do not launch new passes under memory pressure.
+		if r.memoryPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		err:=r.catalog.refresh(ctx)
+		if ctx.Err()!=nil{return}
+		r.sourceError.Store(err!=nil)
+		r.sourcePasses.Add(1)
+		if err!=nil{slog.Warn("Catalog source pass incomplete; committed snapshots retained")}
+		if !catalogWait(ctx,time.Minute){return}
+	}
+}
+
+func(r *catalogRuntime) seedLoop(ctx context.Context){
+	for ctx.Err()==nil{
+		n,err:=r.catalog.seedJobs(ctx,4096)
+		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
+		delay:=time.Second
+		if n==0||err!=nil{delay=10*time.Second}
+		if !catalogWait(ctx,delay){return}
+	}
+}
+
+// Static profile ceilings are never raised. Under Go memory pressure stop
+// admitting quality work and reduce primary work; increase with hysteresis.
+func(r *catalogRuntime) adapt(){
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	limit:=debug.SetMemoryLimit(-1)
+	used:=m.Sys-m.HeapReleased
+	if limit<=0||limit==math.MaxInt64{return}
+	pressure:=float64(used)/float64(limit)
+	c:=r.catalog.control
+	if pressure>=.85{
+		r.memoryPressure.Store(true)
+		r.qualityLimit.Store(0)
+		r.probeLimit.Store(max(1,r.probeLimit.Load()/2))
+	}else if pressure<=.65{
+		r.memoryPressure.Store(false)
+		r.probeLimit.Store(min(int32(c.AliveWorkers),r.probeLimit.Load()+1))
+		r.qualityLimit.Store(min(int32(min(c.ContentWorkers,c.SpeedWorkers)),r.qualityLimit.Load()+1))
+	}
+}
+
+func(r *catalogRuntime) status(ctx context.Context){
+	var newJobs,aliveJobs,failedJobs,dueQuality,sourceCount,configs int64
+	scope:=r.catalog.jobScope()
+	now:=time.Now().Unix()
+	for _,q:=range []struct{target *int64; query string; args []any}{
+		{&newJobs,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=0",[]any{scope}},
+		{&aliveJobs,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=1",[]any{scope}},
+		{&failedJobs,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=2",[]any{scope}},
+		{&dueQuality,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=1 AND next_quality<=?",[]any{scope,now}},
+		{&sourceCount,"SELECT count(*) FROM catalog_sources WHERE scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=catalog_sources.id)",[]any{r.catalog.scope}},
+		{&configs,"SELECT count(*) FROM catalog_configs",nil},
+	}{
+		if err:=r.catalog.db.QueryRowContext(ctx,q.query,q.args...).Scan(q.target);err!=nil{return}
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
+}
+
+// RunLabCatalog owns all checker workers until stopped. No legacy round
+// executes concurrently inside this process. Use a single writer service
+// per data directory. Settings are snapshotted for the lifetime of the engine.
+func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(int,error))error{
+	control,err:=ReadLabControl()
+	if err!=nil{return err}
+	if control.InputMode=="local"||control.Quality==nil||config.GlobalConfig.SaveMethod!="local"{
+		return fmt.Errorf("catalog engine requires subscriptions, quality settings and local saving")
+	}
+	if control.ForceFull{return fmt.Errorf("disable force_full for the continuous catalog engine")}
+	if control.IntervalMinutes>480{return fmt.Errorf("catalog engine requires interval_minutes <= 480")}
+	if os.Getenv("SUB_CHECK_SKIP")!=""{return fmt.Errorf("catalog engine does not support skipped probes")}
+	if target:=os.Getenv("PROXY_LAB_HEALTH_URL");target!=""&&!validQualityURL(target){return fmt.Errorf("invalid catalog health URL")}
+	probe,err:=url.Parse(config.GlobalConfig.AliveTestUrl)
+	if err!=nil||probe.Scheme!="https"||probe.Hostname()==""||probe.User!=nil{return fmt.Errorf("invalid availability URL")}
+	base:=os.Getenv("SUB_CHECK_AUDIT_DIR")
+	if base==""{return fmt.Errorf("missing catalog storage directory")}
+	if err:=os.MkdirAll(base,0700);err!=nil{return err}
+	store,err:=openLabStore(base,control,"catalog-engine")
+	if err!=nil{return err}
+	defer store.close()
+	c,err:=openLabCatalog(store,control)
+	if err!=nil{return err}
+	if err=c.syncExplicitSources(parent);err!=nil{return err}
+	ctx,cancel:=context.WithCancel(parent)
+	defer cancel()
+	defer installPhaseCancel(cancel)()
+	if config.GlobalConfig.TotalSpeedLimit>0{
+		rate:=int64(config.GlobalConfig.TotalSpeedLimit)*1024*1024
+		Bucket=ratelimit.NewBucketWithRate(float64(rate),max(1,rate/10))
+	}else{Bucket=ratelimit.NewBucketWithRate(float64(math.MaxInt64),math.MaxInt64)}
+	resetLabProgress()
+	r:=&catalogRuntime{catalog:c,base:base}
+	r.probeLimit.Store(int32(control.AliveWorkers))
+	r.qualityLimit.Store(int32(min(control.ContentWorkers,control.SpeedWorkers)))
+	if lowMemoryProfile(){r.probeLimit.Store(int32(min(4,control.AliveWorkers)))}
+	var wg sync.WaitGroup
+	start:=func(f func()){wg.Add(1);go func(){defer wg.Done();f()}()}
+	start(func(){r.sourceLoop(ctx)})
+	start(func(){r.seedLoop(ctx)})
+	for i:=range control.AliveWorkers{start(func(){r.probeWorker(ctx,i)})}
+	for i:=range min(control.ContentWorkers,control.SpeedWorkers){start(func(){r.qualityWorker(ctx,i)})}
+	defer func(){cancel();wg.Wait()}()
+	ticker:=time.NewTicker(5*time.Second)
+	defer ticker.Stop()
+	lastStatus:=time.Time{}
+	lastPublish:=time.Time{}
+	var signature string
+	for {
+		now:=time.Now()
+		r.adapt()
+		if now.Sub(lastPublish)>=time.Minute{
+			lastPublish=now
+			next,count,err:=r.publish(ctx,saveGeneration,signature)
+			if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}else if next!=signature{
+				signature=next
+				r.lastPublication.Store(now.Unix())
+				r.published.Store(int64(count))
+			}
+		}
+		if now.Sub(lastStatus)>=time.Minute{lastStatus=now;r.status(ctx)}
+		select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}
+	}
+}

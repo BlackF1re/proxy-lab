@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/config"
+	"github.com/BlackF1re/proxy-lab/utils"
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
@@ -150,6 +151,7 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 		return tx.Commit()
 	}
 	if status == "unchanged" {
+		if _,err:=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_jobs(scope,config_id) SELECT ?,config_id FROM catalog_memberships WHERE source_id=?",c.jobScope(),sid);err!=nil{return err}
 		var saved string
 		if err := tx.QueryRowContext(ctx,"SELECT body_hash FROM catalog_source_versions WHERE source_id=?",sid).Scan(&saved); err != nil {
 			return err
@@ -246,6 +248,12 @@ func RefreshLabCatalog(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return catalog.refresh(ctx)
+}
+
+func (catalog *labCatalog) refresh(ctx context.Context) error {
+	control:=catalog.control
+	if err:=catalog.syncExplicitSources(ctx);err!=nil{return err}
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
 	if control.Sources != nil {
@@ -265,7 +273,33 @@ func RefreshLabCatalog(ctx context.Context) error {
 		processed++
 		return nil
 	})
-	err = proxyutils.GetProxies(ctx,func([]map[string]any)error{return nil})
+	err := proxyutils.GetProxies(ctx,func([]map[string]any)error{return nil})
 	slog.Info("Catalog source pass finished","committed_sources",processed)
 	return err
+}
+
+
+// Only an authoritative explicit list can retire sources. Inherited remote
+// lists may have been fetched partially; their old snapshots expire by age.
+func (c *labCatalog) syncExplicitSources(ctx context.Context)error{
+	var urls []string
+	if c.control.Sources!=nil{urls=*c.control.Sources}else{
+		if len(config.GlobalConfig.SubUrlsRemote)>0{return nil}
+		urls=config.GlobalConfig.SubUrls
+	}
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	if _,err=tx.ExecContext(ctx,"CREATE TEMP TABLE IF NOT EXISTS catalog_inventory(url TEXT PRIMARY KEY) WITHOUT ROWID");err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_inventory");err!=nil{return err}
+	stmt,err:=tx.PrepareContext(ctx,"INSERT OR IGNORE INTO catalog_inventory VALUES(?)")
+	if err!=nil{return err}
+	defer stmt.Close()
+	for _,url:=range urls{
+		if _,err:=stmt.ExecContext(ctx,utils.WarpUrl(url));err!=nil{return err}
+	}
+	if err:=stmt.Close();err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_retired_sources SELECT id FROM catalog_sources WHERE scope=? AND url NOT IN (SELECT url FROM catalog_inventory)",c.scope);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_retired_sources WHERE source_id IN (SELECT id FROM catalog_sources WHERE scope=? AND url IN (SELECT url FROM catalog_inventory))",c.scope);err!=nil{return err}
+	return tx.Commit()
 }
