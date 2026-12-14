@@ -54,6 +54,27 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 
 	// 解析本地与远程订阅清单
 	subUrls, localNum, remoteNum := resolveLabSubUrls(ctx)
+	if filter, ok := ctx.Value(labSourceFilterKey{}).(func(string) (bool, error)); ok {
+		selected := subUrls[:0]
+		for _, entry := range subUrls {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			due, err := filter(utils.WarpUrl(entry.url))
+			if err != nil {
+				return err
+			}
+			if due {
+				selected = append(selected, entry)
+			}
+		}
+		// An empty due set is a normal idle state, not an acquisition failure.
+		if len(subUrls) > 0 && len(selected) == 0 {
+			recordLabSourceCount(ctx, 0)
+			return nil
+		}
+		subUrls = selected
+	}
 	recordLabSourceCount(ctx, len(subUrls))
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
@@ -67,9 +88,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	ctx, cancel := context.WithCancel(ctx)
 	client := newSubscriptionClient(ctx)
 	defer client.CloseIdleConnections()
-	load := func(i int) (nodes []map[string]any, cacheErr error) {
+	load := func(i int) (nodes []map[string]any, cacheErr error, status string) {
 		url := utils.WarpUrl(subUrls[i].url)
-		status := "invalid_format"
+		status = "invalid_format"
 		rawCount := 0
 		var data []byte
 		var err error
@@ -247,6 +268,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		index int
 		nodes []map[string]any
 		err   error
+		status string
 	}
 	// Bound parsed results waiting for earlier URLs, while keeping workers busy.
 	window := min(2*concurrency, len(subUrls))
@@ -266,9 +288,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				if ctx.Err() != nil {
 					return
 				}
-				nodes, err := load(index)
+				nodes, err, status := load(index)
 				select {
-				case results <- sourceResult{index, nodes, err}:
+				case results <- sourceResult{index, nodes, err, status}:
 				case <-ctx.Done():
 					return
 				}
@@ -278,7 +300,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	for index := range window {
 		jobs <- index
 	}
-	pending := make(map[int][]map[string]any, window)
+	pending := make(map[int]sourceResult, window)
 	next := 0
 	for next < len(subUrls) {
 		select {
@@ -288,18 +310,23 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			if result.err != nil {
 				return fmt.Errorf("source cache: %w", result.err)
 			}
-			pending[result.index] = result.nodes
+			pending[result.index] = result
 		}
 		for {
-			nodes, ready := pending[next]
+			result, ready := pending[next]
 			if !ready {
 				break
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if len(nodes) > 0 {
-				if err := consume(nodes); err != nil {
+			if snapshot, ok := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any) error); ok {
+				if err := snapshot(utils.WarpUrl(subUrls[next].url), result.status, result.nodes); err != nil {
+					return err
+				}
+			}
+			if len(result.nodes) > 0 {
+				if err := consume(result.nodes); err != nil {
 					return err
 				}
 			}

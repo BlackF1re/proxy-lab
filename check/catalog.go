@@ -1,0 +1,219 @@
+package check
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+)
+
+// Catalog tables are additive and independent of legacy round state. Connection
+// configurations are global; memberships and refresh schedules are scoped to
+// the acquisition policy. No catalog credentials are exposed through an API.
+type labCatalog struct {
+	db *sql.DB
+	scope string
+	control *LabControl
+}
+
+func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
+	types := slices.Clone(config.GlobalConfig.NodeType)
+	slices.Sort(types)
+	types = slices.Compact(types)
+	policy, err := json.Marshal(struct {
+		Network string
+		UA string
+		Types []string
+		AllowHTTP bool
+	}{control.NetworkID, config.GlobalConfig.SubUrlsGetUA, types, control.AllowHTTPSource})
+	if err != nil {
+		return nil, err
+	}
+	c := &labCatalog{db: store.db, scope: fmt.Sprintf("%x", sha256.Sum256(policy)), control: control}
+	tx, err := c.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS catalog_configs(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE CHECK(length(hash)=32), config BLOB NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_sources(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, last_attempt INTEGER NOT NULL DEFAULT 0, last_success INTEGER, failures INTEGER NOT NULL DEFAULT 0, next_refresh INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,url))",
+		"CREATE INDEX IF NOT EXISTS catalog_source_due ON catalog_sources(scope,next_refresh,id)",
+		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
+		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_schema(version INTEGER PRIMARY KEY CHECK(version=1))",
+		"INSERT OR IGNORE INTO catalog_schema VALUES(1)",
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Keep exactly the identity fields used by proxy.ConfigID. Names and source
+// metadata belong to memberships, not to a connection configuration.
+func catalogConfig(node map[string]any) ([]byte, [32]byte, error) {
+	if server, ok := node["server"].(string); !ok || server == "" {
+		return nil, [32]byte{}, fmt.Errorf("invalid catalog configuration")
+	}
+	canonical := make(map[string]any, len(node))
+	for k, v := range node {
+		switch k {
+		case "name", "sub_url", "sub_tag":
+		default:
+			canonical[k] = v
+		}
+	}
+	raw, err := json.Marshal(canonical)
+	return raw, sha256.Sum256(raw), err
+}
+
+func (c *labCatalog) due(ctx context.Context, url string, now time.Time) (bool, error) {
+	if c.control.ForceFull {
+		return true, nil
+	}
+	var next int64
+	err := c.db.QueryRowContext(ctx, "SELECT next_refresh FROM catalog_sources WHERE scope=? AND url=?", c.scope, url).Scan(&next)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	return next <= now.Unix(), err
+}
+
+// record commits a complete source snapshot atomically. Failed acquisition
+// advances retry metadata but cannot erase the last successful memberships.
+// The staging table is disk-backed by the store's temp_store=FILE setting.
+func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map[string]any, now time.Time) error {
+	success := status == "ok" || status == "empty" || status == "cached"
+	// Do not treat a malformed configuration as an authoritative deletion.
+	if success {
+		for _, node := range nodes {
+			if server, ok := node["server"].(string); !ok || server == "" {
+				success, status = false, "invalid_catalog_snapshot"
+				break
+			}
+		}
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_sources(scope,url,status) VALUES(?,?,?) ON CONFLICT(scope,url) DO NOTHING", c.scope, url, status); err != nil {
+		return err
+	}
+	var sid int64
+	var failures int
+	if err = tx.QueryRowContext(ctx, "SELECT id,failures FROM catalog_sources WHERE scope=? AND url=?", c.scope, url).Scan(&sid,&failures); err != nil {
+		return err
+	}
+	if !success {
+		failures++
+		next := now.Add(retryDelay(c.control.SourceRetryMinutes,c.control.SourceRetryMaxMinutes,failures)).Unix()
+		if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,failures=?,next_refresh=? WHERE id=?",status,now.Unix(),failures,next,sid); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE IF NOT EXISTS catalog_stage(hash BLOB PRIMARY KEY, config BLOB NOT NULL, name TEXT NOT NULL) WITHOUT ROWID"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, "INSERT INTO catalog_stage(hash,config,name) VALUES(?,?,?) ON CONFLICT(hash) DO NOTHING")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, node := range nodes {
+		raw, hash, err := catalogConfig(node)
+		if err != nil {
+			return err
+		}
+		name, _ := node["name"].(string)
+		if _, err := stmt.ExecContext(ctx,hash[:],raw,name); err != nil {
+			return err
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_configs(hash,config) SELECT hash,config FROM catalog_stage WHERE true ON CONFLICT(hash) DO NOTHING"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
+		return err
+	}
+	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
+	if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RefreshLabCatalog is the first opt-in continuous-engine building block.
+// It performs one due-source pass; no candidate spool or probe history is used.
+// Each source commits independently, so a later error cannot roll back earlier
+// sources. Normal round checking and publication remain unchanged.
+func RefreshLabCatalog(ctx context.Context) error {
+	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
+	if base == "" {
+		return fmt.Errorf("missing catalog storage directory")
+	}
+	control, err := ReadLabControl()
+	if err != nil {
+		return err
+	}
+	if control.InputMode == "local" {
+		return fmt.Errorf("catalog import currently supports subscriptions only")
+	}
+	if err := os.MkdirAll(base,0700); err != nil {
+		return err
+	}
+	store, err := openLabStore(base,control,"catalog-import")
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	catalog, err := openLabCatalog(store,control)
+	if err != nil {
+		return err
+	}
+	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
+	if control.Sources != nil {
+		ctx = proxyutils.WithLabSources(ctx,*control.Sources,control.FetchWorkers)
+	}
+	ctx = proxyutils.WithLabSourceFilter(ctx,func(url string)(bool,error){
+		return catalog.due(ctx,url,time.Now())
+	})
+	processed := 0
+	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any) error {
+		if err := catalog.record(ctx,url,status,nodes,time.Now()); err != nil {
+			return err
+		}
+		processed++
+		return nil
+	})
+	err = proxyutils.GetProxies(ctx,func([]map[string]any)error{return nil})
+	slog.Info("Catalog source pass finished","committed_sources",processed)
+	return err
+}

@@ -98,3 +98,20 @@ func sourceRedirectPolicy(ctx context.Context)func(*http.Request,[]*http.Request
 type labSourceCountKey struct{}
 func WithLabSourceCount(ctx context.Context,record func(int))context.Context{return context.WithValue(ctx,labSourceCountKey{},record)}
 func recordLabSourceCount(ctx context.Context,n int){if f,ok:=ctx.Value(labSourceCountKey{}).(func(int));ok{f(n)}}
+
+
+// WithLabSourceFilter selects due sources before any download is dispatched.
+// Returning false must not be interpreted as a source failure or empty snapshot.
+type labSourceFilterKey struct{}
+
+func WithLabSourceFilter(ctx context.Context, due func(string) (bool, error)) context.Context {
+	return context.WithValue(ctx, labSourceFilterKey{}, due)
+}
+
+// WithLabSourceSnapshot receives each completed source in the serial consumer,
+// including failed and empty sources. The callback owns no worker goroutines.
+type labSourceSnapshotKey struct{}
+
+func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any) error) context.Context {
+	return context.WithValue(ctx, labSourceSnapshotKey{}, record)
+}

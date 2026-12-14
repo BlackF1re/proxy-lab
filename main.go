@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+
+	"github.com/BlackF1re/proxy-lab/check"
 
 	"github.com/BlackF1re/proxy-lab/app"
 )
 
 func main() {
+	catalogImport := flag.Bool("catalog-import", false, "Refresh the experimental persistent source catalog once, without probing nodes or publishing")
 	application := app.New(fmt.Sprintf("%s-%s", Version, CurrentCommit))
 	slog.Info(fmt.Sprintf("Версия: %s-%s", Version, CurrentCommit))
 
@@ -17,5 +23,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	if *catalogImport {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		if err := check.RefreshLabCatalog(ctx); err != nil {
+			slog.Error("Catalog refresh failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	application.Run()
 }
