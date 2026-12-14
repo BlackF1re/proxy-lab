@@ -7,7 +7,7 @@ pid=0
 cleanup(){
  if [ "$pid" -gt 0 ]; then kill -TERM "$pid" 2>/dev/null || true; fi
 }
-trap cleanup EXIT
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -r /tmp/launcher-smoke.log ]; then cat /tmp/launcher-smoke.log; fi; cleanup' EXIT
 /usr/libexec/proxy-lab-setup
 uci set proxy-lab.main.mount=volatile
 uci set proxy-lab.main.directory=auto
@@ -38,7 +38,7 @@ for i in $(seq 1 60); do
 done
 if [ "$ready" != 1 ]; then cat /tmp/launcher-smoke.log; exit 1; fi
 test -s /etc/proxy-lab/config.yaml
-test "$(stat -c %u /etc/proxy-lab/config.yaml)" = 998
+test "$(find /etc/proxy-lab/config.yaml -maxdepth 0 -type f -user 998 -perm 0600 -print)" = /etc/proxy-lab/config.yaml
 test "$(awk '/^Uid:/{print $2}' "/proc/$pid/status")" = 998
 test "$(awk '/^NoNewPrivs:/{print $2}' "/proc/$pid/status")" = 1
 test "$(cat "$runtime/layout")" = "volatile -"

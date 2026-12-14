@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 const (
@@ -315,6 +316,7 @@ func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalog
 	defer rows.Close()
 	out:=make([]catalogPoolResult,0,min(limit,128))
 	var bytesUsed int
+	policyCtx:=proxyutils.WithProtocolPolicy(ctx,c.control.Protocols)
 	for rows.Next(){
 		var raw []byte
 		var probe,quality,source int64
@@ -329,7 +331,7 @@ func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalog
 		rawProxy,err:=json.Marshal(p.Result.Proxy)
 		if err!=nil{return nil,err}
 		if err:=decodeCatalogConfig(rawProxy,&p.Result.Proxy);err!=nil{return nil,err}
-		out=append(out,p)
+		if proxyutils.ProtocolAllowed(policyCtx,p.Result.Proxy){out=append(out,p)}
 	}
 	return out,rows.Err()
 }

@@ -23,7 +23,6 @@ import (
 	"github.com/BlackF1re/proxy-lab/utils"
 	"github.com/metacubex/mihomo/common/convert"
 	"github.com/metacubex/mihomo/component/resolver"
-	"github.com/samber/lo"
 	"gopkg.in/yaml.v3"
 )
 
@@ -80,9 +79,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	recordLabSourceCount(ctx, len(subUrls))
 	slog.Info("Subscription source count", "local", localNum, "remote", remoteNum, "total", len(subUrls))
 
-	if len(config.GlobalConfig.NodeType) > 0 {
-		slog.Info("Selecting configured protocols", "type", config.GlobalConfig.NodeType)
-	}
+	if _,ok:=ctx.Value(protocolPolicyKey{}).(protocolPolicy);!ok{ctx=WithProtocolPolicy(ctx,nil)}
 
 	parsed := make([]bool, len(subUrls))
 	deferredSources := make([]bool, len(subUrls))
@@ -255,14 +252,10 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			slog.Debug("Подписка разобрана", "source_index", i+1, "count", len(proxyList))
 			local = make([]map[string]any, 0, len(proxyList))
 			for _, proxy := range proxyList {
+				if !ProtocolAllowed(ctx,proxy){continue}
+				NormalizeProtocol(proxy)
 				normalizeConvertedURI(proxy)
 				enableEncryptedReality(proxy)
-				// 只测试指定协议
-				if t, ok := proxy["type"].(string); ok {
-					if !SupportsBuildProtocol(t) || (len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t)) {
-						continue
-					}
-				}
 
 				// 为每个节点添加订阅链接来源信息和备注
 				proxy["sub_url"] = url
@@ -304,12 +297,10 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		local = make([]map[string]any, 0, len(proxyList))
 		for _, proxy := range proxyList {
 			if proxyMap, ok := proxy.(map[string]any); ok {
+				if !ProtocolAllowed(ctx,proxyMap){continue}
+				NormalizeProtocol(proxyMap)
 				enableEncryptedReality(proxyMap)
 				if t, ok := proxyMap["type"].(string); ok {
-					// 只测试指定协议
-					if !SupportsBuildProtocol(t) || (len(config.GlobalConfig.NodeType) > 0 && !lo.Contains(config.GlobalConfig.NodeType, t)) {
-						continue
-					}
 					// 虽然支持mihomo支持下划线，但是这里为了规范，还是改成横杠
 					// todo: 不知道后边还有没有这类问题
 					switch t {

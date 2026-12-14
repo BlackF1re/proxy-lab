@@ -244,6 +244,7 @@ func CheckContext(parent context.Context, stats *RoundStats) (results []Result, 
 	local := os.Getenv("SUB_CHECK_LOCAL_INPUT")
 	if audit != nil && audit.control != nil {
 		ctx=proxyutils.WithLabSourceTransport(ctx,audit.control.AllowHTTPSource)
+		ctx=proxyutils.WithProtocolPolicy(ctx,audit.control.Protocols)
 		if audit.control.ForceFull{labProgress.forceFull.Store(1)}
 		if audit.quality!=nil{labProgress.qualityEnabled.Store(1)}
 		ctx=proxyutils.WithLabSourceCount(ctx,func(n int){labProgress.sourceTotal.Store(uint64(n))})

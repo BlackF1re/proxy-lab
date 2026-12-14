@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 type LabControl struct {
+	Protocols           *[]string        `json:"protocols,omitempty"`
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
 	CPUPercent          int              `json:"cpu_percent"`
@@ -197,6 +199,17 @@ func ValidateLabControl(c *LabControl) error {
 		return fmt.Errorf("invalid worker limits")
 	}
 	if lowMemoryProfile() && (c.AliveWorkers>16||c.FetchWorkers>2||c.ContentWorkers>4||c.SpeedWorkers>1){return fmt.Errorf("low-memory profile: maximum workers 16/2/4/1 (availability/fetch/content/speed)")}
+	if c.Protocols!=nil{
+		seen:=map[string]bool{}
+		out:=make([]string,0,len(*c.Protocols))
+		if len(*c.Protocols)>64{return fmt.Errorf("too many protocol selections")}
+		for _,raw:=range *c.Protocols{
+			v:=proxyutils.CanonicalProtocol(raw)
+			if !proxyutils.KnownProtocol(v){return fmt.Errorf("unsupported protocol: %s",raw)}
+			if !seen[v]{out=append(out,v);seen[v]=true}
+		}
+		c.Protocols=&out
+	}
 	if c.Sources != nil {
 		if len(*c.Sources) > 20000 {
 			return fmt.Errorf("too many sources")

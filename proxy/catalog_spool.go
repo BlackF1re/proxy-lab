@@ -10,7 +10,6 @@ import (
  "io"
  "os"
  "regexp"
- "slices"
  "strings"
 
  "github.com/BlackF1re/proxy-lab/config"
@@ -38,12 +37,13 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
  encoder:=json.NewEncoder(bounded)
  writeNode:=func(node map[string]any,uri bool)error{
   if e:=ctx.Err();e!=nil{return e}
+  if !ProtocolAllowed(ctx,node){return nil}
+  NormalizeProtocol(node)
   if server,ok:=node["server"].(string);!ok||strings.TrimSpace(server)==""{partial=true;return nil}
   if uri{normalizeConvertedURI(node)}
   if !uri&&config.GlobalConfig.SubUrlsGetUA==config.DefaultSubscriptionUserAgent&&needsRealitySubscriptionVariant([]any{node}){return errComplexCatalog}
   enableEncryptedReality(node)
   if t,ok:=node["type"].(string);ok{
-   if !SupportsBuildProtocol(t)||(len(config.GlobalConfig.NodeType)>0&&!slices.Contains(config.GlobalConfig.NodeType,t)){return nil}
    if t=="hysteria2"||t=="hy2"{if v,ok:=node["obfs_password"];ok{node["obfs-password"]=v;delete(node,"obfs_password")}}
   }
   if e:=encoder.Encode(node);e!=nil{return e}

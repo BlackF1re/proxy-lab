@@ -69,6 +69,8 @@ func (s *candidateSpool) add(ctx context.Context, nodes []map[string]any) error 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !proxyutils.ProtocolAllowed(ctx,node){continue}
+		proxyutils.NormalizeProtocol(node)
 		var id string
 		if s.audit != nil {
 			id = proxyutils.ConfigID(node)

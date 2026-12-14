@@ -20,6 +20,7 @@ import (
 
 	"github.com/BlackF1re/proxy-lab/check"
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 	"github.com/BlackF1re/proxy-lab/utils"
 	"github.com/gin-gonic/gin"
 )
@@ -108,7 +109,7 @@ func (app *App) getLabSettings(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"settings": x, "catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+	c.JSON(200, gin.H{"settings": x, "protocols_available":proxyutils.AvailableProtocols(),"protocols_effective":proxyutils.EffectiveProtocols(x.Protocols),"catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
 	limit:=int64(8<<20)

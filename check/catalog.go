@@ -34,7 +34,7 @@ type labCatalog struct {
 }
 
 func catalogAcquisitionScope(control *LabControl) (string,error) {
-	types := slices.Clone(config.GlobalConfig.NodeType)
+	types := proxyutils.EffectiveProtocols(control.Protocols)
 	slices.Sort(types)
 	types = slices.Compact(types)
 	policy, err := json.Marshal(struct {
@@ -227,7 +227,10 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		return err
 	}
 	defer stmt.Close()
+	policyCtx:=proxyutils.WithProtocolPolicy(ctx,c.control.Protocols)
 	stageNode:=func(node map[string]any)error{
+		if !proxyutils.ProtocolAllowed(policyCtx,node){return nil}
+		proxyutils.NormalizeProtocol(node)
 		raw,hash,err:=catalogConfig(node)
 		if err!=nil{return err}
 		name,_:=node["name"].(string)
@@ -348,6 +351,7 @@ func (catalog *labCatalog) refresh(ctx context.Context) error {
 
 func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 	control:=catalog.control
+	ctx = proxyutils.WithProtocolPolicy(ctx,control.Protocols)
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
 	if lowMemoryProfile(){ctx=proxyutils.WithLabSourceSpool(ctx,catalogSpoolDirectory(os.Getenv("SUB_CHECK_AUDIT_DIR")))}
