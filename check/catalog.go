@@ -57,6 +57,9 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 			return nil, err
 		}
 	}
+	if err := initCatalogJobs(tx); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -191,6 +194,9 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_jobs(scope,config_id) SELECT ?,c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash",c.jobScope()); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {

@@ -1,0 +1,270 @@
+package check
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	catalogNew = 0
+	catalogAlive = 1
+	catalogFailed = 2
+	catalogLease = 15*time.Minute
+)
+
+type catalogJob struct {
+	id int64
+	token string
+	node map[string]any
+	class int
+	latency time.Duration
+}
+
+type catalogSample struct {
+	Passed bool `json:"passed"`
+	Mbps float64 `json:"mbps"`
+}
+
+func (c *labCatalog) jobScope() string {
+	return fmt.Sprintf("%x",sha256.Sum256([]byte(c.scope+"|"+labScope(c.control)+"|"+labQualityPolicy(c.control))))
+}
+
+func initCatalogJobs(tx *sql.Tx) error {
+	for _, q := range []string{
+		"CREATE TABLE IF NOT EXISTS catalog_jobs(scope TEXT NOT NULL,config_id INTEGER NOT NULL,class INTEGER NOT NULL DEFAULT 0,next_probe INTEGER NOT NULL DEFAULT 0,probe_lease TEXT NOT NULL DEFAULT '',probe_until INTEGER NOT NULL DEFAULT 0,probe_checked INTEGER NOT NULL DEFAULT 0,latency_ms INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,next_quality INTEGER NOT NULL DEFAULT 0,quality_lease TEXT NOT NULL DEFAULT '',quality_until INTEGER NOT NULL DEFAULT 0,quality_checked INTEGER NOT NULL DEFAULT 0,quality_failures INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,result BLOB,samples BLOB,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
+		"CREATE INDEX IF NOT EXISTS catalog_probe_due ON catalog_jobs(scope,class,next_probe,config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_quality_due ON catalog_jobs(scope,class,next_quality,config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_pool ON catalog_jobs(scope,eligible,quality_checked,config_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_seed(scope TEXT PRIMARY KEY,last_id INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_retired_sources(source_id INTEGER PRIMARY KEY)",
+	} {
+		if _,err:=tx.Exec(q);err!=nil{return err}
+	}
+	return nil
+}
+
+// Membership freshness is independent of probe freshness. A failed download
+// retains its previous snapshot, but cannot keep it active forever.
+func (c *labCatalog) sourceCutoff(now time.Time) int64 {
+	return now.Add(-max(7*24*time.Hour,3*time.Duration(c.control.SourceRefreshMinutes)*time.Minute)).Unix()
+}
+
+const catalogActive = `EXISTS(SELECT 1 FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id
+	WHERE m.config_id=j.config_id AND s.scope=? AND s.last_success>=?
+	AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id))`
+
+// Backfill previous catalog rows a bounded range at a time. New source
+// snapshots also insert tasks directly, including reappearing configurations.
+func (c *labCatalog) seedJobs(ctx context.Context, limit int) (int,error) {
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return 0,err}
+	defer tx.Rollback()
+	scope:=c.jobScope()
+	var cursor int64
+	err=tx.QueryRowContext(ctx,"SELECT last_id FROM catalog_seed WHERE scope=?",scope).Scan(&cursor)
+	if err!=nil && err!=sql.ErrNoRows{return 0,err}
+	var end sql.NullInt64
+	err=tx.QueryRowContext(ctx,"SELECT max(id) FROM (SELECT id FROM catalog_configs WHERE id>? ORDER BY id LIMIT ?)",cursor,limit).Scan(&end)
+	if err!=nil{return 0,err}
+	if !end.Valid{return 0,tx.Commit()}
+	res,err:=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_jobs(scope,config_id)
+		SELECT ?,j.config_id FROM (SELECT id AS config_id FROM catalog_configs WHERE id>? AND id<=?) j WHERE `+catalogActive,
+		scope,cursor,end.Int64,c.scope,c.sourceCutoff(time.Now()))
+	if err!=nil{return 0,err}
+	if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_seed(scope,last_id) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET last_id=excluded.last_id",scope,end.Int64);err!=nil{return 0,err}
+	n,err:=res.RowsAffected()
+	if err!=nil{return 0,err}
+	return int(n),tx.Commit()
+}
+
+func decodeCatalogConfig(raw []byte,node *map[string]any)error{
+	return yaml.Unmarshal(raw,node)
+}
+
+func catalogToken()(string,error){
+	var b [16]byte
+	_,err:=rand.Read(b[:])
+	return hex.EncodeToString(b[:]),err
+}
+
+// claimJob uses a durable lease and compare-and-swap completion. A worker
+// that resumes after its lease expires cannot overwrite a newer observation.
+func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, now time.Time)(*catalogJob,error){
+	token,err:=catalogToken()
+	if err!=nil{return nil,err}
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return nil,err}
+	defer tx.Rollback()
+	scope:=c.jobScope()
+	j:=&catalogJob{token:token}
+	var raw []byte
+	var name string
+	var ms int64
+	classes:=[]int{preferred,catalogNew,catalogAlive,catalogFailed}
+	if quality {classes=[]int{catalogAlive}}
+	due,until,lease:="next_probe","probe_until","probe_lease"
+	extra:=""
+	if quality{
+		due,until,lease="next_quality","quality_until","quality_lease"
+		extra=" AND j.probe_checked>=?"
+	}
+	found:=false
+	for _,class:=range classes{
+		args:=[]any{scope,class,now.Unix(),now.Unix(),c.scope,c.sourceCutoff(now)}
+		if quality{args=append(args,now.Add(-c.probeFreshness()).Unix())}
+		query:=`SELECT j.config_id,j.class,j.latency_ms,k.config,
+			coalesce((SELECT m.name FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=j_scope.scope ORDER BY m.source_id LIMIT 1),'')
+			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			CROSS JOIN (SELECT ? AS scope) j_scope
+			WHERE j.scope=? AND j.class=? AND j.`+due+`<=? AND j.`+until+`<=? AND `+catalogActive+extra+
+			" ORDER BY j."+due+",j.config_id LIMIT 1"
+		args=append([]any{c.scope},args...)
+		err=tx.QueryRowContext(ctx,query,args...).Scan(&j.id,&j.class,&ms,&raw,&name)
+		if err==sql.ErrNoRows{continue}
+		if err!=nil{return nil,err}
+		found=true
+		break
+	}
+	if !found{return nil,tx.Commit()}
+	// Decode as the normal YAML input does: JSON numbers become ordinary Go
+	// ints through yaml.v3 when possible, preserving adapter field types.
+	if err=decodeCatalogConfig(raw,&j.node);err!=nil{return nil,err}
+	if name==""{name=fmt.Sprintf("catalog-%d",j.id)}
+	j.node["name"]=name
+	j.latency=time.Duration(ms)*time.Millisecond
+	if _,err=tx.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?",token,now.Add(catalogLease).Unix(),scope,j.id);err!=nil{return nil,err}
+	return j,tx.Commit()
+}
+
+func (c *labCatalog) probeFreshness()time.Duration{
+	return max(30*time.Minute,3*time.Duration(c.control.IntervalMinutes)*time.Minute)
+}
+func (c *labCatalog) qualityFreshness()time.Duration{
+	return max(time.Hour,3*time.Duration(c.control.IntervalMinutes)*time.Minute)
+}
+func (c *labCatalog) workingInterval()time.Duration{
+	return time.Duration(c.control.IntervalMinutes)*time.Minute
+}
+func (c *labCatalog) releaseJob(ctx context.Context,j *catalogJob,quality bool,now time.Time)error{
+	due,lease,until:="next_probe","probe_lease","probe_until"
+	if quality{due,lease,until="next_quality","quality_lease","quality_until"}
+	_,err:=c.db.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"='',"+until+"=0,"+due+"=? WHERE scope=? AND config_id=? AND "+lease+"=?",now.Add(2*time.Minute).Unix(),c.jobScope(),j.id,j.token)
+	return err
+}
+
+func appendCatalogSample(raw []byte,s catalogSample,window int)([]byte,rollingScore,error){
+	var samples []catalogSample
+	if len(raw)>0{
+		if err:=json.Unmarshal(raw,&samples);err!=nil{return nil,rollingScore{},err}
+	}
+	samples=append(samples,s)
+	window=max(1,min(10,window))
+	if len(samples)>window{samples=samples[len(samples)-window:]}
+	score:=rollingScore{Samples:len(samples)}
+	var speeds []float64
+	for _,sample:=range samples{
+		if sample.Passed{score.Passes++}
+		if sample.Mbps>0{speeds=append(speeds,sample.Mbps)}
+	}
+	if len(speeds)>0{
+		sort.Float64s(speeds)
+		i:=len(speeds)/2
+		score.Median=speeds[i]
+		if len(speeds)%2==0{score.Median=(speeds[i-1]+speeds[i])/2}
+	}
+	b,err:=json.Marshal(samples)
+	return b,score,err
+}
+
+func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,latency time.Duration,now time.Time)(bool,error){
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return false,err}
+	defer tx.Rollback()
+	scope:=c.jobScope()
+	var class,failures int
+	var samples []byte
+	err=tx.QueryRowContext(ctx,"SELECT class,failures,samples FROM catalog_jobs WHERE scope=? AND config_id=? AND probe_lease=? AND probe_until>?",scope,j.id,j.token,now.Unix()).Scan(&class,&failures,&samples)
+	if err==sql.ErrNoRows{return false,nil}
+	if err!=nil{return false,err}
+	if alive{
+		_,err=tx.ExecContext(ctx,`UPDATE catalog_jobs SET class=1,failures=0,probe_checked=?,latency_ms=?,next_probe=?,probe_lease='',probe_until=0,
+			next_quality=CASE WHEN class<>1 THEN 0 ELSE next_quality END WHERE scope=? AND config_id=?`,
+			now.Unix(),latency.Milliseconds(),now.Add(c.workingInterval()).Unix(),scope,j.id)
+	}else{
+		failures++
+		samples,_,err=appendCatalogSample(samples,catalogSample{},c.control.Quality.QualityWindow)
+		if err!=nil{return false,err}
+		_,err=tx.ExecContext(ctx,`UPDATE catalog_jobs SET class=2,failures=?,probe_checked=?,latency_ms=0,next_probe=?,probe_lease='',probe_until=0,
+			eligible=0,result=NULL,samples=?,quality_lease='',quality_until=0,next_quality=0 WHERE scope=? AND config_id=?`,
+			failures,now.Unix(),now.Add(retryDelay(c.control.FailureRetryMinutes,c.control.FailureMaxMinutes,failures)).Unix(),samples,scope,j.id)
+	}
+	if err!=nil{return false,err}
+	return true,tx.Commit()
+}
+
+type catalogPoolResult struct {
+	Result Result `json:"result"`
+	Score rollingScore `json:"score"`
+	Expires int64 `json:"expires"`
+}
+
+func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,o qualityOutcome,now time.Time)(bool,error){
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return false,err}
+	defer tx.Rollback()
+	scope:=c.jobScope()
+	var failures int
+	var samples []byte
+	err=tx.QueryRowContext(ctx,"SELECT quality_failures,samples FROM catalog_jobs WHERE scope=? AND config_id=? AND class=1 AND quality_lease=? AND quality_until>?",scope,j.id,j.token,now.Unix()).Scan(&failures,&samples)
+	if err==sql.ErrNoRows{return false,nil}
+	if err!=nil{return false,err}
+	passed:=o.stage=="passed" && r.QualityPassed
+	samples,score,err:=appendCatalogSample(samples,catalogSample{Passed:passed,Mbps:o.large},c.control.Quality.QualityWindow)
+	if err!=nil{return false,err}
+	eligible:=passed && score.Samples>=c.control.Quality.QualityWindow && score.Passes>=c.control.Quality.QualityMinPasses
+	next:=now.Add(c.workingInterval())
+	var result []byte
+	if passed{
+		failures=0
+		result,err=json.Marshal(catalogPoolResult{Result:r,Score:score})
+		if err!=nil{return false,err}
+	}else{
+		failures++
+		next=now.Add(retryDelay(c.control.QualityRetryMinutes,c.control.QualityRetryMaxMinutes,failures))
+	}
+	_,err=tx.ExecContext(ctx,`UPDATE catalog_jobs SET quality_checked=?,quality_failures=?,next_quality=?,quality_lease='',quality_until=0,eligible=?,result=?,samples=? WHERE scope=? AND config_id=?`,
+		now.Unix(),failures,next.Unix(),eligible,result,samples,scope,j.id)
+	if err!=nil{return false,err}
+	return true,tx.Commit()
+}
+
+func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalogPoolResult,error){
+	rows,err:=c.db.QueryContext(ctx,`SELECT j.result,j.probe_checked,j.quality_checked FROM catalog_jobs j
+		WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.quality_checked>=? AND j.probe_checked>=? AND `+catalogActive+
+		" ORDER BY j.quality_checked DESC,j.config_id LIMIT ?",
+		c.jobScope(),now.Add(-c.qualityFreshness()).Unix(),now.Add(-c.probeFreshness()).Unix(),c.scope,c.sourceCutoff(now),limit)
+	if err!=nil{return nil,err}
+	defer rows.Close()
+	var out []catalogPoolResult
+	for rows.Next(){
+		var raw []byte
+		var probe,quality int64
+		if err:=rows.Scan(&raw,&probe,&quality);err!=nil{return nil,err}
+		var p catalogPoolResult
+		decoder:=json.NewDecoder(bytes.NewReader(raw))
+		if err:=decoder.Decode(&p);err!=nil{return nil,err}
+		p.Expires=min(probe+int64(c.probeFreshness()/time.Second),quality+int64(c.qualityFreshness()/time.Second))
+		out=append(out,p)
+	}
+	return out,rows.Err()
+}
