@@ -8,8 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net/http"
-	"net/url"
+		"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,6 +29,9 @@ type catalogRuntime struct{
 	catalog *labCatalog
 	base string
 	health catalogHealth
+	uncertain atomic.Uint64
+	suspect atomic.Uint64
+	speedGate chan struct{}
 	probeLimit atomic.Int32
 	qualityLimit atomic.Int32
 	probes atomic.Uint64
@@ -50,33 +52,6 @@ type catalogRuntime struct{
 	lastProbeCount uint64
 	lastPublication atomic.Int64
 	published atomic.Int64
-}
-
-type catalogHealth struct{
-	mu sync.Mutex
-	checked time.Time
-	ok bool
-}
-
-// A failed local control request is inconclusive, not evidence of a failed
-// remote configuration. Positive node results are still accepted offline.
-func(h *catalogHealth)reachable(ctx context.Context)bool{
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.checked.IsZero() && time.Since(h.checked)<30*time.Second{return h.ok}
-	target:=os.Getenv("PROXY_LAB_HEALTH_URL")
-	if target==""{target="https://example.com/"}
-	transport:=&http.Transport{Proxy:nil,DisableKeepAlives:true,TLSHandshakeTimeout:5*time.Second}
-	defer transport.CloseIdleConnections()
-	client:=&http.Client{Transport:transport,Timeout:8*time.Second}
-	resp,err:=qualityRequest(client,target,8*time.Second,ctx)
-	ok:=false
-	if err==nil{
-		ok=resp.StatusCode>=200 && resp.StatusCode<300
-		resp.Body.Close()
-	}
-	if ctx.Err()==nil{h.checked,h.ok=time.Now(),ok}
-	return ok
 }
 
 func catalogWait(ctx context.Context,d time.Duration)bool{
@@ -127,15 +102,18 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		}
 		// Succeed immediately, but require a healthy control path before
 		// recording a negative observation.
-		if result==nil && !r.health.reachable(taskCtx){
-			cancel()
-			r.release(j,false)
-			continue
-		}
 		var latency time.Duration
 		if result!=nil{latency=result.Latency}
 		reason:=""
 		if n:=a.nodes[proxyutils.ConfigID(j.node)];n!=nil{reason=n.reason}
+		if result==nil && reason!="invalid_config" && reason!="non_proxy_type" {
+			if r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.availability(taskCtx) {
+				r.uncertain.Add(1);cancel();r.release(j,false);continue
+			}
+			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now())
+			if err!=nil{cancel();r.workerFailed(err);r.release(j,false);continue}
+			if deferred{r.suspect.Add(1);cancel();continue}
+		}
 		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now(),reason)
 		cancel()
 		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{r.probes.Add(1)}
@@ -158,13 +136,30 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
-		result:=pc.checkMedia(aliveResult{Proxy:j.node,Latency:j.latency})
-		if result!=nil && a.prepareQuality(result){a.checkQuality(result)}
+		// Refresh latency through the actual availability test before applying
+		// the quality policy. An unavailable sample is not a quality failure.
+		alive:=pc.checkAlive(j.node)
+		if alive==nil || taskCtx.Err()!=nil{
+			r.uncertain.Add(1);cancel();r.release(j,true);continue
+		}
+		result:=pc.checkMedia(*alive)
+		ready:=result!=nil && a.prepareQuality(result)
+		if ready{
+			select{
+			case r.speedGate<-struct{}{}:
+			case <-taskCtx.Done():cancel();r.release(j,true);continue
+			}
+			a.checkQuality(result)
+		}
 		o:=a.qualityResults[proxyutils.ConfigID(j.node)]
-		if result==nil || taskCtx.Err()!=nil || (o.stage!="passed" && !r.health.reachable(taskCtx)){
-			cancel()
-			r.release(j,true)
-			continue
+		inconclusive:=result==nil||taskCtx.Err()!=nil
+		if !inconclusive && o.stage!="passed"{
+			inconclusive=r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.quality(taskCtx,r.catalog.control.Quality,o)
+		}
+		if ready{<-r.speedGate}
+		if inconclusive{
+			r.uncertain.Add(1)
+			cancel();r.release(j,true);continue
 		}
 		ok,err:=r.catalog.completeQuality(taskCtx,j,*result,o,time.Now())
 		cancel()
@@ -256,7 +251,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount=time.Now(),current
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"probe_rate":probeRate,"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
 }
 
@@ -317,7 +312,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	resetLabProgress()
 	storageLimit,err:=catalogStorageLimit()
 	if err!=nil{return err}
-	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget}
+	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
 	r.measureStorage(ctx)
 	r.probeLimit.Store(int32(control.AliveWorkers))
 	r.qualityLimit.Store(int32(min(control.ContentWorkers,control.SpeedWorkers)))

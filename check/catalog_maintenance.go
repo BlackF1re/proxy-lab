@@ -72,6 +72,7 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 		SELECT j.scope,k.hash,max(j.next_probe,?),j.failures,? FROM catalog_gc_ids g JOIN catalog_configs k ON k.id=g.id JOIN catalog_jobs j ON j.config_id=k.id WHERE j.class=2
 		ON CONFLICT(scope,hash) DO UPDATE SET next_probe=excluded.next_probe,failures=excluded.failures,expires=excluded.expires`,stamp+86400,stamp+30*86400);err!=nil{return err}
 	for _,q:=range []string{
+		"DELETE FROM catalog_suspicions WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_observations WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_jobs WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
 		"DELETE FROM catalog_configs WHERE id IN (SELECT id FROM catalog_gc_ids)",
@@ -92,7 +93,7 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 		var any int
 		if err=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM catalog_jobs WHERE scope=?)",stale).Scan(&any);err!=nil{return err}
 		if any==0{
-			for _,q:=range []string{"DELETE FROM catalog_seed WHERE scope=?","DELETE FROM catalog_source_job_seed WHERE scope=?","DELETE FROM catalog_scope_use WHERE scope=?"}{if _,err=tx.ExecContext(ctx,q,stale);err!=nil{return err}}
+			for _,q:=range []string{"DELETE FROM catalog_suspicions WHERE scope=?","DELETE FROM catalog_seed WHERE scope=?","DELETE FROM catalog_source_job_seed WHERE scope=?","DELETE FROM catalog_scope_use WHERE scope=?"}{if _,err=tx.ExecContext(ctx,q,stale);err!=nil{return err}}
 		}
 	}
 	return tx.Commit()
