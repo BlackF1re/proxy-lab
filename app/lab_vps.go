@@ -45,6 +45,7 @@ type vpsConfig struct {
 
 type vpsCatalog struct {
 	Revision  int   `json:"revision"`
+	CatalogExpiry bool `json:"catalog_expiry"`
 	CheckedAt int64 `json:"checked_at"`
 	Profiles  []struct {
 		ID    string `json:"id"`
@@ -473,6 +474,9 @@ func (app *App) deliverVPS(ctx context.Context, cfg vpsConfig, run string, body 
 	catalog, err := readVPSCatalog(ctx, cfg)
 	if err != nil {
 		return err
+	}
+	if strings.Contains(run,"-catalog-")&&!catalog.CatalogExpiry{
+		return errors.New("upgrade the managed publisher before publishing catalog generations: expiry capability is missing")
 	}
 	if _, err = vpsRequest(ctx, cfg, http.MethodPut, "/manage/publication", cfg.Upload, body, catalog.Revision); err != nil {
 		return err

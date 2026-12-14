@@ -74,6 +74,7 @@ func (c *labCatalog) seedJobs(ctx context.Context, limit int) (int,error) {
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return 0,err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return 0,err}
 	scope:=c.jobScope()
 	var cursor int64
 	err=tx.QueryRowContext(ctx,"SELECT last_id FROM catalog_seed WHERE scope=?",scope).Scan(&cursor)
@@ -110,6 +111,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return nil,err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return nil,err}
 	scope:=c.jobScope()
 	j:=&catalogJob{token:token}
 	var raw []byte
@@ -155,7 +157,20 @@ func (c *labCatalog) probeFreshness()time.Duration{
 	return max(30*time.Minute,3*time.Duration(c.control.IntervalMinutes)*time.Minute)
 }
 func (c *labCatalog) qualityFreshness()time.Duration{
-	return max(time.Hour,3*time.Duration(c.control.IntervalMinutes)*time.Minute)
+	return max(time.Hour,3*c.qualityRefresh())
+}
+func(c *labCatalog) qualityRefresh()time.Duration{
+	if c.qualityInterval>0{return c.qualityInterval}
+	return c.workingInterval()
+}
+func(c *labCatalog) failureDelay(failures int)time.Duration{
+	d:=retryDelay(c.control.FailureRetryMinutes,c.control.FailureMaxMinutes,failures)
+	if failures<3{return d}
+	// Chronic failures cannot consume the entire discovery budget. Keep
+	// the user-configured short backoff for newly failed nodes.
+	cold:=7*24*time.Hour
+	for i:=3;i<failures&&cold<180*24*time.Hour;i++{cold=min(2*cold,180*24*time.Hour)}
+	return max(d,cold,time.Duration(c.coldRetry.Load()))
 }
 func (c *labCatalog) workingInterval()time.Duration{
 	return time.Duration(c.control.IntervalMinutes)*time.Minute
@@ -195,6 +210,7 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return false,err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return false,err}
 	scope:=c.jobScope()
 	var class,failures int
 	var samples []byte
@@ -211,7 +227,7 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 		if err!=nil{return false,err}
 		_,err=tx.ExecContext(ctx,`UPDATE catalog_jobs SET class=2,failures=?,probe_checked=?,latency_ms=0,next_probe=?,probe_lease='',probe_until=0,
 			eligible=0,result=NULL,samples=?,quality_lease='',quality_until=0,next_quality=0 WHERE scope=? AND config_id=?`,
-			failures,now.Unix(),now.Add(retryDelay(c.control.FailureRetryMinutes,c.control.FailureMaxMinutes,failures)).Unix(),samples,scope,j.id)
+			failures,now.Unix(),now.Add(c.failureDelay(failures)).Unix(),samples,scope,j.id)
 	}
 	if err!=nil{return false,err}
 	return true,tx.Commit()
@@ -227,6 +243,7 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return false,err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return false,err}
 	scope:=c.jobScope()
 	var failures int
 	var samples []byte
@@ -237,7 +254,8 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 	samples,score,err:=appendCatalogSample(samples,catalogSample{Passed:passed,Mbps:o.large},c.control.Quality.QualityWindow)
 	if err!=nil{return false,err}
 	eligible:=passed && score.Samples>=c.control.Quality.QualityWindow && score.Passes>=c.control.Quality.QualityMinPasses
-	next:=now.Add(c.workingInterval())
+	next:=now.Add(c.qualityRefresh())
+	if passed&&!eligible{next=now.Add(min(c.workingInterval(),30*time.Minute))}
 	var result []byte
 	if passed{
 		failures=0

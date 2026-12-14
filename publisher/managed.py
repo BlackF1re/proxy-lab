@@ -58,7 +58,7 @@ class Catalog:
     def view(self):
         state = self.state
         now = int(time.time())
-        return {"revision": state["revision"], "checked_at": state["checked_at"], "profiles": [
+        return {"revision": state["revision"], "checked_at": state["checked_at"], "catalog_expiry": True, "profiles": [
             {"id": name, "nodes": len(self.fresh_indexes(state, item["indexes"], now)), "path": f'/subscriptions/{item["token"]}/{name}.yaml'}
             for name, item in sorted(state["profiles"].items())
         ]}

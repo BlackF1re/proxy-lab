@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/config"
@@ -23,6 +24,9 @@ type labCatalog struct {
 	db *sql.DB
 	scope string
 	control *LabControl
+	lockToken string
+	coldRetry atomic.Int64
+	qualityInterval time.Duration
 }
 
 func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
@@ -63,6 +67,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		return nil, err
 	}
 	if err:=initCatalogMaintenance(tx);err!=nil{return nil,err}
+	if err:=initCatalogLock(tx);err!=nil{return nil,err}
 	if _,err:=tx.Exec("INSERT INTO catalog_scope_use VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET last_used=excluded.last_used",c.jobScope(),time.Now().Unix());err!=nil{return nil,err}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -157,6 +162,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		return err
 	}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_sources(scope,url,status) VALUES(?,?,?) ON CONFLICT(scope,url) DO NOTHING", c.scope, url, status); err != nil {
 		return err
 	}
@@ -277,6 +283,9 @@ func RefreshLabCatalog(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx,stop,err:=catalog.lock(ctx)
+	if err!=nil{return err}
+	defer stop()
 	return catalog.refresh(ctx)
 }
 
@@ -330,6 +339,7 @@ func(c *labCatalog) syncInventory(ctx context.Context,urls []string,authoritativ
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"CREATE TEMP TABLE IF NOT EXISTS catalog_inventory(url TEXT PRIMARY KEY) WITHOUT ROWID");err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_inventory");err!=nil{return err}
 	stmt,err:=tx.PrepareContext(ctx,"INSERT OR IGNORE INTO catalog_inventory VALUES(?)")

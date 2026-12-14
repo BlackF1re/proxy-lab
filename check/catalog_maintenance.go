@@ -34,6 +34,7 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
+	if err:=c.checkLock(ctx,tx);err!=nil{return err}
 	stamp:=now.Unix()
 	if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_scope_use VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET last_used=excluded.last_used",c.jobScope(),stamp);err!=nil{return err}
 	// Backfill orphan timestamps from catalogs created before retention.
