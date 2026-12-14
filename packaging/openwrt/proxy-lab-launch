@@ -14,6 +14,7 @@ if [ "$engine" = round ]; then
  [ "$mem" != auto ] || mem=96
  [ "$cpu_ceiling" != auto ] || cpu_ceiling=35
 fi
+requested_mem="$mem"
 limits="$(/usr/libexec/proxy-lab-resources "$mem" "$cpu_ceiling" "$cpu_initial")" || fail "unsafe resource envelope"
 set -- $limits
 mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
@@ -35,6 +36,13 @@ mode="$1"; mount="$2"; free="$3"; reserve="$4"; batch="$5"
 total="$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)"
 available="$(awk '/^MemAvailable:/{printf "%d",$2/1024}' /proc/meminfo)"
 ramreserve=$((total/8)); [ "$ramreserve" -ge 32 ] || ramreserve=32
+runtime=/tmp/proxy-lab-runtime
+# Existing tmpfs pages are already deducted from MemAvailable. Include
+# their occupied capacity when deciding whether the same mount can be reused.
+if awk -v p="$runtime" '$2==p&&$1=="proxy-lab-runtime"&&$3=="tmpfs"{ok=1} END{exit !ok}' /proc/mounts; then
+ occupied="$(df -Pk "$runtime" | awk 'END{printf "%d",$3/1024}')"
+ available=$((available+occupied))
+fi
 runtime_cap=$((available-ramreserve-64))
 if [ "$mode" != volatile ] && [ "$runtime_cap" -gt 32 ]; then runtime_cap=32; fi
 [ "$runtime_cap" -le 512 ] || runtime_cap=512
@@ -65,7 +73,8 @@ else
  if [ "$requested_root" = auto ]; then root="${mount%/}/proxy-lab"; else root="$requested_root"; fi
  case "$root" in "${mount%/}/"*) ;; *) fail "data directory must be below selected mount";; esac
  case "$root" in *[!a-zA-Z0-9/_.-]*|*/../*|*/..|*/./*|*/.|*//*) fail "unsafe data path";; esac
- [ "$(readlink -f "${root%/*}")" = "${root%/*}" ] || fail "unsafe parent directory"
+ parent="${root%/*}"; [ -n "$parent" ] || parent=/
+ [ "$(readlink -f "$parent")" = "$parent" ] || fail "unsafe parent directory"
  mount_id="$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)"
  [ -n "$mount_id" ] || fail "selected mount disappeared"
 fi
@@ -89,14 +98,18 @@ chmod 0755 "$pkg"
 bin="$pkg/proxy-lab"
 # Download only the release whose hash is contained in the signed APK.
 # In volatile mode the bounded tmpfs provides a second hard storage limit.
-PROXY_LAB_PAYLOAD_RESERVE_BYTES="$((reserve*1048576))" /usr/libexec/proxy-lab-payload "$bin" || fail "payload unavailable or insufficient capacity"
+PROXY_LAB_PAYLOAD_RESERVE_BYTES="$(((reserve+16)*1048576))" nice -n 10 /usr/libexec/proxy-lab-payload "$bin" || fail "payload unavailable or insufficient capacity"
 # Recalculate after payload materialization: a RAM-backed executable is
 # real memory consumption, even if charged outside the checker cgroup.
-limits="$(/usr/libexec/proxy-lab-resources "$(uci -q get proxy-lab.main.memory_mib || echo auto)" "$cpu_ceiling" "$cpu_initial")" || fail "insufficient memory after payload staging"
+limits="$(/usr/libexec/proxy-lab-resources "$requested_mem" "$cpu_ceiling" "$cpu_initial")" || fail "insufficient memory after payload staging"
 set -- $limits
 mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
 free="$(df -Pk "$root" | awk 'END{printf "%d",$4/1024}')"
-storage=$(( (free-reserve)/2 ))
+existing=0
+if [ -f "$state/reports/lab.sqlite" ] && [ ! -L "$state/reports/lab.sqlite" ]; then
+ existing="$(du -k "$state/reports/lab.sqlite" | awk '{printf "%d",$1/1024}')"
+fi
+storage=$(( existing+(free-reserve)/2 ))
 [ "$storage" -le 8192 ] || storage=8192
 if [ "$mode" = flash ] && [ "$storage" -gt 128 ]; then storage=128; fi
 if [ "$mode" = volatile ] && [ "$storage" -gt 32 ]; then storage=32; fi
@@ -113,14 +126,14 @@ if [ ! -e "$configdir" ]; then mkdir -m0700 "$configdir"; chown 998:998 "$config
 [ "$(find "$configdir" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$configdir" ] || fail "unsafe configuration owner"
 # Preserve pre-0.3 settings from the existing data directory on first
 # migration only. Never move or delete the original state.
-if [ -d "$state" ] && [ ! -L "$state" ]; then
+start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- /bin/sh -ec '
+ umask 077
  for name in config.yaml lab-control.json quality.json; do
-  if [ ! -e "$configdir/$name" ] && [ -f "$state/$name" ] && [ ! -L "$state/$name" ]; then
-   cp "$state/$name" "$configdir/$name"
-   chmod 0600 "$configdir/$name"; chown 998:998 "$configdir/$name"
+  if [ ! -e "$2/$name" ] && [ ! -L "$2/$name" ] && [ -f "$1/$name" ] && [ ! -L "$1/$name" ]; then
+   cp "$1/$name" "$2/$name"; chmod 0600 "$2/$name"
   fi
  done
-fi
+' sh "$state" "$configdir" || fail "configuration migration failed"
 if [ ! -e "$state" ]; then mkdir -m0700 "$state"; chown 998:998 "$state"; fi
 [ "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" ] || fail "unsafe state directory"
 hot="$runtime/hot"
@@ -129,7 +142,7 @@ if [ ! -e "$hot" ]; then mkdir -m0700 "$hot"; chown 998:998 "$hot"; fi
 if [ ! -e "$configdir/config.yaml" ]; then
  key="$(hexdump -n 32 -ve '1/1 "%02x"' /dev/urandom)"
  test "${#key}" = 64 || fail "could not generate key"
- cat > "$configdir/config.yaml" <<EOF
+ start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- /bin/sh -ec 'umask 077; set -C; cat > "$1"' sh "$configdir/config.yaml" <<EOF
 listen-port: "127.0.0.1:18299"
 enable-web-ui: true
 api-key: "$key"
@@ -147,9 +160,8 @@ sub-urls-remote: []
 dns:
   enable: false
 EOF
- chmod 0600 "$configdir/config.yaml"
- chown 998:998 "$configdir/config.yaml"
 fi
+[ -f "$configdir/config.yaml" ] && [ ! -L "$configdir/config.yaml" ] || fail "unsafe config file"
 test "$(find "$state" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$state" || fail "unsafe state directory"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "memory controller unavailable"
 grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
@@ -189,7 +201,10 @@ if grep -qw cpu "$cg/cgroup.subtree_control"; then
 fi
 test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.swap.max")" = 0 || fail "memory limit not set"
 /usr/libexec/proxy-lab-guard
+if [ "$mode" != volatile ]; then
+ [ "$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)" = "$mount_id" ] || fail "storage disappeared during initialization"
+fi
 cd "$state"
 echo 0 > "$process_group/cgroup.procs"
-exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE="$mode" PROXY_LAB_STORAGE_RESERVE_MIB="$reserve" PROXY_LAB_WRITE_BATCH_MS="$batch" PROXY_LAB_STORAGE_MOUNT="$mount" PROXY_LAB_STORAGE_MOUNT_ID="$mount_id" SUB_CHECK_AUDIT_DIR="$state/reports" SUB_CHECK_CONTROL_FILE="$configdir/lab-control.json" SUB_CHECK_QUALITY_FILE="$configdir/quality.json" PROXY_LAB_CACHE_DIR="$hot/cache" PROXY_LAB_OUTPUT_DIR="$hot/output" PROXY_LAB_STATUS_FILE="$hot/catalog-status.json" TMPDIR="$hot" LOG_LEVEL=info \
+exec env GOMEMLIMIT="$((mem*2/3))MiB" PROXY_LAB_MEMORY_CAP_MIB="$mem" GOGC=50 PROXY_LAB_INITIAL_CPU_PERCENT="$cpu_initial" PROXY_LAB_CPU_CEILING="$cpu_ceiling" PROXY_LAB_CPU_CORES="$cpus" PROXY_LAB_CPU_MANAGED="$cpu_managed" PROXY_LAB_LOW_MEMORY="$([ "$mem" -le 192 ] && echo 1 || echo 0)" PROXY_LAB_ENGINE="$engine" PROXY_LAB_CATALOG_MAX_MIB="$storage" PROXY_LAB_QUALITY_MIB_PER_HOUR="$quality_budget" PROXY_LAB_QUALITY_REFRESH_MINUTES="$quality_refresh" PROXY_LAB_HEALTH_URL="$health" PROXY_LAB_STORAGE_MANAGED=1 PROXY_LAB_STORAGE_MODE="$mode" PROXY_LAB_STORAGE_RESERVE_MIB="$reserve" PROXY_LAB_WRITE_BATCH_MS="$batch" PROXY_LAB_STORAGE_MOUNT="$mount" PROXY_LAB_STORAGE_MOUNT_ID="$mount_id" SUB_CHECK_AUDIT_DIR="$state/reports" SUB_CHECK_CONTROL_FILE="$configdir/lab-control.json" SUB_CHECK_QUALITY_FILE="$configdir/quality.json" PROXY_LAB_SPOOL_DIR="$hot" PROXY_LAB_CACHE_DIR="$hot/cache" PROXY_LAB_OUTPUT_DIR="$hot/output" PROXY_LAB_STATUS_FILE="$hot/catalog-status.json" TMPDIR="$hot" LOG_LEVEL=info \
  nice -n 10 start-stop-daemon -S -c proxylab:proxylab -x /usr/libexec/proxy-lab-nnp -- "$bin" -f "$configdir/config.yaml"

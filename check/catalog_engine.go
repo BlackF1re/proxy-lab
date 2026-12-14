@@ -428,6 +428,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	if err!=nil||probe.Scheme!="https"||probe.Hostname()==""||probe.User!=nil{return fmt.Errorf("invalid availability URL")}
 	base:=os.Getenv("SUB_CHECK_AUDIT_DIR")
 	if base==""{return fmt.Errorf("missing catalog storage directory")}
+	if !catalogStoragePresent(){return fmt.Errorf("selected storage mount unavailable")}
 	if err:=os.MkdirAll(base,0700);err!=nil{return err}
 	store,err:=openLabStore(base,control,"catalog-engine")
 	if err!=nil{return err}
@@ -489,6 +490,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	var signature string
 	for {
 		now:=time.Now()
+		if !catalogStoragePresent(){return fmt.Errorf("selected storage mount disappeared; stop and reconnect")}
 		if now.Sub(lastMaintenance)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastMaintenance=now
 			if latest,err:=ReadLabControl();err==nil{

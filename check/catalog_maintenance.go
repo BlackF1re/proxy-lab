@@ -126,7 +126,7 @@ func(r *catalogRuntime) measureStorage(ctx context.Context){
 		reserve=8<<20
 		if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_STORAGE_RESERVE_MIB"),10,64);e==nil&&n>=4&&n<=1048576{reserve=n<<20}
 	}
-	pressure:=used>=r.storageLimit*9/10||(available>=0&&available<reserve)
+	pressure:=!catalogStoragePresent()||used>=r.storageLimit*9/10||(available>=0&&available<reserve)
 	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&available<0{pressure=true}
 	r.diskPressure.Store(pressure)
 }

@@ -111,7 +111,9 @@ func (app *App) getLabSettings(c *gin.Context) {
 	c.JSON(200, gin.H{"settings": x, "catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
+	limit:=int64(8<<20)
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{limit=256<<10}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	data, e := io.ReadAll(c.Request.Body)
 	if e != nil {
 		c.JSON(400, gin.H{"error": uiMessage(c,"Invalid request size","Некорректный размер запроса")})
@@ -135,7 +137,7 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.Status(500)
 		return
 	}
-	if e = utils.WriteFileAtomic(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
+	if e = utils.WritePreference(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
@@ -394,7 +396,7 @@ var labFinished atomic.Int64
 func (app *App) startLabCheck(manual bool) bool {
 	app.labMu.Lock()
 	defer app.labMu.Unlock()
-	if (!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
+	if app.shuttingDown.Load()||(!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
 	if manual {
 		app.labPaused.Store(false)
 		if path := labPauseFile(); path != "" {

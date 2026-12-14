@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,4 +59,15 @@ func WriteFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// Save small router preferences, not bulk subscriptions, to internal flash.
+// The comparison is bounded; ordinary desktop deployments retain their
+// existing file-size limits. The caller must pass only preference files.
+func WritePreference(path string,data []byte)error{
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&len(data)>256<<10{return fmt.Errorf("router preference exceeds 256 KiB")}
+ if st,e:=os.Stat(path);e==nil&&st.Size()==int64(len(data)){
+  if old,e:=os.ReadFile(path);e==nil&&bytes.Equal(old,data){return nil}
+ }
+ return WriteFileAtomic(path,data)
 }

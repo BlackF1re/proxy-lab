@@ -26,6 +26,7 @@ type labStore struct {
 }
 
 func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
+	if !catalogStoragePresent(){return nil,fmt.Errorf("selected storage mount unavailable")}
 	if c == nil {
 		return nil, fmt.Errorf("missing lab settings")
 	}

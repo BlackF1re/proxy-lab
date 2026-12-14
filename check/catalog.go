@@ -350,7 +350,7 @@ func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 	control:=catalog.control
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
-	if lowMemoryProfile(){ctx=proxyutils.WithLabSourceSpool(ctx,os.Getenv("SUB_CHECK_AUDIT_DIR"))}
+	if lowMemoryProfile(){ctx=proxyutils.WithLabSourceSpool(ctx,catalogSpoolDirectory(os.Getenv("SUB_CHECK_AUDIT_DIR")))}
 	if override!=nil{
 		ctx=proxyutils.WithLabSources(ctx,*override,control.FetchWorkers)
 	}else if control.Sources != nil {
@@ -463,7 +463,12 @@ func(c *labCatalog) seedSourceJobs(ctx context.Context,tx *sql.Tx,sid int64,now 
 
 
 // Only the engine holding the directory lease may clean crash leftovers.
+func catalogSpoolDirectory(base string)string{
+ if path:=os.Getenv("PROXY_LAB_SPOOL_DIR");path!=""{return path}
+ return base
+}
 func cleanCatalogSpools(base string){
+ base=catalogSpoolDirectory(base)
  entries,err:=os.ReadDir(base)
  if err!=nil{return}
  for _,entry:=range entries{
