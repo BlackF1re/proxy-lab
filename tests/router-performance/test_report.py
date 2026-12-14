@@ -3,9 +3,9 @@ from report import evaluate
 
 class TestSelection(unittest.TestCase):
     def fixture(self):
-        metrics=dict(iperf_ok=True, mbps=4., p95_ms=2., ping_loss=0., udp_loss=0.)
+        metrics=dict(udp_ok=True, mbps=4., p95_ms=2., ping_loss=0., udp_loss=0.)
         return dict(cpu_ceiling=35,memory_limit_mib=96,exit_code=0,oom_kill=0,
-                    min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
+                    nic_watchdogs=0,nic_driver="e1000",min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
                     availability_fp=0,quality_fp=0,availability_fn=0,quality_fn=0,
                     ready=True,measurement_stopped=True,target_light=35,target_busy=5,target_recovery=20,target_max=35,probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
                     memory_stress_mib=64,go_recovery_last=64,go_memory_min=42,
@@ -61,3 +61,13 @@ class TestSelection(unittest.TestCase):
         r=self.fixture()
         del r["go_memory_min"]
         self.assertIn("missing memory controller telemetry",evaluate(r))
+
+    def test_failed_network_measurement(self):
+        r=self.fixture()
+        r["routes"]["busy"]["udp_ok"]=False
+        self.assertIn("busy: failed or missing endpoint measurements",evaluate(r))
+
+    def test_driver_watchdog_is_not_ignored(self):
+        r=self.fixture()
+        r["nic_watchdogs"]=1
+        self.assertIn("network driver watchdog",evaluate(r))

@@ -21,3 +21,5 @@ The hard memory cap is set by the privileged launcher and bounds all process mem
 > Malta is not a cycle-accurate MT7621A model. Actual throughput and behavior under physical WAN saturation and hardware offload require device validation. No software controller can guarantee against arbitrary competing memory allocations, kernel failures or traffic bursts. 
 
 [Kernel PSI](https://docs.kernel.org/accounting/psi.html) · [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).
+
+The guest uses the release-matched, SHA-256-pinned e1000 kernel module rather than PCnet, whose TX watchdog reset in prior trials. Routing measurements use independently timed UDP sender/receiver processes and ICMP; each phase has separate endpoint logs. Missing results, real packet loss, insufficient offered load or NIC watchdog resets fail the suite rather than aborting the remaining measurements.

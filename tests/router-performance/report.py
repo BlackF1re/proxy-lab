@@ -15,6 +15,10 @@ def evaluate(r):
         reasons.append("nonzero exit")
     if r.get("oom_kill", 1) != 0:
         reasons.append("OOM")
+    if r.get("nic_watchdogs",1):
+        reasons.append("network driver watchdog")
+    if r.get("nic_driver")!="e1000":
+        reasons.append("unexpected test network driver")
     if not r.get("measurement_stopped"):
         reasons.append("measurement incomplete")
     if r.get("min_available_mib", 0) < 32:
@@ -60,8 +64,8 @@ def evaluate(r):
     routes = r.get("routes", {})
     for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light"), ("memory", "baseline-light"), ("memory-recovery", "baseline-light")):
         a, b = routes.get(phase, {}), routes.get(baseline, {})
-        if not a.get("iperf_ok") or not b.get("iperf_ok") or not b.get("mbps") or b.get("p95_ms") is None or a.get("p95_ms") is None:
-            reasons.append(phase + ": missing route measurements")
+        if not a.get("udp_ok") or not b.get("udp_ok") or not b.get("mbps") or b.get("p95_ms") is None or a.get("p95_ms") is None:
+            reasons.append(phase + ": failed or missing endpoint measurements")
             continue
         if b.get("ping_loss", 100)>2 or b.get("udp_loss", 100)>5:
             reasons.append(baseline + ": saturated baseline")

@@ -7,13 +7,18 @@ import os
 import pathlib
 import re
 import statistics
+import contextlib
 import subprocess as sp
 import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 PHASES = ("baseline-light", "baseline-busy", "light", "busy", "recovery", "memory", "memory-recovery")
-PREFIX = "https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/openwrt-25.12.6-malta-le-"
+BASE = "https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/"
+PREFIX = BASE + "openwrt-25.12.6-malta-le-"
+NIC_APK = "kmod-e1000-6.12.112-r1.apk"
+NIC_PATH = "kmods/6.12.112-1-781222125253ddb3b248afedb2143c4c/" + NIC_APK
+NIC_SHA = "d6811ba094988bcf9a72664ec0a93ab9a9402c3bec49c883daaa0b556247248d"
 FILES = {
     "vmlinux.elf": "865d6e9054635ccd92c56c736f5d4fcd837988411f490060752f8cb0d106105c",
     "rootfs-ext4.img.gz": "e746fffbf4c66703011ab4dea3ddbe9485e75a9ddb4a86ad6350e3c2e88ce6fa",
@@ -38,6 +43,11 @@ def download(work):
         cmd("curl", "-fSL", "--retry", "4", "--max-time", "180", PREFIX + name, "-o", target)
         if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"SHA256 mismatch: {name}")
+    # Exact matching release kernel module, pinned like the guest image.
+    target = work / NIC_APK
+    cmd("curl", "-fSL", "--retry", "4", "--max-time", "180", BASE + NIC_PATH, "-o", target)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != NIC_SHA:
+        raise RuntimeError("e1000 kernel module SHA256 mismatch")
 
 
 def network(name, subnet):
@@ -94,6 +104,7 @@ def inject(work, binary, cpu, mem, nodes):
             (HERE.parent.parent / "packaging/openwrt/proxy-lab-resources", "root/proxy-lab-resources", "0755"),
             (settings, "root/bench-settings", "0600"),
             (work / "fixture.crt", "root/fixture.crt", "0644"),
+            (work / NIC_APK, "root/" + NIC_APK, "0644"),
             (HERE / "network", "etc/config/network", "0600"),
             (HERE / "firewall", "etc/config/firewall", "0600"),
             (rc, "etc/rc.local", "0755"),
@@ -130,25 +141,60 @@ def percentile(values, p):
 
 
 def route_measure(phase, out):
-    # Actual LAN->WAN packets cross both emulated NICs and OpenWrt forwarding.
-    rate = "4M" if "busy" in phase else "1M"
-    ping = sp.Popen(ns("lan", "ping", "-n", "-i", ".2", "-w", "15", "198.51.100.1"),
-                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
-    traffic = sp.run(ns("lan", "iperf3", "-c", "198.51.100.1", "-u", "-b", rate, "-t", "12", "-J"),
-                     capture_output=True, text=True, timeout=18)
-    ping_text, _ = ping.communicate(timeout=20)
-    (out / f"{phase}-ping.txt").write_text(ping_text)
-    (out / f"{phase}-iperf.json").write_text(traffic.stdout)
+    # Independent endpoint counters: no TCP control connection through the
+    # router and no persistent iperf server to poison subsequent phases.
+    # The receiver is ready before the sender; its deadline is independent.
+    from udp_measure import PAYLOAD, summarize
+    rate = 4_000_000 if "busy" in phase else 1_000_000
+    duration = 12
+    port = 5201 + PHASES.index(phase)
+    receiver_log = out / f"{phase}-udp-receiver.txt"
+    ping = None
+    tx, rx = {}, {}
+    errors = []
+    with receiver_log.open("w") as log:
+        receiver = sp.Popen(ns("wan", "timeout", "22s", "python3", "-u", HERE / "udp_measure.py",
+                               "receive", "198.51.100.1", port, 18),
+                            stdout=log, stderr=sp.STDOUT)
+        try:
+            wait_marker(receiver_log, receiver, "UDP_READY", 3)
+            ping = sp.Popen(ns("lan", "timeout", "19s", "ping", "-n", "-i", ".2", "-w", "15", "198.51.100.1"),
+                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+            sender = sp.run(ns("lan", "timeout", "17s", "python3", HERE / "udp_measure.py",
+                               "send", "198.51.100.1", port, duration, rate),
+                            capture_output=True, text=True, timeout=20)
+            (out / f"{phase}-udp-sender.txt").write_text(sender.stdout + sender.stderr)
+            if sender.returncode:
+                errors.append("sender exit " + str(sender.returncode))
+            else:
+                tx = json.loads(sender.stdout)
+            if receiver.wait(timeout=23):
+                errors.append("receiver failed")
+            else:
+                rx = json.loads(receiver_log.read_text().splitlines()[-1])
+        except (TimeoutError, sp.TimeoutExpired, ValueError, RuntimeError) as exc:
+            errors.append(str(exc))
+        finally:
+            # Every measurement is bounded by the in-namespace timeout even
+            # if the host-side sudo wrapper cannot be signalled directly.
+            if receiver.poll() is None:
+                with contextlib.suppress(sp.TimeoutExpired):
+                    receiver.wait(timeout=24)
+            ping_text = ""
+            if ping is not None:
+                try:
+                    ping_text, _ = ping.communicate(timeout=20)
+                except sp.TimeoutExpired:
+                    errors.append("ping deadline")
+            (out / f"{phase}-ping.txt").write_text(ping_text)
     delays = [float(x) for x in re.findall(r"time=([0-9.]+) ms", ping_text)]
     loss = re.search(r"([0-9.]+)% packet loss", ping_text)
-    report = json.loads(traffic.stdout or "{}")
-    end = report.get("end", {})
-    received = end.get("sum_received", end.get("sum", {}))
-    return dict(p95_ms=percentile(delays, .95), p99_ms=percentile(delays, .99),
-                ping_loss=float(loss.group(1)) if loss else 100.,
-                mbps=received.get("bits_per_second", 0)/1e6,
-                udp_loss=received.get("lost_percent", 100.),
-                iperf_ok=traffic.returncode == 0 and bool(received))
+    metrics = summarize(tx, rx, rate, duration)
+    metrics.update(p95_ms=percentile(delays, .95), p99_ms=percentile(delays, .99),
+                   ping_loss=float(loss.group(1)) if loss else 100.,
+                   udp_ok=metrics["udp_ok"] and not errors, errors=errors)
+    (out / f"{phase}-udp.json").write_text(json.dumps(metrics, indent=2))
+    return metrics
 
 
 def parse_samples(text, out):
@@ -181,7 +227,6 @@ def run(args, work, out, summary):
         fixture = sp.Popen(ns("wan", "python3", HERE / "fixture.py", "--nodes", args.nodes,
                              "--cert", work / "fixture.crt", "--key", work / "fixture.key"),
                            stdout=fixture_log, stderr=sp.STDOUT)
-        iperf = sp.Popen(ns("wan", "iperf3", "-s"), stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         qemu = None
         try:
             wait_marker(out / "fixture.log", fixture, "FIXTURE_READY", 20)
@@ -191,9 +236,9 @@ def run(args, work, out, summary):
                             "-append", "root=/dev/sda rootwait rw console=ttyS0",
                             "-vga", "none", "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
                             "-no-reboot", "-netdev", "tap,id=wan,ifname=pltwan,script=no,downscript=no",
-                            "-device", "pcnet,netdev=wan,mac=52:54:00:10:00:02,romfile=",
+                            "-device", "e1000,netdev=wan,mac=52:54:00:10:00:02,romfile=",
                             "-netdev", "tap,id=lan,ifname=pltlan,script=no,downscript=no",
-                            "-device", "pcnet,netdev=lan,mac=52:54:00:10:00:01,romfile="],
+                            "-device", "e1000,netdev=lan,mac=52:54:00:10:00:01,romfile="],
                            stdout=qemu_log, stderr=sp.STDOUT)
             routes = {}
             try:
@@ -203,6 +248,7 @@ def run(args, work, out, summary):
                     wait_marker(serial, qemu, "BENCH_PHASE " + phase, 340)
                     routes[phase] = route_measure(phase, out)
                     summary["routes"] = routes
+                    print("ROUTE_RESULT " + phase + " " + json.dumps(routes[phase],sort_keys=True),flush=True)
             except GuestFinished as exc:
                 # Keep real partial measurements; a slow or OOM-killed
                 # profile is a legitimate rejection, not a missing report.
@@ -229,6 +275,8 @@ def run(args, work, out, summary):
             system=re.findall(r"BENCH_SYSTEM [^\r\n]+",text)
             actual_ram=re.findall(r"BENCH_SYSTEM [^\r\n]* mem=(\d+)",text)
             summary["actual_ram_mib"]=int(actual_ram[-1])/1024 if actual_ram else None
+            summary["nic_watchdogs"]=len(re.findall(r"NETDEV WATCHDOG",text))
+            summary["nic_driver"]="e1000" if "BENCH_NIC e1000" in text else "unknown"
             warm = [r for r in active if r["phase"]=="warmup"]
             summary.update(exit_code=int(finish[-1]),
                            warmup_seconds=(warm[-1]["time"]-warm[0]["time"] if warm else None),
@@ -279,7 +327,7 @@ def run(args, work, out, summary):
                 except sp.TimeoutExpired:
                     qemu.kill()
                     qemu.wait()
-            for proc in (fixture, iperf):
+            for proc in (fixture,):
                 try:
                     proc.terminate()
                 except PermissionError:

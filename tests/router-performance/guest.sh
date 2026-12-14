@@ -5,6 +5,11 @@ reported=0
 fail(){ echo "BENCH_ERROR $*"; exit 1; }
 trap 'rc=$?; if [ "$reported" = 0 ]; then echo "BENCH_FINISH $rc"; fi' EXIT
 . /root/bench-settings
+# PCnet emulation produced repeated TX watchdog resets. Use the signed,
+# release-matched e1000 module installed offline before configuring NICs.
+apk --no-network add /root/kmod-e1000-6.12.112-r1.apk || fail "install pinned e1000 driver"
+modprobe e1000 || fail "load e1000 driver"
+sleep 2
 lan=""
 wan=""
 for dev in /sys/class/net/*; do
@@ -14,6 +19,10 @@ for dev in /sys/class/net/*; do
  esac
 done
 [ -n "$lan" ] && [ -n "$wan" ] || fail "two NICs required"
+for dev in "$lan" "$wan"; do
+ [ "$(basename "$(readlink "/sys/class/net/$dev/device/driver")")" = e1000 ] || fail "unexpected NIC driver"
+done
+echo "BENCH_NIC e1000"
 uci set network.lan.device="$lan"
 uci set network.wan.device="$wan"
 uci commit network
@@ -116,8 +125,8 @@ env PROXY_LAB_ROUTER_BENCH=1 SUB_CHECK_TRUST_PRIVATE_NETWORK=1 SSL_CERT_FILE=/ro
 # charge the executable's cached pages outside the measured cgroup.
 sync
 echo 3 > /proc/sys/vm/drop_caches
-phase baseline-light 20 0
-phase baseline-busy 24 1
+phase baseline-light 30 0
+phase baseline-busy 30 1
 mkdir -p /root/bench-data
 (
  echo $$ > /dev/null
