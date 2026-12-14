@@ -19,9 +19,9 @@ Open the panel through SSH forwarding:
 ssh -L 18299:127.0.0.1:18299 root@ROUTER
 ```
 
-Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and CPU budget (35% by default).
+Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and the maximum CPU budget (75% by default).
 
-The service uses a dedicated account, WAN-only IPv4 nftables isolation and a 96 MiB memory limit. The CPU ceiling defaults to 75%. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
+The service uses a dedicated account, WAN-only IPv4 nftables isolation and a 96 MiB memory limit. The CPU ceiling defaults to 75%; the initial target is 35%. Use the [Router Performance Lab](router-performance.md) recommendation to tune `cpu_initial` and `memory_mib`. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
 
 [Catalog architecture and settings](continuous-catalog.md).
 

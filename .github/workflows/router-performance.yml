@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.5'
+      - name: Validate benchmark scripts
+        run: |
+          python3 -m compileall -q tests/router-performance
+          python3 -m unittest discover -s tests/router-performance -p 'test_*.py'
+          sh -n tests/router-performance/guest.sh
       - name: Build with the hEX OpenWrt toolchain
         env:
           TARGET: linux-mipsle
@@ -40,19 +45,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
   measure:
-    name: OpenWrt · CPU ${{ matrix.cpu }}% · RAM ${{ matrix.mem }} MiB
+    name: Sequential OpenWrt resource sweep
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {cpu: 25, mem: 80}
-          - {cpu: 35, mem: 96}
-          - {cpu: 50, mem: 96}
-          - {cpu: 75, mem: 96}
-          - {cpu: 75, mem: 112}
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/download-artifact@v4
@@ -63,18 +59,23 @@ jobs:
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends qemu-system-mips iproute2 iputils-ping iperf3 e2fsprogs openssl
-      - name: Boot real OpenWrt guest and measure
+      - name: Measure all profiles on the same runner
         env:
-          CPU: ${{ matrix.cpu }}
-          MEMORY: ${{ matrix.mem }}
           NODES: ${{ inputs.nodes || '10000' }}
-        run: python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$CPU" --mem "$MEMORY" --nodes "$NODES" --out result
-      - name: Upload measurements and serial trace
+        run: |
+          mkdir -p cases
+          for profile in 25:96 35:80 35:96 35:112 50:96 75:96; do
+            cpu="${profile%:*}"; mem="${profile#*:}"
+            echo "::group::CPU $cpu% / RAM $mem MiB"
+            python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem" || true
+            echo "::endgroup::"
+          done
+      - name: Upload all measurements and serial traces
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: router-case-${{ matrix.cpu }}-${{ matrix.mem }}
-          path: result/
+          name: router-cases
+          path: cases/
           if-no-files-found: warn
           retention-days: 14
   report:
@@ -87,7 +88,7 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          pattern: router-case-*
+          name: router-cases
           path: cases
       - name: Publish actual measurements to Actions Summary
         run: |

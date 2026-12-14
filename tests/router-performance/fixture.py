@@ -96,12 +96,16 @@ def run(nodes, cert, key):
                             except OSError:
                                 return
 
+    class FixtureServer(http.server.ThreadingHTTPServer):
+        request_queue_size = 64
+        daemon_threads = True
+
     for port in (8443, 8444):
-        server = http.server.ThreadingHTTPServer((IP, port), Target)
+        server = FixtureServer((IP, port), Target)
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     print("FIXTURE_READY", flush=True)
-    http.server.ThreadingHTTPServer((IP, 8888), Proxy).serve_forever()
+    FixtureServer((IP, 8888), Proxy).serve_forever()
 
 
 if __name__ == "__main__":

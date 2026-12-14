@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs only in the disposable OpenWrt image.
 set -eu
-fail(){ echo "BENCH_ERROR $*"; echo "BENCH_FINISH 1"; exit 1; }
+reported=0
+fail(){ echo "BENCH_ERROR $*"; exit 1; }
+trap 'rc=$?; if [ "$reported" = 0 ]; then echo "BENCH_FINISH $rc"; fi' EXIT
 . /root/bench-settings
 lan=""
 wan=""
@@ -54,7 +56,8 @@ cleanup(){
  rm -f /tmp/bench-pressure
  if [ "$pid" -gt 0 ]; then kill "$pid" 2>/dev/null || true; fi
 }
-trap cleanup EXIT INT TERM
+trap 'rc=$?; cleanup; if [ "$reported" = 0 ]; then echo "BENCH_FINISH $rc"; fi' EXIT
+trap 'exit 130' INT TERM
 readnum(){ if [ -r "$1" ]; then cat "$1"; else echo -1; fi; }
 sample(){
  avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
@@ -93,7 +96,7 @@ mkdir -p /root/bench-data
  env GOMEMLIMIT="$((MEM*2/3))MiB" GOGC=50 PROXY_LAB_LOW_MEMORY=1 \
  PROXY_LAB_ENGINE=catalog PROXY_LAB_CPU_CEILING="$CPU" PROXY_LAB_CPU_CORES="$cpus" \
  PROXY_LAB_CPU_MANAGED="$managed" PROXY_LAB_INITIAL_CPU_PERCENT="$CPU" \
- PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=115 \
+ PROXY_LAB_ROUTER_BENCH=1 ROUTER_BENCH_CPU="$CPU" ROUTER_BENCH_SECONDS=145 \
  SUB_CHECK_AUDIT_DIR=/root/bench-data SUB_CHECK_TRUST_PRIVATE_NETWORK=1 \
  SSL_CERT_FILE=/root/fixture.crt PROXY_LAB_QUALITY_MIB_PER_HOUR=2048 \
  nice -n 10 /root/check-storage.test -test.run '^TestRouterPerformance$' -test.v -test.timeout=8m
@@ -101,12 +104,13 @@ mkdir -p /root/bench-data
 pid=$!
 phase light 42 0
 phase busy 30 1
-phase recovery 42 0
+phase recovery 72 0
 set +e
 wait "$pid"
 code=$?
 set -e
 pid=0
 sample final
+reported=1
 echo "BENCH_FINISH $code"
 sync

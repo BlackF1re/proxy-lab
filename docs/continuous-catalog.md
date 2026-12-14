@@ -31,11 +31,13 @@ flowchart LR
 
 ## Resources
 
-The CPU slider controls adaptive concurrency (default 35%). OpenWrt uses a hard cgroup quota when supported. Memory pressure reduces admissions; disk pressure pauses ingestion.
+The CPU slider sets the maximum CPU share (default 75%). The governor starts at 35%, samples Linux every two seconds, decreases quickly under pressure and recovers slowly. It reserves 20% CPU capacity and at least 32 MiB (or 12.5%) system memory when possible. It uses MemAvailable, PSI, softirq, softnet and forwarding counters. Heavy transfers pause during sustained transit traffic; critical pressure cancels running work without failed observations. OpenWrt uses a hard cgroup ceiling, low scheduler weight and a bounded adaptive Go memory target.
 
 | Setting | Environment | Default |
 | --- | --- | --- |
 | `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | 75% |
+| `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | 35% |
+| Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s (router) |
 | `memory_mib` (OpenWrt) | Go memory limit + cgroup | 96 MiB |
 | `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | 8192 |
 | `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
@@ -53,7 +55,7 @@ Low-memory mode uses one in-flight source, a disk spool for common YAML and URI 
 
 `PROXY_LAB_CATALOG_SCALE=1 go test -tags=headless ./check -run '^TestCatalogScale$' -v -timeout=25m`
 
-CI covers one million configurations, ten million memberships, recovery, selection, expiry and resource control.
+CI covers one million configurations, ten million memberships, recovery, selection, expiry and resource control. The separate [Router Performance Lab](router-performance.md) selects a feasible starting profile.
 
 > [!WARNING]
 > Validate peak memory, WAN throughput, resource contention and recovery on the target router before making the engine the default.

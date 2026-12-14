@@ -83,7 +83,7 @@ func TestRouterPerformance(t *testing.T){
  rows,err:=store.db.Query(`SELECT k.config,j.class,j.probe_checked,j.quality_checked,j.eligible FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id WHERE j.scope=?`,catalog.jobScope())
  if err!=nil{t.Fatal(err)}
  defer rows.Close()
- var checked,eligible,aliveFN,aliveFP,qualityFN,qualityFP,knownGood,knownPoor,knownDead int
+ var checked,eligible,aliveFN,aliveFP,qualityFN,qualityFP,knownGood,knownPoor,knownDead,checkedGood,checkedPoor,checkedDead,qualityGood int
  for rows.Next(){
   var raw []byte
   var class,admitted int
@@ -97,17 +97,19 @@ func TestRouterPerformance(t *testing.T){
   switch{case good:knownGood++;case poor:knownPoor++;default:knownDead++}
   if probeAt>0{
    checked++
+   switch{case good:checkedGood++;case poor:checkedPoor++;default:checkedDead++}
    if class==catalogFailed&&(good||poor){aliveFN++}
    if class==catalogAlive&&!good&&!poor{aliveFP++}
   }
   if admitted!=0{eligible++;if !good{qualityFP++}}
-  if qualityAt>0&&good&&admitted==0{qualityFN++}
+  if qualityAt>0&&good{qualityGood++;if admitted==0{qualityFN++}}
  }
  if err=rows.Err();err!=nil{t.Fatal(err)}
  report["checked"],report["eligible"]=checked,eligible
  report["availability_fn"],report["availability_fp"]=aliveFN,aliveFP
  report["quality_fn"],report["quality_fp"]=qualityFN,qualityFP
  report["known_good"],report["known_poor"],report["known_dead"]=knownGood,knownPoor,knownDead
+ report["checked_good"],report["checked_poor"],report["checked_dead"],report["quality_good"]=checkedGood,checkedPoor,checkedDead,qualityGood
  raw,err=json.Marshal(report)
  if err!=nil{t.Fatal(err)}
  fmt.Printf("BENCH_RESULT %s\n",raw)

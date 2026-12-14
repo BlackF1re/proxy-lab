@@ -1,0 +1,28 @@
+import unittest
+from report import evaluate
+
+class TestSelection(unittest.TestCase):
+    def fixture(self):
+        metrics=dict(iperf_ok=True, mbps=4., p95_ms=2., ping_loss=0., udp_loss=0.)
+        return dict(cpu_ceiling=35,memory_limit_mib=96,exit_code=0,oom_kill=0,
+                    min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
+                    availability_fp=0,quality_fp=0,availability_fn=0,quality_fn=0,
+                    probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
+                    routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","light","busy","recovery")})
+
+    def test_feasible(self):
+        self.assertEqual(evaluate(self.fixture()),[])
+
+    def test_oom_and_regression(self):
+        r=self.fixture()
+        r["oom_kill"]=1
+        r["routes"]["busy"]["mbps"]=2
+        self.assertIn("exit/OOM",evaluate(r))
+        self.assertIn("busy: >10% throughput loss",evaluate(r))
+
+    def test_no_incomplete_or_false_acceptance(self):
+        r=self.fixture()
+        r["published"]=0
+        r["quality_fp"]=1
+        self.assertIn("no completed eligible pool",evaluate(r))
+        self.assertIn("false acceptance",evaluate(r))

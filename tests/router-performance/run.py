@@ -6,7 +6,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import statistics
 import subprocess as sp
 import tempfile
@@ -30,7 +29,7 @@ def root(*args, **kw):
 
 
 def ns(name, *args):
-    return ["sudo", "ip", "netns", "exec", name, *map(str, args)]
+    return ["sudo", "ip", "netns", "exec", "plbench-" + name, *map(str, args)]
 
 
 def download(work):
@@ -45,11 +44,11 @@ def network(name, subnet):
     # A bridge connects a TAP NIC to an isolated Linux endpoint namespace.
     # Neither bridge has a host IP, physical NIC, or external default route.
     bridge, tap, veth = "plb" + name, "plt" + name, "plv" + name
-    root("ip", "netns", "add", name)
+    root("ip", "netns", "add", "plbench-" + name)
     root("ip", "link", "add", bridge, "type", "bridge")
     root("ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", os.getuid())
     root("ip", "link", "add", veth, "type", "veth", "peer", "name", "endpoint")
-    root("ip", "link", "set", "endpoint", "netns", name)
+    root("ip", "link", "set", "endpoint", "netns", "plbench-" + name)
     for dev in (tap, veth):
         root("ip", "link", "set", dev, "master", bridge)
         root("ip", "link", "set", dev, "up")
@@ -63,12 +62,12 @@ def network(name, subnet):
 
 def cleanup_network():
     for name in ("lan", "wan"):
-        out = sp.run(["sudo", "ip", "netns", "pids", name], capture_output=True, text=True)
+        out = sp.run(["sudo", "ip", "netns", "pids", "plbench-" + name], capture_output=True, text=True)
         for pid in out.stdout.split():
             sp.run(["sudo", "kill", "-TERM", pid], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         for dev in ("plv" + name, "plt" + name, "plb" + name):
             sp.run(["sudo", "ip", "link", "del", dev], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        sp.run(["sudo", "ip", "netns", "del", name], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["sudo", "ip", "netns", "del", "plbench-" + name], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
 def inject(work, binary, cpu, mem):
@@ -198,11 +197,22 @@ def run(args, work, out, summary):
             result = re.findall(r"BENCH_RESULT (\{[^\r\n]+\})", text)
             finish = re.findall(r"BENCH_FINISH (\d+)", text)
             rows = parse_samples(text, out)
-            if not result or not finish:
-                raise RuntimeError("no complete engine result")
-            summary.update(json.loads(result[-1]))
+            if not finish:
+                raise RuntimeError("missing engine exit status")
+            if result:
+                summary.update(json.loads(result[-1]))
             active = [r for r in rows if r["phase"] not in ("baseline-light", "baseline-busy")]
+            if not active:
+                raise RuntimeError("missing active resource samples")
+            intervals = [(b["cpu_usec"]-a["cpu_usec"])/1e4/(b["time"]-a["time"])
+                         for a,b in zip(active,active[1:]) if b["time"]>a["time"] and b["cpu_usec"]>=a["cpu_usec"]]
+            elapsed=max(1,summary.get("seconds",active[-1]["time"]-active[0]["time"]))
+            system=re.findall(r"BENCH_SYSTEM [^\r\n]+",text)
             summary.update(exit_code=int(finish[-1]),
+                           system=system[-1] if system else "",
+                           average_memory_mib=statistics.mean(r["memory_bytes"] for r in active)/2**20,
+                           average_cpu_percent=max(r["cpu_usec"] for r in active)/1e4/elapsed,
+                           peak_cpu_percent=max(intervals,default=0),
                            peak_memory_mib=max(max(r["memory_bytes"], r["memory_peak_bytes"]) for r in active)/2**20,
                            peak_rss_mib=max(r["rss_kib"] for r in active)/1024,
                            min_available_mib=min(r["available_kib"] for r in active)/1024,
@@ -213,8 +223,8 @@ def run(args, work, out, summary):
             for phase in ("light", "busy", "recovery"):
                 selected = [r["cpu_target"] for r in active if r["phase"]==phase and r["cpu_target"]>=0]
                 summary["target_" + phase] = statistics.median(selected) if selected else None
-            if summary["exit_code"] != 0:
-                raise RuntimeError("checker exited nonzero")
+            if not result and summary["exit_code"]==0:
+                raise RuntimeError("successful exit without an engine result")
         finally:
             if qemu and qemu.poll() is None:
                 qemu.terminate()
@@ -223,8 +233,11 @@ def run(args, work, out, summary):
                 except sp.TimeoutExpired:
                     qemu.kill()
                     qemu.wait()
-            fixture.terminate()
-            iperf.terminate()
+            for proc in (fixture, iperf):
+                try:
+                    proc.terminate()
+                except PermissionError:
+                    pass
 
 
 def main():
