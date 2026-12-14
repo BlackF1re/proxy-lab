@@ -151,3 +151,14 @@ type labSourceValidatorsKey struct{}
 func WithLabSourceValidators(ctx context.Context,lookup func(string)(LabSourceVersion,error))context.Context{
 	return context.WithValue(ctx,labSourceValidatorsKey{},lookup)
 }
+
+
+// ResolveLabSourceURLs discovers configured sources without downloading their
+// subscriptions. A caller must not interpret partial remote discovery as an
+// authoritative deletion of missing URLs.
+func ResolveLabSourceURLs(ctx context.Context)[]string{
+	entries,_,_:=resolveLabSubUrls(ctx)
+	out:=make([]string,0,len(entries))
+	for _,entry:=range entries{out=append(out,entry.url)}
+	return out
+}

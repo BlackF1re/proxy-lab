@@ -1,0 +1,118 @@
+package check
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+func initCatalogMaintenance(tx *sql.Tx)error{
+	for _,q:=range []string{
+		"CREATE TABLE IF NOT EXISTS catalog_inventory_seen(source_id INTEGER PRIMARY KEY,seen INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_retired_at(source_id INTEGER PRIMARY KEY,retired INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_orphans(config_id INTEGER PRIMARY KEY,since INTEGER NOT NULL)",
+		"CREATE INDEX IF NOT EXISTS catalog_orphan_age ON catalog_orphans(since,config_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_tombstones(scope TEXT NOT NULL,hash BLOB NOT NULL,next_probe INTEGER NOT NULL,failures INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(scope,hash)) WITHOUT ROWID",
+		"CREATE INDEX IF NOT EXISTS catalog_tombstone_expiry ON catalog_tombstones(expires)",
+		"CREATE TABLE IF NOT EXISTS catalog_scope_use(scope TEXT PRIMARY KEY,last_used INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS catalog_source_job_seed(scope TEXT NOT NULL,source_id INTEGER NOT NULL,PRIMARY KEY(scope,source_id)) WITHOUT ROWID",
+		"CREATE TABLE IF NOT EXISTS catalog_gc_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)",
+		"INSERT OR IGNORE INTO catalog_gc_cursor VALUES(1,0)",
+	}{
+		if _,err:=tx.Exec(q);err!=nil{return err}
+	}
+	return nil
+}
+
+// Maintenance is deliberately incremental. It never VACUUMs or removes
+// legacy round data. SQLite reuses freed pages on future inserts.
+func(c *labCatalog) maintain(ctx context.Context,now time.Time)error{
+	tx,err:=c.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	stamp:=now.Unix()
+	if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_scope_use VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET last_used=excluded.last_used",c.jobScope(),stamp);err!=nil{return err}
+	// Backfill orphan timestamps from catalogs created before retention.
+	var cursor int64
+	if err=tx.QueryRowContext(ctx,"SELECT last_id FROM catalog_gc_cursor WHERE singleton=1").Scan(&cursor);err!=nil{return err}
+	var end sql.NullInt64
+	if err=tx.QueryRowContext(ctx,"SELECT max(id) FROM (SELECT id FROM catalog_configs WHERE id>? ORDER BY id LIMIT 4096)",cursor).Scan(&end);err!=nil{return err}
+	if end.Valid{
+		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_orphans SELECT k.id,? FROM catalog_configs k WHERE k.id>? AND k.id<=? AND NOT EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=k.id)",stamp,cursor,end.Int64);err!=nil{return err}
+		cursor=end.Int64
+	}else{cursor=0}
+	if _,err=tx.ExecContext(ctx,"UPDATE catalog_gc_cursor SET last_id=? WHERE singleton=1",cursor);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"CREATE TEMP TABLE IF NOT EXISTS catalog_gc_ids(id INTEGER PRIMARY KEY)");err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_gc_ids");err!=nil{return err}
+	// Expired/retired source snapshots are removed in small batches.
+	var sid int64
+	err=tx.QueryRowContext(ctx,`SELECT s.id FROM catalog_sources s WHERE (s.last_success<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))
+		AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=s.id) ORDER BY s.id LIMIT 1`,stamp-30*86400,stamp-7*86400).Scan(&sid)
+	if err!=nil&&err!=sql.ErrNoRows{return err}
+	if err==nil{
+		if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_gc_ids SELECT config_id FROM catalog_memberships WHERE source_id=? ORDER BY config_id LIMIT 2048",sid);err!=nil{return err}
+		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_orphans SELECT g.id,? FROM catalog_gc_ids g WHERE NOT EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=g.id AND m.source_id<>?)",stamp,sid);err!=nil{return err}
+		for _,q:=range []string{
+			"DELETE FROM catalog_memberships WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",
+			"DELETE FROM catalog_source_versions WHERE source_id=?",
+			"DELETE FROM catalog_http_validators WHERE source_id=?",
+			"DELETE FROM catalog_source_job_seed WHERE source_id=?",
+		}{if _,err=tx.ExecContext(ctx,q,sid);err!=nil{return err}}
+		if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_gc_ids");err!=nil{return err}
+	}
+	// Orphans spend seven days in quarantine. Keep only a compact, scoped
+	// failure tombstone for a further 30 days.
+	if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT o.config_id FROM catalog_orphans o WHERE o.since<? AND NOT EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=o.config_id) ORDER BY o.since,o.config_id LIMIT 1024`,stamp-7*86400);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_tombstones(scope,hash,next_probe,failures,expires)
+		SELECT j.scope,k.hash,max(j.next_probe,?),j.failures,? FROM catalog_gc_ids g JOIN catalog_configs k ON k.id=g.id JOIN catalog_jobs j ON j.config_id=k.id WHERE j.class=2
+		ON CONFLICT(scope,hash) DO UPDATE SET next_probe=excluded.next_probe,failures=excluded.failures,expires=excluded.expires`,stamp+86400,stamp+30*86400);err!=nil{return err}
+	for _,q:=range []string{
+		"DELETE FROM catalog_jobs WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+		"DELETE FROM catalog_configs WHERE id IN (SELECT id FROM catalog_gc_ids)",
+		"DELETE FROM catalog_orphans WHERE config_id IN (SELECT id FROM catalog_gc_ids)",
+		"DELETE FROM catalog_gc_ids",
+	}{if _,err=tx.ExecContext(ctx,q);err!=nil{return err}}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_tombstones WHERE (scope,hash) IN (SELECT scope,hash FROM catalog_tombstones WHERE expires<=? ORDER BY expires LIMIT 4096)",stamp);err!=nil{return err}
+	// Retain previous policy state for rollback for 30 days, then drop it
+	// incrementally. A newly selected old scope can be re-seeded.
+	var stale string
+	err=tx.QueryRowContext(ctx,"SELECT scope FROM catalog_scope_use WHERE scope<>? AND last_used<? ORDER BY last_used LIMIT 1",c.jobScope(),stamp-30*86400).Scan(&stale)
+	if err!=nil&&err!=sql.ErrNoRows{return err}
+	if err==nil{
+		if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_jobs WHERE scope=? AND config_id IN (SELECT config_id FROM catalog_jobs WHERE scope=? LIMIT 2048)",stale,stale);err!=nil{return err}
+		var any int
+		if err=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM catalog_jobs WHERE scope=?)",stale).Scan(&any);err!=nil{return err}
+		if any==0{
+			for _,q:=range []string{"DELETE FROM catalog_seed WHERE scope=?","DELETE FROM catalog_source_job_seed WHERE scope=?","DELETE FROM catalog_scope_use WHERE scope=?"}{if _,err=tx.ExecContext(ctx,q,stale);err!=nil{return err}}
+		}
+	}
+	return tx.Commit()
+}
+
+func catalogStorageLimit()(int64,error){
+	value:=os.Getenv("PROXY_LAB_CATALOG_MAX_MIB")
+	if value==""{return 8<<30,nil}
+	n,err:=strconv.ParseInt(value,10,64)
+	if err!=nil||n<128||n>1048576{return 0,fmt.Errorf("invalid PROXY_LAB_CATALOG_MAX_MIB (128..1048576)")}
+	return n<<20,nil
+}
+
+func(r *catalogRuntime) measureStorage(ctx context.Context){
+	var pages,free,size int64
+	for _,q:=range []struct{dst *int64;query string}{{&pages,"PRAGMA page_count"},{&free,"PRAGMA freelist_count"},{&size,"PRAGMA page_size"}}{
+		if err:=r.catalog.db.QueryRowContext(ctx,q.query).Scan(q.dst);err!=nil{return}
+	}
+	used:=(pages-free)*size
+	if st,err:=os.Stat(filepath.Join(r.base,"lab.sqlite-wal"));err==nil{used+=st.Size()}
+	r.storageBytes.Store(used)
+	available:=catalogDiskFree(r.base)
+	r.freeBytes.Store(available)
+	// Stop new catalog intake before the disk is full, preserving headroom
+	// for state and publication writes. Do not delete active/legacy data.
+	pressure:=used>=r.storageLimit*9/10||(available>=0&&available<128<<20)
+	r.diskPressure.Store(pressure)
+}

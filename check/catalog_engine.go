@@ -36,6 +36,10 @@ type catalogRuntime struct{
 	sourceError atomic.Bool
 	workerError atomic.Bool
 	memoryPressure atomic.Bool
+	diskPressure atomic.Bool
+	storageBytes atomic.Int64
+	freeBytes atomic.Int64
+	storageLimit int64
 	lastPublication atomic.Int64
 	published atomic.Int64
 }
@@ -154,21 +158,30 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 }
 
 func(r *catalogRuntime) sourceLoop(ctx context.Context){
+	var discovered time.Time
 	for ctx.Err()==nil{
 		// An existing source pass is bounded by the configured fetch worker
 		// limit and byte limit. Do not launch new passes under memory pressure.
-		if r.memoryPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
-		err:=r.catalog.refresh(ctx)
+		if r.memoryPressure.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		if time.Since(discovered)>=10*time.Minute{
+			if err:=r.catalog.discover(ctx);err!=nil{r.sourceError.Store(true);if !catalogWait(ctx,10*time.Second){return};continue}
+			discovered=time.Now()
+		}
+		n,err:=r.catalog.refreshDue(ctx,max(4,4*r.catalog.control.FetchWorkers))
 		if ctx.Err()!=nil{return}
 		r.sourceError.Store(err!=nil)
 		r.sourcePasses.Add(1)
 		if err!=nil{slog.Warn("Catalog source pass incomplete; committed snapshots retained")}
-		if !catalogWait(ctx,time.Minute){return}
+		delay:=time.Second
+		if n==0{delay=30*time.Second}
+		if err!=nil{delay=5*time.Second}
+		if !catalogWait(ctx,delay){return}
 	}
 }
 
 func(r *catalogRuntime) seedLoop(ctx context.Context){
 	for ctx.Err()==nil{
+		if r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
 		n,err:=r.catalog.seedJobs(ctx,4096)
 		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
 		delay:=time.Second
@@ -214,7 +227,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
 }
 
@@ -250,7 +263,10 @@ func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(i
 		Bucket=ratelimit.NewBucketWithRate(float64(rate),max(1,rate/10))
 	}else{Bucket=ratelimit.NewBucketWithRate(float64(math.MaxInt64),math.MaxInt64)}
 	resetLabProgress()
-	r:=&catalogRuntime{catalog:c,base:base}
+	storageLimit,err:=catalogStorageLimit()
+	if err!=nil{return err}
+	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit}
+	r.measureStorage(ctx)
 	r.probeLimit.Store(int32(control.AliveWorkers))
 	r.qualityLimit.Store(int32(min(control.ContentWorkers,control.SpeedWorkers)))
 	if lowMemoryProfile(){r.probeLimit.Store(int32(min(4,control.AliveWorkers)))}
@@ -265,10 +281,16 @@ func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(i
 	defer ticker.Stop()
 	lastStatus:=time.Time{}
 	lastPublish:=time.Time{}
+	lastMaintenance:=time.Time{}
 	var signature string
 	for {
 		now:=time.Now()
 		r.adapt()
+		if now.Sub(lastMaintenance)>=time.Minute{
+			lastMaintenance=now
+			if err:=c.maintain(ctx,now);err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
+			r.measureStorage(ctx)
+		}
 		if now.Sub(lastPublish)>=time.Minute{
 			lastPublish=now
 			next,count,err:=r.publish(ctx,saveGeneration,signature)

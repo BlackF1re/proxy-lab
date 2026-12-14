@@ -62,6 +62,8 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 	if err := initCatalogJobs(tx); err != nil {
 		return nil, err
 	}
+	if err:=initCatalogMaintenance(tx);err!=nil{return nil,err}
+	if _,err:=tx.Exec("INSERT INTO catalog_scope_use VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET last_used=excluded.last_used",c.jobScope(),time.Now().Unix());err!=nil{return nil,err}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 		return tx.Commit()
 	}
 	if status == "unchanged" {
-		if _,err:=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_jobs(scope,config_id) SELECT ?,config_id FROM catalog_memberships WHERE source_id=?",c.jobScope(),sid);err!=nil{return err}
+		if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
 		var saved string
 		if err := tx.QueryRowContext(ctx,"SELECT body_hash FROM catalog_source_versions WHERE source_id=?",sid).Scan(&saved); err != nil {
 			return err
@@ -217,12 +219,16 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
 		return err
 	}
+	if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_orphans(config_id,since)
+		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)
+		AND NOT EXISTS(SELECT 1 FROM catalog_memberships other WHERE other.config_id=m.config_id AND other.source_id<>?)`,now.Unix(),sid,sid);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_jobs(scope,config_id) SELECT ?,c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash",c.jobScope()); err != nil {
-		return err
-	}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_orphans WHERE config_id IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)");err!=nil{return err}
+	// Changed membership sets invalidate the per-policy seed marker.
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_source_job_seed WHERE source_id=?",sid);err!=nil{return err}
+	if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
 		return err
 	}
@@ -275,11 +281,17 @@ func RefreshLabCatalog(ctx context.Context) error {
 }
 
 func (catalog *labCatalog) refresh(ctx context.Context) error {
-	control:=catalog.control
 	if err:=catalog.syncExplicitSources(ctx);err!=nil{return err}
+	return catalog.fetch(ctx,nil)
+}
+
+func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
+	control:=catalog.control
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
-	if control.Sources != nil {
+	if override!=nil{
+		ctx=proxyutils.WithLabSources(ctx,*override,control.FetchWorkers)
+	}else if control.Sources != nil {
 		ctx = proxyutils.WithLabSources(ctx,*control.Sources,control.FetchWorkers)
 	}
 	ctx = proxyutils.WithLabSourceFilter(ctx,func(url string)(bool,error){
@@ -311,6 +323,10 @@ func (c *labCatalog) syncExplicitSources(ctx context.Context)error{
 		if len(config.GlobalConfig.SubUrlsRemote)>0{return nil}
 		urls=config.GlobalConfig.SubUrls
 	}
+	return c.syncInventory(ctx,urls,true)
+}
+
+func(c *labCatalog) syncInventory(ctx context.Context,urls []string,authoritative bool)error{
 	tx,err:=c.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
@@ -323,7 +339,57 @@ func (c *labCatalog) syncExplicitSources(ctx context.Context)error{
 		if _,err:=stmt.ExecContext(ctx,utils.WarpUrl(url));err!=nil{return err}
 	}
 	if err:=stmt.Close();err!=nil{return err}
-	if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_retired_sources SELECT id FROM catalog_sources WHERE scope=? AND url NOT IN (SELECT url FROM catalog_inventory)",c.scope);err!=nil{return err}
+	now:=time.Now().Unix()
+	if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_sources(scope,url,status) SELECT ?,url,'pending' FROM catalog_inventory WHERE true ON CONFLICT(scope,url) DO NOTHING",c.scope);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_inventory_seen(source_id,seen) SELECT id,? FROM catalog_sources WHERE scope=? AND url IN (SELECT url FROM catalog_inventory) ON CONFLICT(source_id) DO UPDATE SET seen=excluded.seen`,now,c.scope);err!=nil{return err}
+	if authoritative{
+		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_retired_sources SELECT id FROM catalog_sources WHERE scope=? AND url NOT IN (SELECT url FROM catalog_inventory)",c.scope);err!=nil{return err}
+	}else{
+		// Preserve partially discovered lists, but retire entries that have
+		// not appeared in any discovery for a week.
+		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_retired_sources SELECT s.id FROM catalog_sources s JOIN catalog_inventory_seen i ON i.source_id=s.id WHERE s.scope=? AND i.seen<?",c.scope,now-7*86400);err!=nil{return err}
+	}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_retired_sources WHERE source_id IN (SELECT id FROM catalog_sources WHERE scope=? AND url IN (SELECT url FROM catalog_inventory))",c.scope);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_retired_at SELECT source_id,? FROM catalog_retired_sources",now);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_retired_at WHERE source_id NOT IN (SELECT source_id FROM catalog_retired_sources)");err!=nil{return err}
 	return tx.Commit()
+}
+
+
+func(c *labCatalog) discover(ctx context.Context)error{
+	if c.control.Sources!=nil||len(config.GlobalConfig.SubUrlsRemote)==0{return c.syncExplicitSources(ctx)}
+	ctx=proxyutils.WithLabSourceTransport(ctx,c.control.AllowHTTPSource)
+	urls:=proxyutils.ResolveLabSourceURLs(ctx)
+	if err:=ctx.Err();err!=nil{return err}
+	return c.syncInventory(ctx,urls,false)
+}
+
+// Small independently scheduled batches avoid making a source refresh wait
+// behind the entire discovery catalog. Workers still reuse HTTP connections
+// within a batch.
+func(c *labCatalog) refreshDue(ctx context.Context,limit int)(int,error){
+	rows,err:=c.db.QueryContext(ctx,`SELECT url FROM catalog_sources s WHERE scope=? AND next_refresh<=?
+		AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)
+		ORDER BY next_refresh,id LIMIT ?`,c.scope,time.Now().Unix(),limit)
+	if err!=nil{return 0,err}
+	var urls []string
+	for rows.Next(){var u string;if err:=rows.Scan(&u);err!=nil{rows.Close();return 0,err};urls=append(urls,u)}
+	err=rows.Err()
+	rows.Close()
+	if err!=nil||len(urls)==0{return len(urls),err}
+	return len(urls),c.fetch(ctx,&urls)
+}
+
+func(c *labCatalog) seedSourceJobs(ctx context.Context,tx *sql.Tx,sid int64,now time.Time)error{
+	scope:=c.jobScope()
+	var present int
+	if err:=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM catalog_source_job_seed WHERE scope=? AND source_id=?)",scope,sid).Scan(&present);err!=nil{return err}
+	if present!=0{return nil}
+	if _,err:=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_jobs(scope,config_id,class,next_probe,failures)
+		SELECT ?,m.config_id,CASE WHEN t.hash IS NULL THEN 0 ELSE 2 END,coalesce(t.next_probe,0),coalesce(t.failures,0)
+		FROM catalog_memberships m JOIN catalog_configs k ON k.id=m.config_id
+		LEFT JOIN catalog_tombstones t ON t.scope=? AND t.hash=k.hash AND t.expires>?
+		WHERE m.source_id=?`,scope,scope,now.Unix(),sid);err!=nil{return err}
+	_,err:=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_source_job_seed VALUES(?,?)",scope,sid)
+	return err
 }

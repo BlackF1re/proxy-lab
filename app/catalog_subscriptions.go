@@ -51,10 +51,10 @@ func readFreshCatalogProfile(base,profile string,now int64)([]map[string]any,err
 		if !entry.IsDir()||!safeLabRun(entry.Name())||!strings.Contains(entry.Name(),"-catalog-"){continue}
 		path:=filepath.Join(base,entry.Name(),"quality-managed.json")
 		f,err:=os.Open(path)
-		if err!=nil{continue}
+		if err!=nil{return nil,err}
 		b,err:=io.ReadAll(io.LimitReader(f,(32<<20)+1))
 		f.Close()
-		if err!=nil||len(b)>32<<20{continue}
+		if err!=nil||len(b)>32<<20{return nil,io.ErrUnexpectedEOF}
 		var m struct{
 			Version int `json:"version"`
 			Engine string `json:"engine"`
@@ -62,7 +62,7 @@ func readFreshCatalogProfile(base,profile string,now int64)([]map[string]any,err
 			Profiles map[string][]int `json:"profiles"`
 			Expires []int64 `json:"expires_at"`
 		}
-		if json.Unmarshal(b,&m)!=nil||m.Version!=2||m.Engine!="catalog"||len(m.Expires)!=len(m.Proxies){continue}
+		if json.Unmarshal(b,&m)!=nil||m.Version!=2||m.Engine!="catalog"||len(m.Expires)!=len(m.Proxies){return nil,io.ErrUnexpectedEOF}
 		indexes,ok:=m.Profiles[profile]
 		if !ok{return nil,nil}
 		nodes:=make([]map[string]any,0,len(indexes))

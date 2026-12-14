@@ -46,6 +46,7 @@ func (c *labCatalog) jobScope() string {
 func initCatalogJobs(tx *sql.Tx) error {
 	for _, q := range []string{
 		"CREATE TABLE IF NOT EXISTS catalog_jobs(scope TEXT NOT NULL,config_id INTEGER NOT NULL,class INTEGER NOT NULL DEFAULT 0,next_probe INTEGER NOT NULL DEFAULT 0,probe_lease TEXT NOT NULL DEFAULT '',probe_until INTEGER NOT NULL DEFAULT 0,probe_checked INTEGER NOT NULL DEFAULT 0,latency_ms INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,next_quality INTEGER NOT NULL DEFAULT 0,quality_lease TEXT NOT NULL DEFAULT '',quality_until INTEGER NOT NULL DEFAULT 0,quality_checked INTEGER NOT NULL DEFAULT 0,quality_failures INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,result BLOB,samples BLOB,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
+		"CREATE INDEX IF NOT EXISTS catalog_job_config ON catalog_jobs(config_id,scope)",
 		"CREATE INDEX IF NOT EXISTS catalog_probe_due ON catalog_jobs(scope,class,next_probe,config_id)",
 		"CREATE INDEX IF NOT EXISTS catalog_quality_due ON catalog_jobs(scope,class,next_quality,config_id)",
 		"CREATE INDEX IF NOT EXISTS catalog_pool ON catalog_jobs(scope,eligible,quality_checked,config_id)",
@@ -253,24 +254,25 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 }
 
 func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalogPoolResult,error){
-	rows,err:=c.db.QueryContext(ctx,`SELECT j.result,j.probe_checked,j.quality_checked FROM catalog_jobs j
+	rows,err:=c.db.QueryContext(ctx,`SELECT j.result,j.probe_checked,j.quality_checked,
+		(SELECT max(s.last_success) FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)) FROM catalog_jobs j
 		WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.quality_checked>=? AND j.probe_checked>=? AND `+catalogActive+
 		" ORDER BY j.quality_checked DESC,j.config_id LIMIT ?",
-		c.jobScope(),now.Add(-c.qualityFreshness()).Unix(),now.Add(-c.probeFreshness()).Unix(),c.scope,c.sourceCutoff(now),limit)
+		c.scope,c.jobScope(),now.Add(-c.qualityFreshness()).Unix(),now.Add(-c.probeFreshness()).Unix(),c.scope,c.sourceCutoff(now),limit)
 	if err!=nil{return nil,err}
 	defer rows.Close()
 	out:=make([]catalogPoolResult,0,min(limit,128))
 	var bytesUsed int
 	for rows.Next(){
 		var raw []byte
-		var probe,quality int64
-		if err:=rows.Scan(&raw,&probe,&quality);err!=nil{return nil,err}
+		var probe,quality,source int64
+		if err:=rows.Scan(&raw,&probe,&quality,&source);err!=nil{return nil,err}
 		bytesUsed+=len(raw)
 		if bytesUsed>8<<20{break}
 		var p catalogPoolResult
 		decoder:=json.NewDecoder(bytes.NewReader(raw))
 		if err:=decoder.Decode(&p);err!=nil{return nil,err}
-		p.Expires=min(probe+int64(c.probeFreshness()/time.Second),quality+int64(c.qualityFreshness()/time.Second))
+		p.Expires=min(probe+int64(c.probeFreshness()/time.Second),quality+int64(c.qualityFreshness()/time.Second),source+now.Unix()-c.sourceCutoff(now))
 		if p.Expires<=now.Unix(){continue}
 		rawProxy,err:=json.Marshal(p.Result.Proxy)
 		if err!=nil{return nil,err}
