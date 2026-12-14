@@ -1,0 +1,126 @@
+package check
+
+import (
+ "context"
+ "database/sql"
+ "fmt"
+ "os"
+ "strconv"
+ "sync"
+ "sync/atomic"
+ "time"
+)
+
+// Queue bounded by both operation count and delay. Requests are acknowledged
+// only after their containing transaction commits. No SQL transaction is held
+// open while collecting the batch. Each operation has an isolated savepoint.
+type storageBatchRequest struct {
+ ctx context.Context
+ run func(*sql.Tx)(any,error)
+ done chan storageBatchResult
+}
+type storageBatchResult struct{ value any; err error }
+type storageBatch struct {
+ db *sql.DB
+ delay time.Duration
+ queue chan storageBatchRequest
+ done chan struct{}
+ mu sync.RWMutex
+ closed bool
+ commits,operations atomic.Uint64
+}
+
+func storageBatchDelay()(time.Duration,error){
+ raw:=os.Getenv("PROXY_LAB_WRITE_BATCH_MS")
+ if raw==""||raw=="0"{return 0,nil}
+ n,err:=strconv.Atoi(raw)
+ if err!=nil||n<10||n>2000{return 0,fmt.Errorf("invalid write batch delay (10..2000 ms)")}
+ return time.Duration(n)*time.Millisecond,nil
+}
+
+func newStorageBatch(db *sql.DB, delay time.Duration)*storageBatch{
+ if delay==0{return nil}
+ b:=&storageBatch{db:db,delay:delay,queue:make(chan storageBatchRequest,64),done:make(chan struct{})}
+ go b.loop()
+ return b
+}
+
+func(b *storageBatch)close(){
+ if b==nil{return}
+ b.mu.Lock()
+ if !b.closed{b.closed=true;close(b.queue)}
+ b.mu.Unlock()
+ <-b.done
+}
+
+func(b *storageBatch)loop(){
+ defer close(b.done)
+ for first:=range b.queue{
+  group:=[]storageBatchRequest{first}
+  timer:=time.NewTimer(b.delay)
+ collect:
+  for len(group)<64{
+   select{
+   case req,ok:=<-b.queue:
+    if !ok{break collect}
+    group=append(group,req)
+   case <-timer.C:break collect
+   }
+  }
+  timer.Stop()
+  b.execute(group)
+ }
+}
+
+func(b *storageBatch)execute(group []storageBatchRequest){
+ results:=make([]storageBatchResult,len(group))
+ ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
+ defer cancel()
+ tx,err:=b.db.BeginTx(ctx,nil)
+ committed:=uint64(0)
+ if err==nil{
+  defer tx.Rollback()
+  for i,q:=range group{
+   if e:=q.ctx.Err();e!=nil{results[i].err=e;continue}
+   if _,err=tx.ExecContext(ctx,"SAVEPOINT proxy_lab_batch");err!=nil{break}
+   v,e:=q.run(tx)
+   if e!=nil{
+    results[i].err=e
+    if _,err=tx.ExecContext(ctx,"ROLLBACK TO proxy_lab_batch");err!=nil{break}
+   }else{results[i].value=v;committed++}
+   if _,err=tx.ExecContext(ctx,"RELEASE proxy_lab_batch");err!=nil{break}
+  }
+  if err==nil{err=tx.Commit()}
+  if err==nil&&committed>0{b.commits.Add(1);b.operations.Add(committed)}
+ }
+ for i,q:=range group{
+  if err!=nil{results[i]=storageBatchResult{err:err}}
+  q.done<-results[i]
+ }
+}
+
+func storageWrite[T any](b *storageBatch,db *sql.DB,ctx context.Context,fn func(*sql.Tx)(T,error))(T,error){
+ var zero T
+ if b==nil{
+  tx,err:=db.BeginTx(ctx,nil)
+  if err!=nil{return zero,err}
+  defer tx.Rollback()
+  v,err:=fn(tx)
+  if err!=nil{return zero,err}
+  if err=tx.Commit();err!=nil{return zero,err}
+  return v,nil
+ }
+ q:=storageBatchRequest{ctx:ctx,done:make(chan storageBatchResult,1),run:func(tx *sql.Tx)(any,error){return fn(tx)}}
+ b.mu.RLock()
+ if b.closed{b.mu.RUnlock();return zero,sql.ErrConnDone}
+ select{
+ case <-ctx.Done():b.mu.RUnlock();return zero,ctx.Err()
+ case b.queue<-q:b.mu.RUnlock()
+ }
+ // Once admitted, wait for the definitive transaction outcome, even if the
+ // caller's context expires. This prevents a worker reusing a job while its
+ // previous completion can still commit.
+ result:=<-q.done
+ if result.err!=nil{return zero,result.err}
+ return result.value.(T),nil
+}

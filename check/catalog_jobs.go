@@ -125,9 +125,8 @@ func catalogToken()(string,error){
 func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, now time.Time)(*catalogJob,error){
 	token,err:=catalogToken()
 	if err!=nil{return nil,err}
-	tx,err:=c.db.BeginTx(ctx,nil)
-	if err!=nil{return nil,err}
-	defer tx.Rollback()
+	return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(*catalogJob,error){
+	var err error
 	if err:=c.checkLock(ctx,tx);err!=nil{return nil,err}
 	scope:=c.jobScope()
 	j:=&catalogJob{token:token}
@@ -161,7 +160,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 		found=true
 		break
 	}
-	if !found{return nil,tx.Commit()}
+	if !found{return nil,nil}
 	// Decode as the normal YAML input does: JSON numbers become ordinary Go
 	// ints through yaml.v3 when possible, preserving adapter field types.
 	if err=decodeCatalogConfig(raw,&j.node);err!=nil{return nil,err}
@@ -170,7 +169,8 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	j.latency=time.Duration(ms)*time.Millisecond
 	j.timeout=time.Duration(hintMS)*time.Millisecond
 	if _,err=tx.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?",token,now.Add(catalogLease).Unix(),scope,j.id);err!=nil{return nil,err}
-	return j,tx.Commit()
+	return j,nil
+	})
 }
 
 func (c *labCatalog) probeFreshness()time.Duration{
@@ -198,7 +198,10 @@ func (c *labCatalog) workingInterval()time.Duration{
 func (c *labCatalog) releaseJob(ctx context.Context,j *catalogJob,quality bool,now time.Time)error{
 	due,lease,until:="next_probe","probe_lease","probe_until"
 	if quality{due,lease,until="next_quality","quality_lease","quality_until"}
-	_,err:=c.db.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"='',"+until+"=0,"+due+"=? WHERE scope=? AND config_id=? AND "+lease+"=?",now.Add(2*time.Minute).Unix(),c.jobScope(),j.id,j.token)
+	_,err:=storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
+		_,err:=tx.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"='',"+until+"=0,"+due+"=? WHERE scope=? AND config_id=? AND "+lease+"=?",now.Add(2*time.Minute).Unix(),c.jobScope(),j.id,j.token)
+		return err==nil,err
+	})
 	return err
 }
 
@@ -227,9 +230,8 @@ func appendCatalogSample(raw []byte,s catalogSample,window int)([]byte,rollingSc
 }
 
 func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,latency time.Duration,now time.Time,reasons ...string)(bool,error){
-	tx,err:=c.db.BeginTx(ctx,nil)
-	if err!=nil{return false,err}
-	defer tx.Rollback()
+	return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
+	var err error
 	if err:=c.checkLock(ctx,tx);err!=nil{return false,err}
 	scope:=c.jobScope()
 	var class,failures int
@@ -257,7 +259,8 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 	reason:="failed"
 	if alive{reason="ok"}else if len(reasons)>0&&reasons[0]!=""{reason=reasons[0]}
 	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms) VALUES(?,?,?,0,?,?,?)",scope,j.id,now.Unix(),alive,reason,latency.Milliseconds());err!=nil{return false,err}
-	return true,tx.Commit()
+	return true,nil
+	})
 }
 
 type catalogPoolResult struct {
@@ -267,9 +270,8 @@ type catalogPoolResult struct {
 }
 
 func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,o qualityOutcome,now time.Time)(bool,error){
-	tx,err:=c.db.BeginTx(ctx,nil)
-	if err!=nil{return false,err}
-	defer tx.Rollback()
+	return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
+	var err error
 	if err:=c.checkLock(ctx,tx);err!=nil{return false,err}
 	scope:=c.jobScope()
 	var failures int
@@ -298,7 +300,8 @@ func (c *labCatalog) completeQuality(ctx context.Context,j *catalogJob,r Result,
 	diagnostic,err:=json.Marshal(map[string]any{"policy":labQualityPolicy(c.control),"stage":o.stage,"large_mbps":o.large,"country":o.country,"egress_state":o.egressState,"content_passes":o.content})
 	if err!=nil{return false,err}
 	if _,err:=tx.ExecContext(ctx,"INSERT INTO catalog_observations(scope,config_id,checked,kind,passed,reason,latency_ms,quality) VALUES(?,?,?,1,?,?,?,?)",scope,j.id,now.Unix(),passed,o.stage,j.latency.Milliseconds(),diagnostic);err!=nil{return false,err}
-	return true,tx.Commit()
+	return true,nil
+	})
 }
 
 func (c *labCatalog) pool(ctx context.Context,now time.Time,limit int)([]catalogPoolResult,error){

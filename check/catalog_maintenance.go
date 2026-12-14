@@ -105,7 +105,7 @@ func catalogStorageLimit()(int64,error){
 	value:=os.Getenv("PROXY_LAB_CATALOG_MAX_MIB")
 	if value==""{return 8<<30,nil}
 	n,err:=strconv.ParseInt(value,10,64)
-	if err!=nil||n<128||n>1048576{return 0,fmt.Errorf("invalid PROXY_LAB_CATALOG_MAX_MIB (128..1048576)")}
+	if err!=nil||n<8||n>1048576{return 0,fmt.Errorf("invalid PROXY_LAB_CATALOG_MAX_MIB (8..1048576)")}
 	return n<<20,nil
 }
 
@@ -121,6 +121,12 @@ func(r *catalogRuntime) measureStorage(ctx context.Context){
 	r.freeBytes.Store(available)
 	// Stop new catalog intake before the disk is full, preserving headroom
 	// for state and publication writes. Do not delete active/legacy data.
-	pressure:=used>=r.storageLimit*9/10||(available>=0&&available<128<<20)
+	reserve:=int64(128<<20)
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+		reserve=8<<20
+		if n,e:=strconv.ParseInt(os.Getenv("PROXY_LAB_STORAGE_RESERVE_MIB"),10,64);e==nil&&n>=4&&n<=1048576{reserve=n<<20}
+	}
+	pressure:=used>=r.storageLimit*9/10||(available>=0&&available<reserve)
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&available<0{pressure=true}
 	r.diskPressure.Store(pressure)
 }

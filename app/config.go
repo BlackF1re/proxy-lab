@@ -42,6 +42,9 @@ func (app *App) loadConfig() error {
 		return fmt.Errorf("Invalid configuration: %w", err)
 	}
 
+	// On routers, managed volatile publication must not write through an
+	// old output-dir preference into a small system overlay.
+	if dir:=os.Getenv("PROXY_LAB_OUTPUT_DIR");dir!=""{config.GlobalConfig.OutputDir=dir}
 	// This distribution does not include Node.js or Sub-Store.
 	config.GlobalConfig.SubStorePort = ""
 

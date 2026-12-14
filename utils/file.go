@@ -14,6 +14,7 @@ var cacheDir string
 // the config dir (e.g. the Docker volume) and /sub/ never serves it; the config
 // name keeps instances that share a config dir apart.
 func SetCacheDir(configPath string) {
+	if path:=os.Getenv("PROXY_LAB_CACHE_DIR");path!=""{cacheDir=path;return}
 	if abs, err := filepath.Abs(configPath); err == nil {
 		configPath = abs
 	}

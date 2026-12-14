@@ -1,6 +1,7 @@
 package check
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 // No API exposes the connection configuration blobs.
 type labStore struct {
 	db                 *sql.DB
+	batch              *storageBatch
 	scope, run, policy string
 	initial, limit     int
 }
@@ -27,6 +29,8 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	if c == nil {
 		return nil, fmt.Errorf("missing lab settings")
 	}
+	delay,err:=storageBatchDelay()
+	if err!=nil{return nil,err}
 	path := filepath.Join(base, "lab.sqlite")
 	// Create with private permissions before the driver opens it.
 	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
@@ -41,7 +45,7 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	db.SetMaxOpenConns(1)
 	fail := func(err error) (*labStore, error) { db.Close(); return nil, err }
 	for _, s := range []string{
-		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256",
+		"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA temp_store=FILE", "PRAGMA wal_autocheckpoint=256", "PRAGMA journal_size_limit=2097152",
 		"CREATE TABLE IF NOT EXISTS nodes(scope TEXT NOT NULL,id TEXT NOT NULL,config BLOB NOT NULL,last_check INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,failures INTEGER NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))",
 		"CREATE TABLE IF NOT EXISTS observations(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,checked INTEGER NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL DEFAULT 0,quality BLOB,PRIMARY KEY(scope,run,id))",
 		"CREATE TABLE IF NOT EXISTS round_results(scope TEXT NOT NULL,run TEXT NOT NULL,id TEXT NOT NULL,result BLOB NOT NULL,PRIMARY KEY(run,scope,id))",
@@ -63,7 +67,19 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	if e := initSourceCacheUsage(db); e != nil {
 		return fail(e)
 	}
-	return &labStore{db: db, scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+		limit,err:=catalogStorageLimit();if err!=nil{return fail(err)}
+		var pages,size int64
+		if err=db.QueryRow("PRAGMA page_count").Scan(&pages);err!=nil{return fail(err)}
+		if err=db.QueryRow("PRAGMA page_size").Scan(&size);err!=nil{return fail(err)}
+		if size<=0||pages>limit/size{return fail(fmt.Errorf("existing database exceeds configured storage budget"))}
+		if _,err=db.Exec(fmt.Sprintf("PRAGMA max_page_count=%d",limit/size));err!=nil{return fail(err)}
+		// FULL is retained for normal desktop deployments. Managed storage
+		// trades only recent uncheckpointed observations for fewer fsyncs;
+		// WAL still protects database consistency after a power loss.
+		if _,err=db.Exec("PRAGMA synchronous=NORMAL");err!=nil{return fail(err)}
+	}
+	return &labStore{db: db,batch:newStorageBatch(db,delay), scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
 }
 
 func initSourceCacheUsage(db *sql.DB) error {
@@ -91,7 +107,7 @@ func labScope(c *LabControl) string {
 	h := sha256.Sum256([]byte(v))
 	return hex.EncodeToString(h[:])
 }
-func (s *labStore) close() { s.db.Close() }
+func (s *labStore) close() { s.batch.close(); s.db.Close() }
 func (s *labStore) hasNodeHistory() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE scope=?)
@@ -151,27 +167,28 @@ func (s *labStore) probe(id string, p map[string]any, reason string, now time.Ti
 	if len(latency) != 0 {
 		ms = latency[0]
 	}
-	tx, e := s.db.Begin()
+	_, e = storageWrite(s.batch,s.db,context.Background(),func(tx *sql.Tx)(bool,error){
+	_, e := tx.Exec("INSERT INTO nodes(scope,id,config,last_check,alive,reason,failures,latency_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET config=excluded.config,last_check=excluded.last_check,alive=excluded.alive,reason=excluded.reason,failures=CASE WHEN excluded.alive=1 THEN 0 ELSE nodes.failures+1 END,latency_ms=excluded.latency_ms", s.scope, id, raw, now.Unix(), alive, reason, 1-alive, ms)
 	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	_, e = tx.Exec("INSERT INTO nodes(scope,id,config,last_check,alive,reason,failures,latency_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET config=excluded.config,last_check=excluded.last_check,alive=excluded.alive,reason=excluded.reason,failures=CASE WHEN excluded.alive=1 THEN 0 ELSE nodes.failures+1 END,latency_ms=excluded.latency_ms", s.scope, id, raw, now.Unix(), alive, reason, 1-alive, ms)
-	if e != nil {
-		return e
+		return false,e
 	}
 	_, e = tx.Exec("INSERT INTO observations(scope,run,id,checked,alive,reason,latency_ms) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,run,id) DO UPDATE SET checked=excluded.checked,alive=excluded.alive,reason=excluded.reason,latency_ms=excluded.latency_ms", s.scope, s.run, id, now.Unix(), alive, reason, ms)
 	if e != nil {
-		return e
+		return false,e
 	}
-	return tx.Commit()
+	return true,nil
+	})
+	return e
 }
 func (s *labStore) quality(id string, o qualityOutcome) error {
 	raw, e := json.Marshal(map[string]any{"policy": s.policy, "stage": o.stage, "content": o.content, "repeats": o.repeats, "small_mbps": o.small, "large_mbps": o.large, "header_ms": o.ttfbMS, "body_mbps": o.bodyMbps, "total_mbps":o.totalMbps, "secondary_total_mbps":o.secondaryTotal, "speed_metric":"body", "body_duration_ms":o.transferMS,"body_bytes":o.transferBytes,"confirmation_mbps":o.confirmMbps,"confirmation_total_mbps":o.confirmTotalMbps,"confirmation_body_ms":o.confirmMS,"confirmation_bytes":o.confirmBytes,"geo_provider":o.geoProvider, "targets": o.targets, "failure": o.failure, "primary_mbps": o.primary, "secondary_mbps": o.secondary, "country": o.country, "egress_ip": o.egressIP, "independent_egress": o.verifiedIP, "asn": o.asn, "egress_verification": o.egressState})
 	if e != nil {
 		return e
 	}
-	_, e = s.db.Exec("UPDATE observations SET quality=? WHERE scope=? AND run=? AND id=?", raw, s.scope, s.run, id)
+	_, e = storageWrite(s.batch,s.db,context.Background(),func(tx *sql.Tx)(bool,error){
+		_,err:=tx.Exec("UPDATE observations SET quality=? WHERE scope=? AND run=? AND id=?", raw, s.scope, s.run, id)
+		return err==nil,err
+	})
 	return e
 }
 func (s *labStore) memberships(nodes map[string]*auditNode, sources map[string]*auditSource) error {

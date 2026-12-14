@@ -202,7 +202,7 @@ func (app *App) getLabStats(c *gin.Context) {
 			live["exported"] = quality.Exported
 		}
 	}
-	catalog,_:=readLabJSON(filepath.Join(base,"catalog-status.json"))
+	catalog,_:=readLabJSON(check.CatalogStatusPath(base))
 	if !check.CatalogEngineEnabled(){catalog=nil}
 	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": live, "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load(),"catalog":catalog,"catalog_engine":check.CatalogEngineEnabled()})
 }

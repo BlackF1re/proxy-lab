@@ -25,6 +25,7 @@ import (
 // the acquisition policy. No catalog credentials are exposed through an API.
 type labCatalog struct {
 	db *sql.DB
+	batch *storageBatch
 	scope string
 	control *LabControl
 	lockToken string
@@ -51,7 +52,7 @@ func catalogAcquisitionScope(control *LabControl) (string,error) {
 func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 	scope,err:=catalogAcquisitionScope(control)
 	if err!=nil{return nil,err}
-	c := &labCatalog{db: store.db, scope: scope, control: control}
+	c := &labCatalog{db: store.db,batch:store.batch, scope: scope, control: control}
 	tx, err := c.db.Begin()
 	if err != nil {
 		return nil, err
