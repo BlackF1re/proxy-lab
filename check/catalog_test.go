@@ -80,3 +80,28 @@ func TestCatalogCancelledSnapshot(t *testing.T) {
 	var n int
 	if err := store.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n); err != nil || n != 1 { t.Fatal(n,err) }
 }
+
+
+func TestCatalogBodyVersion(t *testing.T) {
+	ctx := context.Background()
+	control := &LabControl{NetworkID:"catalog-version",SourceRefreshMinutes:180,SourceRetryMinutes:15,SourceRetryMaxMinutes:60}
+	store, err := openLabStore(t.TempDir(),control,"test")
+	if err != nil { t.Fatal(err) }
+	defer store.close()
+	catalog, err := openLabCatalog(store,control)
+	if err != nil { t.Fatal(err) }
+	now := time.Now()
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	node := map[string]any{"server":"example.org","type":"ss"}
+	if err := catalog.record(ctx,"a","ok",[]map[string]any{node},now,hash); err != nil { t.Fatal(err) }
+	if err := catalog.record(ctx,"a","download_failed",nil,now.Add(time.Minute)); err != nil { t.Fatal(err) }
+	match, err := catalog.matchesBody(ctx,"a",hash)
+	if err != nil || !match { t.Fatal(match,err) }
+	if err := catalog.record(ctx,"a","unchanged",nil,now.Add(16*time.Minute),hash); err != nil { t.Fatal(err) }
+	var n int
+	if err := store.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n); err != nil || n != 1 { t.Fatal(n,err) }
+	if err := catalog.record(ctx,"a","unchanged",nil,now,"wrong"); err == nil { t.Fatal("unverified unchanged snapshot") }
+	if err := catalog.record(ctx,"a","ok",[]map[string]any{node},now); err != nil { t.Fatal(err) }
+	match, err = catalog.matchesBody(ctx,"a",hash)
+	if err != nil || match { t.Fatal("stale digest",match,err) }
+}

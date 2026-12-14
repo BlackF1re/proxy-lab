@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -88,13 +90,15 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 	ctx, cancel := context.WithCancel(ctx)
 	client := newSubscriptionClient(ctx)
 	defer client.CloseIdleConnections()
-	load := func(i int) (nodes []map[string]any, cacheErr error, status string) {
+	load := func(i int) (nodes []map[string]any, cacheErr error, status string, bodyHash string) {
 		url := utils.WarpUrl(subUrls[i].url)
 		status = "invalid_format"
 		rawCount := 0
 		var data []byte
 		var err error
 		cached, deferred, attempted := false, false, false
+		unchanged, malformed := false, false
+		_, catalogSnapshot := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, string) error)
 		defer func() {
 			if parsed[i] {
 				status = "ok"
@@ -104,6 +108,12 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			}
 			if cached && parsed[i] && len(nodes) > 0 {
 				status = "cached"
+			}
+			if unchanged {
+				status = "unchanged"
+			}
+			if malformed && catalogSnapshot {
+				status = "invalid_catalog_snapshot"
 			}
 			if cache != nil && ctx.Err() == nil && (attempted || (cached && !parsed[i])) {
 				started := time.Now()
@@ -162,6 +172,22 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			return
 		}
 
+		// Only opt-in catalog acquisition may skip decoding. Its digest is
+		// committed with the source snapshot, never with a failed download.
+		if match, ok := ctx.Value(labSourceFingerprintKey{}).(func(string, string) (bool, error)); ok && !cached {
+			h := sha256.Sum256(data)
+			bodyHash = hex.EncodeToString(h[:])
+			unchanged, err = match(url, bodyHash)
+			if err != nil {
+				cacheErr = err
+				status = "catalog_lookup_error"
+				return
+			}
+			if unchanged {
+				parsed[i] = true
+				return
+			}
+		}
 		var tag string
 		if d, err := u.Parse(url); err == nil {
 			tag = d.Fragment
@@ -217,6 +243,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		}
 		if !cached && config.GlobalConfig.SubUrlsGetUA == config.DefaultSubscriptionUserAgent &&
 			needsRealitySubscriptionVariant(proxyList) {
+			// The second representation can change independently of the first.
+			// Never mark a dual-variant snapshot reusable by primary hash alone.
+			bodyHash = ""
 			variant, err := downloadSubscription(ctx, client, url, realitySubscriptionUserAgent, 1)
 			if err == nil && enrichRealitySubscription(proxyList, variant) && cache != nil {
 				if enriched, err := yaml.Marshal(con); err == nil && len(enriched) <= subscriptionByteLimit() {
@@ -252,6 +281,8 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 					proxyMap["sub_tag"] = tag
 				}
 				local = append(local, proxyMap)
+			} else {
+				malformed = true
 			}
 		}
 		nodes = local
@@ -269,6 +300,7 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 		nodes []map[string]any
 		err   error
 		status string
+		bodyHash string
 	}
 	// Bound parsed results waiting for earlier URLs, while keeping workers busy.
 	window := min(2*concurrency, len(subUrls))
@@ -288,9 +320,9 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				if ctx.Err() != nil {
 					return
 				}
-				nodes, err, status := load(index)
+				nodes, err, status, bodyHash := load(index)
 				select {
-				case results <- sourceResult{index, nodes, err, status}:
+				case results <- sourceResult{index, nodes, err, status, bodyHash}:
 				case <-ctx.Done():
 					return
 				}
@@ -320,8 +352,8 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if snapshot, ok := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any) error); ok {
-				if err := snapshot(utils.WarpUrl(subUrls[next].url), result.status, result.nodes); err != nil {
+			if snapshot, ok := ctx.Value(labSourceSnapshotKey{}).(func(string, string, []map[string]any, string) error); ok {
+				if err := snapshot(utils.WarpUrl(subUrls[next].url), result.status, result.nodes, result.bodyHash); err != nil {
 					return err
 				}
 			}

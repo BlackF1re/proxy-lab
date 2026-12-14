@@ -43,6 +43,9 @@ func resolveLabSubUrls(ctx context.Context) ([]subEntry, int, int) {
 	return resolveSubUrls(ctx)
 }
 func labFetchConcurrency(ctx context.Context, fallback int) int {
+	if v, ok := ctx.Value(labFetchWorkersKey{}).(int); ok && v > 0 {
+		return v
+	}
 	if v, ok := ctx.Value(labSourcesKey{}).(labSourcesValue); ok && v.workers > 0 {
 		return v.workers
 	}
@@ -112,6 +115,22 @@ func WithLabSourceFilter(ctx context.Context, due func(string) (bool, error)) co
 // including failed and empty sources. The callback owns no worker goroutines.
 type labSourceSnapshotKey struct{}
 
-func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any) error) context.Context {
+func WithLabSourceSnapshot(ctx context.Context, record func(string, string, []map[string]any, string) error) context.Context {
 	return context.WithValue(ctx, labSourceSnapshotKey{}, record)
+}
+
+
+type labFetchWorkersKey struct{}
+
+// WithLabFetchWorkers also caps acquisition when source discovery uses remote lists.
+func WithLabFetchWorkers(ctx context.Context, workers int) context.Context {
+	return context.WithValue(ctx, labFetchWorkersKey{}, workers)
+}
+
+type labSourceFingerprintKey struct{}
+
+// WithLabSourceFingerprint checks a downloaded body's digest against a previously
+// committed snapshot. Returning true bypasses decode and emits "unchanged".
+func WithLabSourceFingerprint(ctx context.Context, match func(string, string) (bool, error)) context.Context {
+	return context.WithValue(ctx, labSourceFingerprintKey{}, match)
 }

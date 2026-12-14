@@ -47,6 +47,7 @@ func openLabCatalog(store *labStore, control *LabControl) (*labCatalog, error) {
 		"CREATE TABLE IF NOT EXISTS catalog_configs(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE CHECK(length(hash)=32), config BLOB NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS catalog_sources(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, last_attempt INTEGER NOT NULL DEFAULT 0, last_success INTEGER, failures INTEGER NOT NULL DEFAULT 0, next_refresh INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,url))",
 		"CREATE INDEX IF NOT EXISTS catalog_source_due ON catalog_sources(scope,next_refresh,id)",
+		"CREATE TABLE IF NOT EXISTS catalog_source_versions(source_id INTEGER PRIMARY KEY, body_hash TEXT NOT NULL CHECK(length(body_hash)=64))",
 		"CREATE TABLE IF NOT EXISTS catalog_memberships(source_id INTEGER NOT NULL, config_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_memberships_config ON catalog_memberships(config_id,source_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_schema(version INTEGER PRIMARY KEY CHECK(version=1))",
@@ -92,11 +93,29 @@ func (c *labCatalog) due(ctx context.Context, url string, now time.Time) (bool, 
 	return next <= now.Unix(), err
 }
 
+// matchesBody is scoped to the exact acquisition policy and last committed
+// successful snapshot. A previous failure does not invalidate that snapshot.
+func (c *labCatalog) matchesBody(ctx context.Context, url, digest string) (bool, error) {
+	if c.control.ForceFull {
+		return false, nil
+	}
+	var saved string
+	err := c.db.QueryRowContext(ctx, "SELECT v.body_hash FROM catalog_source_versions v JOIN catalog_sources s ON s.id=v.source_id WHERE s.scope=? AND s.url=?", c.scope,url).Scan(&saved)
+	if err == sql.ErrNoRows {
+		return false,nil
+	}
+	return saved == digest,err
+}
+
 // record commits a complete source snapshot atomically. Failed acquisition
 // advances retry metadata but cannot erase the last successful memberships.
 // The staging table is disk-backed by the store's temp_store=FILE setting.
-func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map[string]any, now time.Time) error {
-	success := status == "ok" || status == "empty" || status == "cached"
+func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map[string]any, now time.Time, bodyHashes ...string) error {
+	var bodyHash string
+	if len(bodyHashes) != 0 {
+		bodyHash = bodyHashes[0]
+	}
+	success := status == "ok" || status == "empty" || status == "cached" || status == "unchanged"
 	// Do not treat a malformed configuration as an authoritative deletion.
 	if success {
 		for _, node := range nodes {
@@ -123,6 +142,20 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 		failures++
 		next := now.Add(retryDelay(c.control.SourceRetryMinutes,c.control.SourceRetryMaxMinutes,failures)).Unix()
 		if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,failures=?,next_refresh=? WHERE id=?",status,now.Unix(),failures,next,sid); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if status == "unchanged" {
+		var saved string
+		if err := tx.QueryRowContext(ctx,"SELECT body_hash FROM catalog_source_versions WHERE source_id=?",sid).Scan(&saved); err != nil {
+			return err
+		}
+		if bodyHash == "" || saved != bodyHash {
+			return fmt.Errorf("catalog snapshot version changed during acquisition")
+		}
+		next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
+		if _, err := tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -163,6 +196,15 @@ func (c *labCatalog) record(ctx context.Context, url, status string, nodes []map
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
 		return err
 	}
+	if bodyHash == "" {
+		if _, err = tx.ExecContext(ctx,"DELETE FROM catalog_source_versions WHERE source_id=?",sid); err != nil {
+			return err
+		}
+	} else {
+		if _, err = tx.ExecContext(ctx,"INSERT INTO catalog_source_versions(source_id,body_hash) VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET body_hash=excluded.body_hash",sid,bodyHash); err != nil {
+			return err
+		}
+	}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 	if _, err = tx.ExecContext(ctx, "UPDATE catalog_sources SET status=?,last_attempt=?,last_success=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),now.Unix(),next,sid); err != nil {
 		return err
@@ -199,15 +241,19 @@ func RefreshLabCatalog(ctx context.Context) error {
 		return err
 	}
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
+	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
 	if control.Sources != nil {
 		ctx = proxyutils.WithLabSources(ctx,*control.Sources,control.FetchWorkers)
 	}
 	ctx = proxyutils.WithLabSourceFilter(ctx,func(url string)(bool,error){
 		return catalog.due(ctx,url,time.Now())
 	})
+	ctx = proxyutils.WithLabSourceFingerprint(ctx,func(url,digest string)(bool,error){
+		return catalog.matchesBody(ctx,url,digest)
+	})
 	processed := 0
-	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any) error {
-		if err := catalog.record(ctx,url,status,nodes,time.Now()); err != nil {
+	ctx = proxyutils.WithLabSourceSnapshot(ctx,func(url,status string,nodes []map[string]any,bodyHash string) error {
+		if err := catalog.record(ctx,url,status,nodes,time.Now(),bodyHash); err != nil {
 			return err
 		}
 		processed++
