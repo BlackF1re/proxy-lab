@@ -182,11 +182,11 @@ def run(args, work, out, summary):
                             "-m", "256", "-smp", "1", "-kernel", str(work / "vmlinux.elf"),
                             "-drive", f"file={image},format=raw,if=ide",
                             "-append", "root=/dev/sda rootwait rw console=ttyS0",
-                            "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
+                            "-vga", "none", "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
                             "-no-reboot", "-netdev", "tap,id=wan,ifname=pltwan,script=no,downscript=no",
-                            "-device", "pcnet,netdev=wan,mac=52:54:00:10:00:02",
+                            "-device", "pcnet,netdev=wan,mac=52:54:00:10:00:02,romfile=",
                             "-netdev", "tap,id=lan,ifname=pltlan,script=no,downscript=no",
-                            "-device", "pcnet,netdev=lan,mac=52:54:00:10:00:01"],
+                            "-device", "pcnet,netdev=lan,mac=52:54:00:10:00:01,romfile="],
                            stdout=qemu_log, stderr=sp.STDOUT)
             routes = {}
             for phase in PHASES:
@@ -256,6 +256,11 @@ def main():
             run(args, pathlib.Path(tmp), args.out, summary)
     except Exception as e:
         summary["error"] = str(e)
+        for name in ("qemu.log", "serial.log", "fixture.log"):
+            path = args.out / name
+            if path.exists():
+                print(f"--- {name} (tail) ---", flush=True)
+                print("\n".join(path.read_text(errors="replace").splitlines()[-80:]), flush=True)
         raise
     finally:
         cleanup_network()

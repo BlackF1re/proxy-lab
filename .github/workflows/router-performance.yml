@@ -67,7 +67,7 @@ jobs:
           for profile in 25:96 35:80 35:96 35:112 50:96 75:96; do
             cpu="${profile%:*}"; mem="${profile#*:}"
             echo "::group::CPU $cpu% / RAM $mem MiB"
-            python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem" || true
+            python3 tests/router-performance/run.py --binary dist/check-storage.test --cpu "$cpu" --mem "$mem" --nodes "$NODES" --out "cases/$cpu-$mem" || { echo "::endgroup::"; exit 1; }
             echo "::endgroup::"
           done
       - name: Upload all measurements and serial traces
