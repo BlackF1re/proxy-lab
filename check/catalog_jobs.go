@@ -29,6 +29,10 @@ type catalogJob struct {
 	node map[string]any
 	class int
 	latency time.Duration
+	failures int
+	suspected bool
+	preferred string
+	timeout time.Duration
 }
 
 type catalogSample struct {
@@ -48,6 +52,8 @@ func initCatalogJobs(tx *sql.Tx) error {
 		"CREATE TABLE IF NOT EXISTS catalog_jobs(scope TEXT NOT NULL,config_id INTEGER NOT NULL,class INTEGER NOT NULL DEFAULT 0,next_probe INTEGER NOT NULL DEFAULT 0,probe_lease TEXT NOT NULL DEFAULT '',probe_until INTEGER NOT NULL DEFAULT 0,probe_checked INTEGER NOT NULL DEFAULT 0,latency_ms INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,next_quality INTEGER NOT NULL DEFAULT 0,quality_lease TEXT NOT NULL DEFAULT '',quality_until INTEGER NOT NULL DEFAULT 0,quality_checked INTEGER NOT NULL DEFAULT 0,quality_failures INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,result BLOB,samples BLOB,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_job_config ON catalog_jobs(config_id,scope)",
 		"CREATE INDEX IF NOT EXISTS catalog_job_checked ON catalog_jobs(scope,probe_checked DESC,config_id)",
+		"CREATE TABLE IF NOT EXISTS catalog_probe_hints(scope TEXT NOT NULL,config_id INTEGER NOT NULL,preferred TEXT NOT NULL,timeout_ms INTEGER NOT NULL,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
+		"CREATE INDEX IF NOT EXISTS catalog_hint_config ON catalog_probe_hints(config_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_suspicions(scope TEXT NOT NULL,config_id INTEGER NOT NULL,checked INTEGER NOT NULL,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_suspicion_config ON catalog_suspicions(config_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_observations(id INTEGER PRIMARY KEY,scope TEXT NOT NULL,config_id INTEGER NOT NULL,checked INTEGER NOT NULL,kind INTEGER NOT NULL,passed INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL,quality BLOB)",
@@ -126,7 +132,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	j:=&catalogJob{token:token}
 	var raw []byte
 	var name string
-	var ms int64
+	var ms,hintMS int64
 	classes:=[]int{preferred,catalogNew,catalogAlive,catalogFailed}
 	if quality {classes=[]int{preferred,1-preferred}}
 	due,until,lease:="next_probe","probe_until","probe_lease"
@@ -139,14 +145,16 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	for _,class:=range classes{
 		args:=[]any{scope,class,now.Unix(),now.Unix(),c.scope,c.sourceCutoff(now)}
 		if quality{args[1]=catalogAlive;args=append(args,now.Add(-c.probeFreshness()).Unix(),class)}
-		query:=`SELECT j.config_id,j.class,j.latency_ms,k.config,
+		query:=`SELECT j.config_id,j.class,j.latency_ms,k.config,j.failures,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),susp.config_id IS NOT NULL,
 			coalesce((SELECT m.name FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=j_scope.scope ORDER BY m.source_id LIMIT 1),'')
 			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			LEFT JOIN catalog_probe_hints h ON h.scope=j.scope AND h.config_id=j.config_id
+			LEFT JOIN catalog_suspicions susp ON susp.scope=j.scope AND susp.config_id=j.config_id
 			CROSS JOIN (SELECT ? AS scope) j_scope
 			WHERE j.scope=? AND j.class=? AND j.`+due+`<=? AND j.`+until+`<=? AND `+catalogActive+extra+
 			" ORDER BY j."+due+",j.config_id LIMIT 1"
 		args=append([]any{c.scope},args...)
-		err=tx.QueryRowContext(ctx,query,args...).Scan(&j.id,&j.class,&ms,&raw,&name)
+		err=tx.QueryRowContext(ctx,query,args...).Scan(&j.id,&j.class,&ms,&raw,&j.failures,&j.preferred,&hintMS,&j.suspected,&name)
 		if err==sql.ErrNoRows{continue}
 		if err!=nil{return nil,err}
 		found=true
@@ -159,6 +167,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 	if name==""{name=fmt.Sprintf("catalog-%d",j.id)}
 	j.node["name"]=name
 	j.latency=time.Duration(ms)*time.Millisecond
+	j.timeout=time.Duration(hintMS)*time.Millisecond
 	if _,err=tx.ExecContext(ctx,"UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?",token,now.Add(catalogLease).Unix(),scope,j.id);err!=nil{return nil,err}
 	return j,tx.Commit()
 }
@@ -240,6 +249,9 @@ func (c *labCatalog) completeProbe(ctx context.Context,j *catalogJob,alive bool,
 			failures,now.Unix(),now.Add(c.failureDelay(failures)).Unix(),samples,scope,j.id)
 	}
 	if err!=nil{return false,err}
+	if alive&&j.timeout>0{
+		if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_probe_hints VALUES(?,?,?,?) ON CONFLICT(scope,config_id) DO UPDATE SET preferred=excluded.preferred,timeout_ms=excluded.timeout_ms",scope,j.id,j.preferred,j.timeout.Milliseconds());err!=nil{return false,err}
+	}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_suspicions WHERE scope=? AND config_id=?",scope,j.id);err!=nil{return false,err}
 	reason:="failed"
 	if alive{reason="ok"}else if len(reasons)>0&&reasons[0]!=""{reason=reasons[0]}

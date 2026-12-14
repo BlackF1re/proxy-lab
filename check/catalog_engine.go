@@ -99,7 +99,8 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		epoch:=r.pressureEpoch.Load()
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
-		result:=pc.checkAlive(j.node)
+		result:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
+		if result!=nil{j.preferred,j.timeout=result.qualityProbeURL,result.qualityProbeTimeout}
 		if taskCtx.Err()!=nil{
 			cancel()
 			r.release(j,false)
@@ -112,7 +113,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		reason:=""
 		if n:=a.nodes[proxyutils.ConfigID(j.node)];n!=nil{reason=n.reason}
 		if result==nil && reason!="invalid_config" && reason!="non_proxy_type" {
-			if epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.availability(taskCtx) {
+			if epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.availability(taskCtx,auditField(j.node["server"]))||epoch!=r.pressureEpoch.Load() {
 				r.uncertain.Add(1);cancel();r.release(j,false);continue
 			}
 			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now())
@@ -144,7 +145,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		epoch:=r.pressureEpoch.Load()
 		// Refresh latency through the actual availability test before applying
 		// the quality policy. An unavailable sample is not a quality failure.
-		alive:=pc.checkAlive(j.node)
+		alive:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
 		if alive==nil || taskCtx.Err()!=nil{
 			r.uncertain.Add(1);cancel();r.release(j,true);continue
 		}
@@ -161,7 +162,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		o:=a.qualityResults[proxyutils.ConfigID(j.node)]
 		inconclusive:=result==nil||taskCtx.Err()!=nil
 		if !inconclusive && o.stage!="passed"{
-			inconclusive=epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.quality(taskCtx,r.catalog.control.Quality,o)
+			inconclusive=epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.quality(taskCtx,r.catalog.control.Quality,o,auditField(j.node["server"]))||epoch!=r.pressureEpoch.Load()
 		}
 		if ready{r.speedActive.Store(false);<-r.speedGate}
 		if inconclusive{
@@ -318,6 +319,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	storageLimit,err:=catalogStorageLimit()
 	if err!=nil{return err}
 	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
+	r.health.catalog=c
 	r.measureStorage(ctx)
 	r.admission=catalogAdmission{probe:min(4,control.AliveWorkers),quality:1}
 	r.probeLimit.Store(int32(r.admission.probe))

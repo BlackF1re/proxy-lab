@@ -294,7 +294,7 @@ func qualityContent(c *http.Client, t qualityTarget, timeout time.Duration, cont
 	return nil
 }
 func qualityWithClient(r *Result, f func(*http.Client) error) error {
-	c := createClient(r.Proxy, true)
+	c := createClientWithTimeout(r.Proxy,true,r.qualityProbeTimeout)
 	if c == nil {
 		return fmt.Errorf("invalid configuration")
 	}

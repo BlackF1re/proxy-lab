@@ -55,6 +55,7 @@ type Result struct {
 	LabName string
 	Latency       time.Duration
 	qualityProbeURL string
+	qualityProbeTimeout time.Duration
 }
 
 // aliveResult 存活检测通过的中间结果
@@ -62,6 +63,7 @@ type aliveResult struct {
 	Proxy   map[string]any
 	Latency time.Duration
 	qualityProbeURL string
+	qualityProbeTimeout time.Duration
 }
 
 // ProxyChecker 处理代理检测的主要结构体
@@ -725,6 +727,10 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
+	return pc.checkAliveWithHint(proxy,"",0)
+}
+
+func (pc *ProxyChecker) checkAliveWithHint(proxy map[string]any,preferred string,timeout time.Duration) *aliveResult {
 	if !isRemoteLabProxy(proxy) {
 		pc.stats.recordProbe(proxy, "non_proxy_type")
 		return nil
@@ -733,7 +739,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		return &aliveResult{Proxy: proxy}
 	}
 
-	httpClient := createClient(proxy, pc.stats != nil && pc.stats.audit != nil)
+	httpClient := createClientWithTimeout(proxy, pc.stats != nil && pc.stats.audit != nil,timeout)
 	if httpClient == nil {
 		pc.stats.recordProbe(proxy, "invalid_config")
 		return nil
@@ -753,7 +759,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 		probeCtx = pc.stats.audit.ctx
 	}
 	if qualityModeFor(pc) || config.GlobalConfig.AliveTestUrl == config.DefaultAliveTestURL {
-		qualityProbeURL, latency, err = qualityAvailability(probeCtx, httpClient.Client, config.GlobalConfig.AliveTestUrl, "")
+		qualityProbeURL, latency, err = qualityAvailability(probeCtx, httpClient.Client, config.GlobalConfig.AliveTestUrl, preferred)
 		alive = err == nil
 	} else {
 		alive, err = platform.CheckAlive(httpClient.Client)
@@ -774,7 +780,7 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	}
 
 	pc.stats.recordProbe(proxy, "", latency)
-	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL}
+	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL,qualityProbeTimeout:timeout}
 }
 
 // checkSpeed attaches a measurement when the speed test succeeds.
@@ -815,13 +821,13 @@ func (pc *ProxyChecker) checkSpeed(r *Result, speedTestURL string) {
 // 不会丢弃节点,不会修改 proxy["name"];检测结果写入 Result 的结构化字段。
 // Counter updates are owned by the caller (media pipeline worker).
 func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
-	res := &Result{Proxy: a.Proxy, Latency: a.Latency, qualityProbeURL: a.qualityProbeURL}
+	res := &Result{Proxy: a.Proxy, Latency: a.Latency, qualityProbeURL: a.qualityProbeURL,qualityProbeTimeout:a.qualityProbeTimeout}
 
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return res
 	}
 
-	httpClient := createClient(a.Proxy, pc.stats != nil && pc.stats.audit != nil)
+	httpClient := createClientWithTimeout(a.Proxy, pc.stats != nil && pc.stats.audit != nil,a.qualityProbeTimeout)
 	if httpClient == nil {
 		return res
 	}
@@ -1115,10 +1121,15 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 }
 
 func createClient(mapping map[string]any, managed bool) *ProxyClient {
+	return createClientWithTimeout(mapping,managed,0)
+}
+
+func createClientWithTimeout(mapping map[string]any,managed bool,timeout time.Duration)*ProxyClient{
+	if timeout<=0{timeout=time.Duration(config.GlobalConfig.Timeout)*time.Millisecond}
 	var options []adapter.ProxyOption
 	if managed && !proxyutils.LabTrustedNetwork() {
 		options = append(options, adapter.WithDialerForAPI(proxyutils.LabPublicDialer{
-			MihomoDNS: true, Timeout: time.Duration(config.GlobalConfig.Timeout) * time.Millisecond,
+			MihomoDNS: true, Timeout: timeout,
 		}))
 	}
 	proxy, err := adapter.ParseProxy(mapping, options...)
@@ -1165,7 +1176,7 @@ func createClient(mapping map[string]any, managed bool) *ProxyClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	pc := &ProxyClient{
 		Client: &http.Client{
-			Timeout:   time.Duration(config.GlobalConfig.Timeout) * time.Millisecond,
+			Timeout:   timeout,
 			Transport: baseTransport,
 		},
 		proxy:     proxy,
