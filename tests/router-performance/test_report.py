@@ -8,8 +8,8 @@ class TestSelection(unittest.TestCase):
                     nic_watchdogs=0,nic_driver="e1000",min_available_mib=50,peak_memory_mib=78,average_cpu_percent=30,
                     availability_fp=0,quality_fp=0,availability_fn=0,quality_fn=0,
                     ready=True,measurement_stopped=True,target_light=35,target_busy=5,target_recovery=20,target_max=35,probes=100,eligible=5,published=4,checked_good=5,checked_poor=4,checked_dead=91,
-                    memory_stress_mib=64,go_recovery_last=64,go_memory_min=42,
-                    routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","light","busy","recovery","memory","memory-recovery")},
+                    memory_stress_mib=64,baseline_memory_stress_mib=64,go_recovery_last=64,go_memory_min=42,
+                    routes={name:dict(metrics) for name in ("baseline-light","baseline-busy","baseline-memory","baseline-memory-recovery","light","busy","recovery","memory","memory-recovery")},
                     **{"go_memory-recovery_max":56})
 
     def test_feasible(self):
@@ -71,3 +71,11 @@ class TestSelection(unittest.TestCase):
         r=self.fixture()
         r["nic_watchdogs"]=1
         self.assertIn("network driver watchdog",evaluate(r))
+
+    def test_failed_memory_baseline_cannot_win(self):
+        r=self.fixture()
+        r["routes"]["baseline-memory"]["mbps"]=0.5
+        self.assertIn("baseline-memory: saturated baseline",evaluate(r))
+        r=self.fixture()
+        del r["routes"]["baseline-memory-recovery"]
+        self.assertIn("memory-recovery: failed or missing endpoint measurements",evaluate(r))

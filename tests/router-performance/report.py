@@ -50,7 +50,7 @@ def evaluate(r):
             reasons.append("guest RAM configuration not verified")
         elif r["memory_limit_mib"]>actual/2:
             reasons.append("automatic memory envelope unsafe")
-    if r.get("memory_stress_mib",0)<16:
+    if r.get("memory_stress_mib",0)<16 or r.get("baseline_memory_stress_mib",0)<16:
         reasons.append("memory pressure phase missing")
     before,during,after=(r.get("go_recovery_last"),r.get("go_memory_min"),r.get("go_memory-recovery_max"))
     if any(v is None for v in (before,during,after)):
@@ -62,12 +62,12 @@ def evaluate(r):
     elif before>48 and during>=before:
         reasons.append("memory target did not decrease under stress")
     routes = r.get("routes", {})
-    for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light"), ("memory", "baseline-light"), ("memory-recovery", "baseline-light")):
+    for phase, baseline in (("light", "baseline-light"), ("busy", "baseline-busy"), ("recovery", "baseline-light"), ("memory", "baseline-memory"), ("memory-recovery", "baseline-memory-recovery")):
         a, b = routes.get(phase, {}), routes.get(baseline, {})
         if not a.get("udp_ok") or not b.get("udp_ok") or not b.get("mbps") or b.get("p95_ms") is None or a.get("p95_ms") is None:
             reasons.append(phase + ": failed or missing endpoint measurements")
             continue
-        if b.get("ping_loss", 100)>2 or b.get("udp_loss", 100)>5:
+        if b.get("ping_loss", 100)>2 or b.get("udp_loss", 100)>5 or b.get("mbps",0)<(.9*(4 if baseline=="baseline-busy" else 1)):
             reasons.append(baseline + ": saturated baseline")
         if a["ping_loss"] > b["ping_loss"] + 2 or a["udp_loss"] > b["udp_loss"] + 5:
             reasons.append(phase + ": packet loss")
