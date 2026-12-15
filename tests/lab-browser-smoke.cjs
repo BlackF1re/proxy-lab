@@ -177,6 +177,12 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   fs.truncateSync(largeReport, 129 * 1024 * 1024);
   const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
   assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0,2).toString(),"PK");
+  await page.evaluate(() => Object.defineProperty(window, "showSaveFilePicker", {value: undefined, configurable: true}));
+  const download = page.waitForEvent("download");
+  await page.locator("#downloadReport").click();
+  const archive = await download;
+  assert.equal(archive.suggestedFilename(), run.id + ".zip");
+  assert.equal(await archive.failure(), null);
   const unauthorized=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id));assert.equal(unauthorized.status,401);
   const db=await api("lab/database");assert.equal(db.known,3);assert.equal(db.observations,3);
   await page.locator('[data-tab="nodes"]').click();

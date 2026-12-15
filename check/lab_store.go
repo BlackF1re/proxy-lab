@@ -59,6 +59,9 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		"CREATE TABLE IF NOT EXISTS source_cache(scope TEXT NOT NULL,id TEXT NOT NULL,body BLOB,updated INTEGER NOT NULL,failures INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,id))",
 		"CREATE INDEX IF NOT EXISTS source_cache_age ON source_cache(updated)",
 		"CREATE INDEX IF NOT EXISTS observations_time ON observations(scope,checked)",
+		// A timestamp and implicit rowid keep the latest page cheap even on
+		// large pre-catalog databases, without copying either text hash.
+		"CREATE INDEX IF NOT EXISTS nodes_recent ON nodes(last_check DESC)",
 		"CREATE INDEX IF NOT EXISTS observations_node ON observations(scope,id,checked DESC)",
 		"CREATE TABLE IF NOT EXISTS legacy_imports(scope TEXT PRIMARY KEY, digest TEXT NOT NULL, finished INTEGER NOT NULL, total INTEGER NOT NULL, alive INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS legacy_nodes(scope TEXT NOT NULL,id TEXT NOT NULL,protocol TEXT NOT NULL,server TEXT NOT NULL,port TEXT NOT NULL,alive INTEGER NOT NULL,reason TEXT NOT NULL,latency_ms INTEGER NOT NULL,PRIMARY KEY(scope,id))",
@@ -337,7 +340,7 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, 
 	case "failed":
 		condition = " AND n.alive=0"
 	case "quality":
-		condition = " AND json_extract(o.quality,'$.stage')='passed'"
+		condition = " AND n.alive=1 AND json_extract(o.quality,'$.stage')='passed'"
 	case "", "all":
 	default:
 		return nil, fmt.Errorf("invalid node filter")
@@ -347,7 +350,25 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, 
 	}
 	orderBy:="n.last_check DESC"
 	if len(order)>0 {allowed:=map[string]string{"server":"coalesce(json_extract(n.config,'$.server'),'')","protocol":"coalesce(json_extract(n.config,'$.type'),'')","checked":"n.last_check","state":"coalesce(json_extract(o.quality,'$.stage'),n.reason)","speed":"CAST(json_extract(o.quality,'$.large_mbps') AS REAL)","latency":"n.latency_ms","country":"coalesce(json_extract(o.quality,'$.country'),'')"};if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}}
-	rows, e := db.QueryContext(ctx,"SELECT n.id,coalesce(json_extract(n.config,'$.server'),''),coalesce(json_extract(n.config,'$.type'),''),n.last_check,n.alive,n.reason,n.latency_ms,o.quality FROM nodes n LEFT JOIN observations o ON o.rowid=(SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id ORDER BY checked DESC,rowid DESC LIMIT 1) WHERE n.scope=? AND (instr(lower(coalesce(json_extract(n.config,'$.server'),'')),lower(?))>0 OR instr(n.id,?)>0 OR instr(lower(coalesce(json_extract(n.config,'$.type'),'')),lower(?))>0)"+condition+" ORDER BY "+orderBy+",n.id LIMIT 100 OFFSET ?", labScope(c), query, query, query, offset)
+	scopePredicate := "n.scope=?"
+	if orderBy == "n.last_check DESC" {
+		// Disqualify the (scope,id) index for this page. It forces SQLite to
+		// sort the entire scope. Older databases can still use a table scan.
+		scopePredicate = "+n.scope=?"
+	}
+	args := []any{labScope(c)}
+	if query != "" {
+		condition += ` AND (instr(lower(json_extract(n.config,'$.server')),lower(?))>0
+			OR instr(n.id,?)>0 OR instr(lower(json_extract(n.config,'$.type')),lower(?))>0)`
+		args = append(args, query, query, query)
+	}
+	args = append(args, offset)
+	rows, e := db.QueryContext(ctx, `SELECT n.id, coalesce(json_extract(n.config,'$.server'),''),
+		coalesce(json_extract(n.config,'$.type'),''), n.last_check, n.alive, n.reason, n.latency_ms, o.quality
+		FROM nodes n LEFT JOIN observations o ON o.rowid=(
+			SELECT rowid FROM observations WHERE scope=n.scope AND id=n.id
+			ORDER BY checked DESC,rowid DESC LIMIT 1)
+		WHERE `+scopePredicate+condition+" ORDER BY "+orderBy+",n.rowid LIMIT 100 OFFSET ?", args...)
 	if e != nil {
 		return nil, e
 	}

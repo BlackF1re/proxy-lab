@@ -47,7 +47,13 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
  now:=time.Now()
  if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
- args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now),query,query,query}
+ args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now)}
+ if query!="" {
+  condition=` AND (instr(lower(json_extract(k.config,'$.server')),lower(?))>0
+   OR instr(lower(hex(k.hash)),lower(?))>0
+   OR instr(lower(json_extract(k.config,'$.type')),lower(?))>0)`+condition
+  args=append(args,query,query,query)
+ }
  if filter=="quality"{args=append(args,now.Add(-c.probeFreshness()).Unix(),now.Add(-c.qualityFreshness()).Unix())}
  args=append(args,offset)
  orderBy:="j.probe_checked DESC"
@@ -60,7 +66,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
  LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
  LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
- WHERE j.scope=? AND `+catalogActive+` AND (instr(lower(coalesce(json_extract(k.config,'$.server'),'')),lower(?))>0 OR instr(lower(hex(k.hash)),lower(?))>0 OR instr(lower(coalesce(json_extract(k.config,'$.type'),'')),lower(?))>0)`+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
+ WHERE j.scope=? AND `+catalogActive+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
  if err!=nil{return nil,err}
  defer rows.Close()
  for rows.Next(){
