@@ -91,7 +91,10 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	raw,err:=json.Marshal(m)
 	if err!=nil{return previous,0,err}
 	signature:=fmt.Sprintf("%x",sha256.Sum256(raw))
-	if signature==previous{return previous,len(results),nil}
+	// An unchanged (including empty) pool still needs an occasional fresh
+	// envelope for a newly connected or recovered publisher. Per-node expiry
+	// stays tied to probe evidence and is never extended by this heartbeat.
+	if signature==previous && now.Sub(time.Unix(r.lastPublication.Load(),0))<6*time.Hour{return previous,len(results),nil}
 	m.CheckedAt=now.Unix()
 	raw,err=json.Marshal(m)
 	if err!=nil{return previous,0,err}
@@ -130,6 +133,7 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	dest:=filepath.Join(base,"run-"+now.Format("20060102-150405")+"-catalog-"+token[:8])
 	if err=os.Rename(stage,dest);err!=nil{return previous,0,err}
 	pruneCatalogGenerations(base,3)
+	r.lastPublication.Store(now.Unix())
 	return signature,count,nil
 }
 
