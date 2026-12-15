@@ -93,7 +93,8 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
  case d.critical:
   g.target=5;g.quiet=0;d.reason="critical"
  case s.transitBusy||s.networkCongested:
-  g.target=max(5,min(headroom,g.target,15));g.quiet=0;d.reason="network"
+  // Reduce even an already-low target on each congested sample; 5% is the floor.
+  g.target=max(5,min(headroom,g.target*7/10,15));g.quiet=0;d.reason="network"
  case d.memoryPressure||d.cpuPressure||d.ioPressure:
   g.target=max(5,min(headroom,g.target*7/10));g.quiet=0
   switch{case d.memoryPressure:d.reason="memory";case s.networkCongested:d.reason="network";case d.ioPressure:d.reason="io";default:d.reason="cpu"}

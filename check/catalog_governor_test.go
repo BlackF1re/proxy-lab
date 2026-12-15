@@ -78,3 +78,15 @@ func TestRouterRoutingSafety(t *testing.T){
  if gate.step(false){t.Fatal("did not recover")}
  if !gate.step(true)||!gate.step(false)||!gate.step(true){t.Fatal("renewed congestion ignored")}
 }
+
+func TestRouterNetworkBackoffAtLowTargets(t *testing.T){
+ s:=routerSignals{available:128<<20,total:256<<20,cpuPSI:0,memoryPSI:0,ioPSI:0,networkCongested:true}
+ for _,tc:=range []struct{initial,want int}{{50,15},{15,10},{10,7},{7,5},{5,5}}{
+  g:=routerGovernor{target:tc.initial}
+  d:=g.step(50,.04,.20,.4,0,s)
+  if d.cpuTarget!=tc.want||!d.cpuPressure||d.reason!="network"{t.Fatalf("target %d: got %+v, want %d",tc.initial,d,tc.want)}
+ }
+ s.networkCongested=false;s.transitBusy=true
+ g:=routerGovernor{target:10}
+ if d:=g.step(50,.04,.20,.4,0,s);d.cpuTarget!=7||d.reason!="network"{t.Fatal("transit backoff",d)}
+}
