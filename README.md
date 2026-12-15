@@ -1,6 +1,6 @@
 # BlackFire Proxy Lab
 
-Multi-platform proxy subscription checker with a local web console. [Русский](README.ru.md)
+Proxy subscription checker for Linux, Windows and OpenWrt with a local web console. [Русский](README.ru.md)
 
 ## Start
 
@@ -23,7 +23,7 @@ Quality defaults to two of three content targets (`0` requires all). Throughput 
 
 ## Build
 
-Go 1.27.5: `CGO_ENABLED=0 go build -tags=headless -trimpath -o proxy-lab .`. See CI for architectures and native SQLite builds.
+Supported targets: Linux (amd64, arm64, armv7, 386, riscv64, mipsle, mips), Windows (amd64, arm64) and OpenWrt (five APK architectures). Go 1.27.5: `CGO_ENABLED=0 go build -tags=headless -trimpath -o proxy-lab .`. See CI for architectures and native SQLite builds.
 
 > [!IMPORTANT]
 > Keep the SQLite database and configuration private. Run untrusted configurations in an isolated network and access the panel through SSH forwarding.

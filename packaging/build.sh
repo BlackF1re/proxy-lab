@@ -4,6 +4,10 @@ version="$(cat VERSION)"
 mkdir -p dist
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
+case "$TARGET_OS" in
+  linux|windows) ;;
+  *) echo "Unsupported target OS: $TARGET_OS (Linux and Windows only)" >&2; exit 1 ;;
+esac
 export GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" CGO_ENABLED=0
 if [[ "$TARGET_ARCH" == arm ]]; then export GOARM="${TARGET_ARM:-7}"; fi
 tags=headless

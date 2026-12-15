@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -100,8 +100,6 @@ jobs:
           - {target: linux-mips, os: linux, arch: mips, apk: mips_24kc, toolchain: ath79/generic, toolchain_name: ath79-generic, toolchain_sha: 8f2bbebf20dc4d297f6419291268fbc22d6df0cdc224c0e7b68b42cce37c7492}
           - {target: windows-amd64, os: windows, arch: amd64}
           - {target: windows-arm64, os: windows, arch: arm64}
-          - {target: darwin-amd64, os: darwin, arch: amd64}
-          - {target: darwin-arm64, os: darwin, arch: arm64}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
