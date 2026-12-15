@@ -310,6 +310,7 @@ func (app *App) changeVPS(c *gin.Context) {
 		err = os.Remove(app.vpsPath())
 	case "install":
 		cfg.Ready = true
+		cfg.Auto = true
 		err = app.saveVPS(cfg)
 	}
 	if err != nil {
@@ -348,7 +349,7 @@ func (app *App) attachVPS(c *gin.Context) {
 		vpsError(c, 400, errors.New("HTTPS origin and separate administration and upload tokens are required"))
 		return
 	}
-	cfg = vpsConfig{Origin: strings.TrimRight(req.Origin, "/"), Admin: req.Admin, Upload: req.Upload, Ready: true}
+	cfg = vpsConfig{Origin: strings.TrimRight(req.Origin, "/"), Admin: req.Admin, Upload: req.Upload, Ready: true, Auto:true}
 	if _, err = readVPSCatalog(c.Request.Context(), cfg); err != nil {
 		vpsError(c, 502, err)
 		return

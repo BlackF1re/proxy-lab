@@ -43,3 +43,7 @@ Managed SQLite uses a 75% main-file page budget, a 55% admission watermark, capp
 Managed preference changes use deterministic gzip in /etc/proxy-lab/lab-control.json.gz, with a 2 MiB expanded request limit and 256 KiB persistent compressed limit. Previous plain lab-control.json is read as a fallback until the first save. This reduces space and write amplification for large source lists. A bounded RAM spool may retain only a partial source snapshot; the router is not expected to hold the entire multi-million-entry collection.
 
 Large source snapshots are consumed in rotating windows. The next offset is persisted with the partial snapshot, wraps after the tail, and never implies an authoritative deletion. This allows a bounded router to explore later parts of large sources without holding the complete source's expanded candidate list.
+
+## Local network subscriptions
+
+In the panel, enable local network sharing under Subscriptions and publishing and save. The separate subscription listener uses TCP 18300 by default and tokenized links, not the admin port. The default LAN zone normally permits input; if your firewall policy blocks it, allow the configured port only from trusted LAN/private VPN zones. Do not open it to WAN. Routed downstream RFC1918 networks and tailnet IPv4/ULA peers are accepted, provided the route and input firewall permit them. The checker does not alter firewall or VPN configuration. HTTP is unencrypted outside an encrypted tunnel. The subscription token is independent of the admin API key.

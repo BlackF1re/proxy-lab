@@ -69,3 +69,19 @@ async function downloadReport() {
         downloadingReport = false;
     }
 }
+
+function renderLocalSharing(info) {
+    const ru = document.documentElement.lang === "ru";
+    const status = $("localSharingStatus"), links = $("localSharingLinks");
+    links.replaceChildren();
+    status.textContent = info?.error || (info?.active ? (ru ? "Сетевая выдача включена" : "Network sharing is active") : (ru ? "Сетевая выдача отключена" : "Network sharing is disabled"));
+    if (!info?.active) return;
+    for (const item of info.links || []) {
+        const line = node("label", undefined, "field");
+        line.append(node("span", item.profile));
+        const input = node("input"); input.readOnly = true; input.value = item.url;
+        input.onclick = () => input.select();
+        line.append(input); links.append(line);
+    }
+    if (!info.links?.length) status.textContent += ru ? " · нет подходящих сетевых адресов" : " · no eligible network addresses";
+}

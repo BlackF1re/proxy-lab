@@ -20,6 +20,10 @@ import (
 )
 
 type LabControl struct {
+	Diagnostics bool `json:"diagnostics"`
+	LocalShare bool `json:"local_share"`
+	LocalSharePort int `json:"local_share_port"`
+	LocalShareToken string `json:"local_share_token,omitempty"`
 	Protocols           *[]string        `json:"protocols,omitempty"`
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
@@ -142,6 +146,9 @@ func validSubscriptionSource(raw string,allowHTTP bool) bool {
 	return strings.Contains(h, ".")
 }
 func ValidateLabControl(c *LabControl) error {
+	if c.LocalSharePort==0{c.LocalSharePort=18300}
+	if c.LocalSharePort<1024||c.LocalSharePort>65535{return fmt.Errorf("invalid local subscription port")}
+	if c.LocalShareToken!=""&&!regexp.MustCompile("^[0-9a-f]{64}$").MatchString(c.LocalShareToken){return fmt.Errorf("invalid local subscription token")}
 	if c.NetworkID == "" {
 		c.NetworkID = "home"
 	}

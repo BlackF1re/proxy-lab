@@ -29,6 +29,7 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 		for _,n:=range nodes{if proxyutils.ProtocolAllowed(ctx,n){selected=append(selected,n)}}
 		nodes=selected
 		c.Header("Cache-Control","no-store")
+		c.Header("Content-Type","application/yaml; charset=utf-8")
 		c.JSON(200,gin.H{"proxies":nodes}) // JSON is valid YAML 1.2.
 	}
 	all:=func(c *gin.Context){serve(c,"global")}

@@ -111,7 +111,7 @@ func (app *App) getLabSettings(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"settings": x, "protocols_available":proxyutils.AvailableProtocols(),"protocols_effective":proxyutils.EffectiveProtocols(x.Protocols),"catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+	c.JSON(200, gin.H{"local_share": app.localSharingStatus(x), "settings": x, "protocols_available":proxyutils.AvailableProtocols(),"protocols_effective":proxyutils.EffectiveProtocols(x.Protocols),"catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
 	limit:=check.LabControlByteLimit()
@@ -134,6 +134,16 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.JSON(400, gin.H{"error": uiMessage(c,"Proxy Lab requires save-method: local","В лаборатории нужен save-method: local")})
 		return
 	}
+	if check.CatalogEngineEnabled() && (x.InputMode=="local" || x.Quality==nil || x.ForceFull || x.IntervalMinutes>480) {
+		c.JSON(400,gin.H{"error":uiMessage(c,"Catalog requires subscriptions, quality enabled, full rounds disabled and interval <= 480 minutes","Каталогу нужны подписки, включённое качество, отключённые полные прогоны и интервал до 480 минут")});return
+	}
+	if x.LocalShare {
+		if !check.CatalogEngineEnabled(){c.JSON(400,gin.H{"error":"Local sharing requires the catalog engine"});return}
+		previous, _ := check.ReadLabControl()
+		if previous!=nil && previous.LocalShare && previous.LocalShareToken!="" {x.LocalShareToken=previous.LocalShareToken} else {
+			x.LocalShareToken,e=randomVPSValue(32);if e!=nil{c.JSON(500,gin.H{"error":"Cannot generate subscription token"});return}
+		}
+	}else{x.LocalShareToken=""}
 	path:=os.Getenv("SUB_CHECK_CONTROL_FILE")
 	b, e := check.EncodeLabControl(x,path)
 	if e != nil {
@@ -144,6 +154,7 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
+	app.reconcileLocalSharing()
 	c.JSON(200, gin.H{"message": uiMessage(c,"Settings saved","Настройки сохранены"), "settings": x})
 }
 func readLabJSON(path string) (json.RawMessage, bool) {
@@ -412,7 +423,7 @@ func (app *App) startLabCheck(manual bool) bool {
 	app.labError.Store(nil)
 	labNext.Store(0)
 	if path := labRunInFlightFile(); path != "" {
-		if err := utils.WriteFileAtomic(path, []byte("active\n")); err != nil {
+		if err := utils.WritePreference(path, []byte("active\n")); err != nil {
 			slog.Warn("Could not save active checker run", "error", err)
 		}
 	}
@@ -437,6 +448,7 @@ func labRunInFlightFile() string {
 }
 func labStateFile(name string) string {
 	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
+	if check.CatalogEngineEnabled(){if path:=os.Getenv("SUB_CHECK_CONTROL_FILE");path!=""{base=filepath.Dir(path)}}
 	if base == "" { return "" }
 	return filepath.Join(base, name)
 }
@@ -453,12 +465,17 @@ func (app *App) labState() (string,string,int64) {
 	c,e:=check.ReadLabControl()
 	if e!=nil {return "alert",e.Error(),0}
 	next:=int64(0)
-	if c.Continuous && !app.labPaused.Load() {next=labNext.Load();if next==0 {next=time.Now().Unix()}}
+	if (c.Continuous || catalogRunRequested()) && !app.labPaused.Load() {next=labNext.Load();if next==0 {next=time.Now().Unix()}}
 	if msg:=app.labError.Load();msg!=nil {return "alert",*msg,next}
 	if next>0 {return "awaiting","",next}
 	if app.labPaused.Load(){return "armed","paused",0}
 	return "armed","",0
 }
+func catalogRunRequested() bool {
+	if !check.CatalogEngineEnabled(){return false}
+	_,err:=os.Stat(labRunInFlightFile());return err==nil
+}
+
 func (app *App) runLab() {
 	_, err := os.Stat(labPauseFile())
 	app.labPaused.Store(err == nil)
@@ -467,6 +484,8 @@ func (app *App) runLab() {
 		app.startLabCheck(false)
 	}
 	go app.runVPSPublisher()
+	app.reconcileLocalSharing()
+	lastSharingCheck:=time.Now()
 	ticker:=time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -474,6 +493,7 @@ func (app *App) runLab() {
 		case <-app.checkChan:
 			app.startLabCheck(true)
 		case <-ticker.C:
+			if time.Since(lastSharingCheck)>=10*time.Second{app.reconcileLocalSharing();lastSharingCheck=time.Now()}
 			if !check.StorageAvailable(){
 				app.labMu.Lock()
 				if app.labCancel!=nil{app.labCancel()}
@@ -485,13 +505,13 @@ func (app *App) runLab() {
 			}
 			if app.labPaused.Load()||app.checking.Load()||app.shuttingDown.Load(){labNext.Store(0);continue}
 			c,e:=check.ReadLabControl()
-			if e!=nil || !c.Continuous {
+			if e!=nil || (!c.Continuous && !catalogRunRequested()) {
 				labNext.Store(0)
 				continue
 			}
 			last:=labFinished.Load()
 			next:=time.Now().Unix()
-			if last>0 {next=last+int64(c.IntervalMinutes)*60}
+			if last>0 {next=last+int64(c.IntervalMinutes)*60;if check.CatalogEngineEnabled(){next=last+60}}
 			labNext.Store(next)
 			if time.Now().Unix()>=next {app.startLabCheck(false)}
 		}

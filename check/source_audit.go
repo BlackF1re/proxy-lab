@@ -349,6 +349,13 @@ func auditSafe(s string) string {
 	return s
 }
 
+func (a *sourceAudit) diagnosticsEnabled() bool {return a.control!=nil&&a.control.Diagnostics}
+
+func writeOptionalAuditCSV(enabled bool,path string,header []string,emit func(func([]string) error)error)error{
+	if !enabled{return emit(func([]string)error{return nil})}
+	return writeAuditCSV(path,header,emit)
+}
+
 func writeAuditCSV(path string, header []string, emit func(func([]string) error) error) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -526,6 +533,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	}); err != nil {
 		return err
 	}
+	if a.diagnosticsEnabled(){
 	if err := writeAuditCSV(filepath.Join(a.dir, "nodes.csv"), []string{"config_id", "protocol", "transport", "server", "port", "checked", "alive", "reason", "latency_ms", "speed_KiB_s", "speed_measured", "fast", "source_count"}, func(write func([]string) error) error {
 		for _, id := range ids {
 			n := a.nodes[id]
@@ -555,6 +563,7 @@ func (a *sourceAudit) finish(results []Result, roundErr error) error {
 		return nil
 	}); err != nil {
 		return err
+	}
 	}
 	if a.quality != nil {
 		if err := a.writeQuality(results, roundErr == nil && checked+deferred == len(ids)); err != nil {

@@ -403,6 +403,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 // executes concurrently inside this process. Use a single writer service
 // per data directory. Settings are snapshotted for the lifetime of the engine.
 func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(int,error))error{
+	resetLabProgress()
 	for parent.Err()==nil{
 		err:=runLabCatalogOnce(parent,saveGeneration)
 		if errors.Is(err,errCatalogReload){continue}
@@ -416,6 +417,15 @@ func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(i
 }
 
 var errCatalogReload=errors.New("catalog settings changed")
+
+func catalogRuntimeSettings(control *LabControl) []byte {
+	copy:=*control
+	copy.LocalShare,copy.Diagnostics=false,false
+	copy.LocalSharePort,copy.LocalShareToken=0,""
+	copy.PublishURL,copy.PublishUser="",""
+	copy.Continuous=false
+	raw,_:=json.Marshal(&copy);return raw
+}
 
 func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Result)(int,error))error{
 	control,err:=ReadLabControl()
@@ -457,7 +467,6 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 		rate:=int64(config.GlobalConfig.TotalSpeedLimit)*1024*1024
 		Bucket=ratelimit.NewBucketWithRate(float64(rate),max(1,rate/10))
 	}else{Bucket=ratelimit.NewBucketWithRate(float64(math.MaxInt64),math.MaxInt64)}
-	resetLabProgress()
 	storageLimit,err:=catalogStorageLimit()
 	if err!=nil{return err}
 	r:=&catalogRuntime{catalog:c,base:base,storageLimit:storageLimit,qualityBudget:budget,speedGate:make(chan struct{},1)}
@@ -491,7 +500,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	lastStatus:=time.Time{}
 	lastPublish:=time.Time{}
 	lastMaintenance:=time.Time{}
-	settingsJSON,_:=json.Marshal(control)
+	settingsJSON:=catalogRuntimeSettings(control)
 	var signature string
 	for {
 		now:=time.Now()
@@ -499,7 +508,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 		if now.Sub(lastMaintenance)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastMaintenance=now
 			if latest,err:=ReadLabControl();err==nil{
-				raw,_:=json.Marshal(latest)
+				raw:=catalogRuntimeSettings(latest)
 				if !bytes.Equal(settingsJSON,raw){return errCatalogReload}
 			}
 			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed(err)}

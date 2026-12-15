@@ -28,6 +28,7 @@ type labCheckpoint struct {
 func checkpointKey(c *LabControl) string {
 	settings := *c
 	settings.PublishURL, settings.PublishUser = "", ""
+	settings.LocalShare,settings.LocalSharePort,settings.LocalShareToken=false,0,""
 	settings.Continuous, settings.IntervalMinutes = false, 0
 	global := *config.GlobalConfig
 	global.APIKey, global.ListenPort, global.OutputDir = "", "", ""

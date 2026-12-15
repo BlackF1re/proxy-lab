@@ -590,7 +590,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 		}
 		return strconv.FormatFloat(x, 'f', 3, 64)
 	}
-	if err := writeAuditCSV(filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible", "total_mbps", "secondary_total_mbps", "body_duration_ms", "body_bytes", "confirmation_mbps", "geo_provider", "confirmation_total_mbps","confirmation_body_ms","confirmation_bytes"}, func(write func([]string) error) error {
+	if err := writeOptionalAuditCSV(a.diagnosticsEnabled(),filepath.Join(a.dir, "quality.csv"), []string{"config_id", "stage", "content_passed", "repeat_204_passed", "small_mbps", "large_mbps", "quality_passed", "country", "egress_ip", "response_header_ms", "body_mbps", "failure_detail", "target_results", "primary_mbps", "secondary_mbps", "independent_egress", "asn", "egress_verification", "rolling_samples", "rolling_passes", "median_mbps", "export_eligible", "total_mbps", "secondary_total_mbps", "body_duration_ms", "body_bytes", "confirmation_mbps", "geo_provider", "confirmation_total_mbps","confirmation_body_ms","confirmation_bytes"}, func(write func([]string) error) error {
 		for _, id := range ids {
 			o := a.qualityResults[id]
 			r, ok := byID[id]
@@ -673,6 +673,7 @@ func (a *sourceAudit) writeQuality(results []Result, roundOK bool) error {
 					}
 				}
 			}
+			if !a.diagnosticsEnabled(){continue}
 			details, _ := json.Marshal(o.targets)
 			if err := write([]string{id, o.stage, strconv.Itoa(o.content), strconv.Itoa(o.repeats), f(o.small), f(o.large), strconv.FormatBool(o.stage == "passed"), r.Country, r.IP, strconv.FormatInt(o.ttfbMS, 10), f(o.bodyMbps), o.failure, string(details), f(o.primary), f(o.secondary), o.verifiedIP, o.asn, o.egressState,strconv.Itoa(score.Samples),strconv.Itoa(score.Passes),f(score.Median),strconv.FormatBool(eligible), f(o.totalMbps), f(o.secondaryTotal), strconv.FormatInt(o.transferMS,10),strconv.FormatInt(o.transferBytes,10),f(o.confirmMbps),o.geoProvider,f(o.confirmTotalMbps),strconv.FormatInt(o.confirmMS,10),strconv.FormatInt(o.confirmBytes,10)}); err != nil {
 				return err
