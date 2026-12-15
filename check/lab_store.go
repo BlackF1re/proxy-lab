@@ -74,7 +74,7 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 	if e := initSourceCacheUsage(db); e != nil {
 		return fail(e)
 	}
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"||CatalogEngineEnabled(){
 		limit,err:=catalogStorageLimit();if err!=nil{return fail(err)}
 		var pages,size int64
 		if err=db.QueryRow("PRAGMA page_count").Scan(&pages);err!=nil{return fail(err)}
@@ -87,7 +87,7 @@ func openLabStore(base string, c *LabControl, run string) (*labStore, error) {
 		// FULL is retained for normal desktop deployments. Managed storage
 		// trades only recent uncheckpointed observations for fewer fsyncs;
 		// WAL still protects database consistency after a power loss.
-		if _,err=db.Exec("PRAGMA synchronous=NORMAL");err!=nil{return fail(err)}
+		if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{if _,err=db.Exec("PRAGMA synchronous=NORMAL");err!=nil{return fail(err)}}
 	}
 	return &labStore{db: db,path:path,batch:newStorageBatch(db,delay,path), scope: labScope(c), run: run, policy: labQualityPolicy(c), initial: c.FailureRetryMinutes, limit: c.FailureMaxMinutes}, nil
 }

@@ -145,6 +145,10 @@ func catalogGenerationNames(base string)[]string{
 	return out
 }
 func hasCatalogGeneration(base string)bool{return len(catalogGenerationNames(base))>0}
+func cleanCatalogPublicationStages(base string){
+ entries,err:=os.ReadDir(base);if err!=nil{return}
+ for _,e:=range entries{if e.IsDir()&&strings.HasPrefix(e.Name(),".catalog-publication-"){_ = os.RemoveAll(filepath.Join(base,e.Name()))}}
+}
 func pruneCatalogGenerations(base string,keep int){
 	names:=catalogGenerationNames(base)
 	if len(names)<=keep{return}

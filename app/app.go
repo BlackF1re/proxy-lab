@@ -40,6 +40,7 @@ type App struct {
 	shuttingDown atomic.Bool
 	labError atomic.Pointer[string]
 	localShare localShareState
+	vpsDelivery vpsDeliveryState
 }
 
 // New 创建新的应用实例
