@@ -166,7 +166,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 			if epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.availability(taskCtx,auditField(j.node["server"]))||epoch!=r.pressureEpoch.Load() {
 				r.uncertain.Add(1);cancel();r.release(j,false);continue
 			}
-			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now())
+			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now(),reason)
 			if err!=nil{cancel();r.workerFailed(err);r.release(j,false);continue}
 			if deferred{r.suspect.Add(1);cancel();continue}
 		}
@@ -339,7 +339,7 @@ func(r *catalogRuntime) adapt(){
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  r.probeLimit.Store(int32(r.admission.probe))
  qualityLimit:=r.admission.quality
- if busy{qualityLimit=0}
+ if busy || r.governor.memoryRecovery>0 {qualityLimit=0}
  r.qualityLimit.Store(int32(qualityLimit))
  if d.critical||d.cpuPressure||d.memoryPressure||d.ioPressure||busy{r.cancelQuality()}
  if d.critical{r.cancelCritical()}

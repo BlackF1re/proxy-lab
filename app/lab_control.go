@@ -63,16 +63,18 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		c.Data(200, "text/html; charset=utf-8", b)
 	})
-	router.GET("/admin/lab-vps.js", func(c *gin.Context) {
-		b, e := configFS.ReadFile("static/lab-vps.js")
-		if e != nil {
-			c.Status(500)
-			return
-		}
-		c.Header("Cache-Control", "no-cache")
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Data(200, "text/javascript; charset=utf-8", b)
-	})
+	for _, script := range []string{"lab-vps.js", "lab-view.js"} {
+		router.GET("/admin/"+script, func(c *gin.Context) {
+			b, e := configFS.ReadFile("static/" + script)
+			if e != nil {
+				c.Status(500)
+				return
+			}
+			c.Header("Cache-Control", "no-cache")
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Data(200, "text/javascript; charset=utf-8", b)
+		})
+	}
 	api.GET("/lab/settings", app.getLabSettings)
 	api.POST("/lab/settings", app.putLabSettings)
 	api.GET("/lab/stats", app.getLabStats)
@@ -540,30 +542,59 @@ func (app *App) getLabNodeHistory(c *gin.Context) {
 	c.JSON(200, h)
 }
 
+var reportStreaming atomic.Bool
+
 func (app *App) downloadLabReport(c *gin.Context) {
-	id:=c.Query("run")
-	if !safeLabRun(id) {c.Status(http.StatusBadRequest);return}
-	dir:=filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),id)
-	if _,ok:=readLabJSON(filepath.Join(dir,"status.json"));!ok {c.Status(http.StatusNotFound);return}
-	names:=[]string{"status.json","quality-status.json","sources.csv","quality-sources.csv","nodes.csv","quality.csv","memberships.csv"}
-	var files []string
-	var total int64
-	for _,name:=range names {
-		info,e:=os.Lstat(filepath.Join(dir,name))
-		if os.IsNotExist(e){continue}
-		if e!=nil || !info.Mode().IsRegular(){c.Status(http.StatusInternalServerError);return}
-		total+=info.Size();files=append(files,name)
+	id := c.Query("run")
+	if !safeLabRun(id) {
+		c.Status(http.StatusBadRequest)
+		return
 	}
-	if total>128<<20 {c.JSON(413,gin.H{"error":uiMessage(c,"Report too large; copy files locally","Отчёт слишком большой; скопируй файлы с диска")});return}
-	c.Header("Cache-Control","no-store")
-	c.Header("Content-Type","application/zip")
-	c.Header("Content-Disposition","attachment; filename=\""+id+".zip\"")
-	w:=zip.NewWriter(c.Writer)
-	defer w.Close()
-	for _,name:=range files {
-		f,e:=os.Open(filepath.Join(dir,name));if e!=nil{return}
-		entry,e:=w.Create(name)
-		if e==nil {_,e=io.Copy(entry,f)}
-		f.Close();if e!=nil{return}
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), id)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if !reportStreaming.CompareAndSwap(false, true) {
+		c.Header("Retry-After", "5")
+		c.JSON(429, gin.H{"error": uiMessage(c, "Report download in progress", "Уже идёт скачивание отчёта")})
+		return
+	}
+	defer reportStreaming.Store(false)
+	names := []string{"status.json", "quality-status.json", "sources.csv", "quality-sources.csv", "nodes.csv", "quality.csv", "memberships.csv"}
+	var files []*os.File
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) && name != "status.json" {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		files = append(files, f)
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", "attachment; filename="+strconv.Quote(id+".zip"))
+	w := zip.NewWriter(c.Writer)
+	for _, f := range files {
+		entry, err := w.Create(filepath.Base(f.Name()))
+		if err == nil {
+			_, err = io.Copy(entry, f)
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if err := w.Close(); err != nil {
+		panic(http.ErrAbortHandler)
 	}
 }

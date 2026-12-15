@@ -171,11 +171,17 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(live.alive_done,3);assert.equal(live.alive_pass,0);assert.equal(live.exported,0);
   await page.locator("#stages .flow-step").first().waitFor();
   const run=(await api("lab/stats")).runs[0];
+  await page.waitForFunction(() => /\d+:\d{2}:\d{2}/.test(document.querySelector("#rate").textContent) && !document.querySelector("#start").disabled);
+  const largeReport = path.join(dir, "reports", run.id, "memberships.csv");
+  fs.writeFileSync(largeReport, "");
+  fs.truncateSync(largeReport, 129 * 1024 * 1024);
   const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
   assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0,2).toString(),"PK");
   const unauthorized=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id));assert.equal(unauthorized.status,401);
   const db=await api("lab/database");assert.equal(db.known,3);assert.equal(db.observations,3);
   await page.locator('[data-tab="nodes"]').click();
+  assert.equal(await page.locator("#nodeFilter").inputValue(), "all");
+  await page.locator("#nodeFilter").selectOption("quality");
   await page.locator("#nodeFilter").selectOption("all");
   await page.locator("#nodeLoad").click();
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();

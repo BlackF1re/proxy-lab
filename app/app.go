@@ -253,6 +253,11 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 	}()
 	if check.CatalogEngineEnabled() && os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {
 		err:=check.RunLabCatalog(ctx,save.SaveLabQuality)
+		outcome := uint64(3)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			outcome = 2
+		}
+		check.FinishLabProgress(0, outcome)
 		if err!=nil && !errors.Is(err,context.Canceled){
 			message:=err.Error()
 			if len(message)>500{message=message[:500]}

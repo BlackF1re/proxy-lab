@@ -153,9 +153,11 @@ func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum f
 
 // Established nodes require two independent failed availability checks.
 // The first suspicion does not renew evidence, add a failed rolling sample,
-// or change publication eligibility. Unknown nodes use the normal backoff.
-func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now time.Time)(bool,error){
- if j.class!=catalogAlive{return false,nil}
+// or change publication eligibility. Retry transient first-contact failures
+// with the longer suspicion timeout before applying cold-node backoff.
+func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now time.Time,reason string)(bool,error){
+ transient:=reason=="timeout"||reason=="connection_reset"||reason=="eof"||reason=="dns"
+ if j.class!=catalogAlive && !(j.class==catalogNew && transient){return false,nil}
  return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
  var err error
  if err=c.checkLock(ctx,tx);err!=nil{return false,err}

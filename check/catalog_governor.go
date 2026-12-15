@@ -26,6 +26,7 @@ type routerDecision struct {
 
 type routerGovernor struct {
  target, quiet int
+ memoryRecovery int
 }
 
 func catalogInitialCPU(ceiling int) int {
@@ -40,6 +41,12 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
  reserve:=max(int64(32<<20),s.total/8)
  criticalReserve:=max(int64(16<<20),s.total/16)
  hostMemory:=s.available>=0&&s.available<reserve
+ // Keep bulk transfers paused for three healthy samples after RAM pressure.
+ if hostMemory || memory>=.85 || s.memoryPSI>=2 {
+  g.memoryRecovery=3
+ } else if g.memoryRecovery>0 {
+  g.memoryRecovery--
+ }
  criticalMemory:=s.available>=0&&s.available<criticalReserve
  d:=routerDecision{
   memoryPressure:memory>=.85||hostMemory||s.memoryPSI>=2,
