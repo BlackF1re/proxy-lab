@@ -193,6 +193,29 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();
   await page.locator("#nodeRows th").first().click();
   await page.locator('#nodeRows th[aria-sort="ascending"]').waitFor();
+  // A transient SQL/API failure during the final refresh must not mark the
+  // stale page as fresh or postpone the retry for the idle 60-second interval.
+  await page.waitForFunction(() => !nodesPending);
+  const nodeRoute = /\/api\/lab\/nodes\?/;
+  let nodeRefreshRequests = 0;
+  await page.route(nodeRoute, async route => {
+    if (++nodeRefreshRequests === 1) {
+      await route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"temporary database failure"})});
+    } else {
+      await route.continue();
+    }
+  });
+  await page.evaluate(() => refreshVisibleNodes(true));
+  await waitFor(() => nodeRefreshRequests >= 2, 25000);
+  await page.waitForFunction(() => !nodesPending && nodeAppliedGeneration === nodeRefreshGeneration);
+  await page.unroute(nodeRoute);
+  const duration = await page.evaluate(() => {
+    renderDuration({checking:false,live:{started:2000,finished:0},runs:[{status:{started:"2020-01-01T00:00:00Z",finished:"2020-01-01T00:01:05Z"}}]});
+    const text = document.querySelector("#rate").textContent;
+    renderDuration(stats);
+    return text;
+  });
+  assert.match(duration,/00:01:05/);
 
   for(const lang of ["en","ru"]){
     await page.goto(base+"/admin/lab?lang="+lang+"#dash");

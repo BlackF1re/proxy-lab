@@ -3,13 +3,14 @@
 let nodeRequest = 0;
 let nodesPending = false;
 let nodeUpdated = 0;
-let finalRefresh = false;
+let nodeRetryAt = 0;
+let nodeRefreshGeneration = 0;
+let nodeAppliedGeneration = 0;
 
 function refreshVisibleNodes(wasChecking) {
-    if (wasChecking && !stats.checking) finalRefresh = true;
-    if (tab !== "nodes" || document.hidden || nodesPending) return;
-    if (finalRefresh || Date.now() - nodeUpdated >= (stats.checking ? 10000 : 60000)) {
-        finalRefresh = false;
+    if (wasChecking && !stats.checking) nodeRefreshGeneration++;
+    if (tab !== "nodes" || document.hidden || nodesPending || Date.now() < nodeRetryAt) return;
+    if (nodeRefreshGeneration !== nodeAppliedGeneration || Date.now() - nodeUpdated >= (stats.checking ? 10000 : 60000)) {
         loadNodes();
     }
 }
@@ -20,9 +21,12 @@ function renderDuration(snapshot) {
     const label = snapshot.checking ? (ru ? "Выполняется" : "Running") :
         (ru ? "Нет активной проверки" : "No active run");
     const previous = snapshot.runs?.[0]?.status;
-    const start = live.started || Date.parse(previous?.started) / 1000;
+    // Never pair a timestamp from the current run with an older report.
+    const completedLive = live.started > 0 && live.finished >= live.started;
+    const start = snapshot.checking || completedLive ? live.started :
+        Date.parse(previous?.started) / 1000;
     const end = snapshot.checking ? Date.now() / 1000 :
-        live.finished || Date.parse(previous?.finished) / 1000;
+        completedLive ? live.finished : Date.parse(previous?.finished) / 1000;
     let text = label;
     if (start && end >= start) {
         const seconds = Math.floor(end - start);
