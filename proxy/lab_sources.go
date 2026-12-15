@@ -146,6 +146,10 @@ type LabSourceVersion struct{
 	LastModified string
 	Spool string // private transient JSON stream; never persisted as a validator
 	Count int
+	// Private acquisition cursor, not an HTTP validator. For a pre-windowed
+	// spool the cursor refers to the original stream of allowed nodes.
+	Windowed bool
+	Offset,NextOffset int
 }
 
 type labSourceValidatorsKey struct{}
@@ -173,4 +177,10 @@ type labSourceSpoolKey struct{}
 // catalog snapshot consumer.
 func WithLabSourceSpool(ctx context.Context,base string)context.Context{
  return context.WithValue(ctx,labSourceSpoolKey{},base)
+}
+
+type LabSourceWindow struct{Offset,MaxRows,MaxBytes,NextOffset int}
+type labSourceWindowKey struct{}
+func WithLabSourceWindow(ctx context.Context,lookup func(string)(LabSourceWindow,error))context.Context{
+ return context.WithValue(ctx,labSourceWindowKey{},lookup)
 }

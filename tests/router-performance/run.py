@@ -103,6 +103,8 @@ def inject(work, binary, cpu, mem, nodes, smoke=False):
             (HERE / "guest.sh", "root/router-bench.sh", "0755"),
             (HERE / "install-bench-nic.sh", "root/install-bench-nic.sh", "0755"),
             (HERE.parent.parent / "packaging/openwrt/proxy-lab-resources", "root/proxy-lab-resources", "0755"),
+            (HERE.parent.parent / "packaging/openwrt/proxy-lab-storage", "root/proxy-lab-storage", "0755"),
+            (HERE / "storage-smoke.sh", "root/storage-smoke.sh", "0755"),
             (settings, "root/bench-settings", "0600"),
             (work / "fixture.crt", "root/fixture.crt", "0644"),
             (work / NIC_APK, "root/" + NIC_APK, "0644"),
@@ -111,6 +113,20 @@ def inject(work, binary, cpu, mem, nodes, smoke=False):
             (rc, "etc/rc.local", "0755"),
         ]:
             root("install", "-m", mode, src, mount / dest)
+        if smoke:
+            pkg = HERE.parent.parent / "packaging/openwrt"
+            root("mkdir", "-p", mount / "usr/libexec", mount / "usr/share/proxy-lab")
+            for name in ("launch", "setup", "guard", "resources", "storage", "payload"):
+                root("install", "-m", "0755", pkg / ("proxy-lab-" + name),
+                     mount / ("usr/libexec/proxy-lab-" + name))
+            for src, dest, mode in [
+                (pkg / "settings", "usr/share/proxy-lab/settings", "0644"),
+                (binary.parent / "payload.meta", "usr/share/proxy-lab/payload.meta", "0644"),
+                (binary.parent / "router-payload.gz", "root/router-payload.gz", "0644"),
+                (binary.parent / "proxy-lab-nnp", "usr/libexec/proxy-lab-nnp", "0755"),
+                (HERE / "launcher-smoke.sh", "root/launcher-smoke.sh", "0755"),
+            ]:
+                root("install", "-m", mode, src, mount / dest)
         root("sync")
     finally:
         root("umount", mount)
@@ -221,6 +237,10 @@ def smoke_failures(text, routes):
         errors.append("guest driver, parser or baseline did not finish")
     if "NETDEV WATCHDOG" in text:
         errors.append("NIC watchdog reset")
+    if "BENCH_STORAGE_SMOKE_OK" not in text:
+        errors.append("real OpenWrt storage smoke missing")
+    if "BENCH_LAUNCHER_SMOKE_OK" not in text:
+        errors.append("real OpenWrt volatile launcher smoke missing")
     for phase, rate in (("baseline-light", 1.), ("baseline-busy", 4.)):
         r = routes.get(phase, {})
         if (not r.get("udp_ok") or r.get("ping_loss", 100)>2 or

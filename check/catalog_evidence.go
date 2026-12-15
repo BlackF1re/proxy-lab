@@ -153,12 +153,13 @@ func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum f
 
 // Established nodes require two independent failed availability checks.
 // The first suspicion does not renew evidence, add a failed rolling sample,
-// or change publication eligibility. Unknown nodes use the normal backoff.
-func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now time.Time)(bool,error){
- if j.class!=catalogAlive{return false,nil}
- tx,err:=c.db.BeginTx(ctx,nil)
- if err!=nil{return false,err}
- defer tx.Rollback()
+// or change publication eligibility. Retry transient first-contact failures
+// with the longer suspicion timeout before applying cold-node backoff.
+func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now time.Time,reason string)(bool,error){
+ transient:=reason=="timeout"||reason=="connection_reset"||reason=="eof"||reason=="dns"
+ if j.class!=catalogAlive && !(j.class==catalogNew && transient){return false,nil}
+ return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
+ var err error
  if err=c.checkLock(ctx,tx);err!=nil{return false,err}
  scope:=c.jobScope()
  var checked int64
@@ -170,5 +171,6 @@ func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now ti
  n,err:=result.RowsAffected()
  if err!=nil||n!=1{return false,err}
  if _,err=tx.ExecContext(ctx,"INSERT INTO catalog_suspicions VALUES(?,?,?) ON CONFLICT(scope,config_id) DO UPDATE SET checked=excluded.checked",scope,j.id,now.Unix());err!=nil{return false,err}
- return true,tx.Commit()
+ return true,nil
+ })
 }

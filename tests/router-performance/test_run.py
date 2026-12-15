@@ -31,10 +31,12 @@ class TestPhaseMarkers(unittest.TestCase):
                 wait_marker(serial,Running(),"BENCH_PHASE light",1)
 
     def test_smoke_requires_real_network(self):
-        text="BENCH_NIC e1000\nBENCH_SMOKE_OK\nBENCH_FINISH 0\n"
+        text="BENCH_NIC e1000\nBENCH_STORAGE_SMOKE_OK\nBENCH_LAUNCHER_SMOKE_OK\nBENCH_SMOKE_OK\nBENCH_FINISH 0\n"
         routes={phase:dict(udp_ok=True,ping_loss=0,udp_loss=0,mbps=rate,p95_ms=1)
                 for phase,rate in (("baseline-light",1),("baseline-busy",4))}
         self.assertEqual(smoke_failures(text,routes),[])
+        self.assertTrue(smoke_failures(text.replace("BENCH_STORAGE_SMOKE_OK",""),routes))
+        self.assertTrue(smoke_failures(text.replace("BENCH_LAUNCHER_SMOKE_OK",""),routes))
         self.assertIn("NIC watchdog reset",smoke_failures(text+"NETDEV WATCHDOG",routes))
         routes["baseline-busy"]["mbps"]=0
         self.assertIn("baseline-busy: failed routing baseline",smoke_failures(text,routes))

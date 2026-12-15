@@ -6,11 +6,9 @@ import (
  "context"
  "encoding/json"
  "errors"
- "fmt"
  "io"
  "os"
  "regexp"
- "slices"
  "strings"
 
  "github.com/BlackF1re/proxy-lab/config"
@@ -20,11 +18,16 @@ import (
 
 var catalogURIScheme=regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 var errComplexCatalog=errors.New("requires full document parser")
+var errCatalogSpoolLimit=errors.New("catalog spool exceeds size limit")
 
 // Parse common line-based URI subscriptions and standalone block YAML lists
 // one node at a time. Complex YAML is handled by the canonical parser;
 // never infer an empty snapshot from an ambiguous document.
-func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,count int,partial,handled bool,err error){
+func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*LabSourceWindow)(path string,count int,partial,handled bool,err error){
+ var window *LabSourceWindow
+ if len(windows)>0{window=windows[0]}
+ ordinal:=0
+ if window!=nil{window.NextOffset=0;partial=window.Offset>0}
  file,e:=os.CreateTemp(dir,"nodes-")
  if e!=nil{return "",0,false,false,e}
  filename:=file.Name()
@@ -34,19 +37,37 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
   if !keep{_ = os.Remove(filename)}
  }()
  writer:=bufio.NewWriterSize(file,32<<10)
- bounded:=&catalogSpoolWriter{w:writer,limit:32<<20}
+ limit:=int64(32<<20)
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{limit=2<<20}
+ if window!=nil&&window.MaxBytes>0{limit=min(limit,int64(window.MaxBytes))}
+ bounded:=&catalogSpoolWriter{w:writer,limit:limit}
  encoder:=json.NewEncoder(bounded)
  writeNode:=func(node map[string]any,uri bool)error{
   if e:=ctx.Err();e!=nil{return e}
+  if t,ok:=node["type"].(string);!ok||strings.TrimSpace(t)==""{partial=true;return nil}
+  if !ProtocolAllowed(ctx,node){return nil}
+  NormalizeProtocol(node)
   if server,ok:=node["server"].(string);!ok||strings.TrimSpace(server)==""{partial=true;return nil}
   if uri{normalizeConvertedURI(node)}
   if !uri&&config.GlobalConfig.SubUrlsGetUA==config.DefaultSubscriptionUserAgent&&needsRealitySubscriptionVariant([]any{node}){return errComplexCatalog}
   enableEncryptedReality(node)
   if t,ok:=node["type"].(string);ok{
-   if len(config.GlobalConfig.NodeType)>0&&!slices.Contains(config.GlobalConfig.NodeType,t){return nil}
    if t=="hysteria2"||t=="hy2"{if v,ok:=node["obfs_password"];ok{node["obfs-password"]=v;delete(node,"obfs_password")}}
   }
-  if e:=encoder.Encode(node);e!=nil{return e}
+  if window!=nil{
+   pos:=ordinal;ordinal++
+   if pos<window.Offset{return nil}
+   if window.MaxRows>0&&count>=window.MaxRows{window.NextOffset=pos;return errCatalogSpoolLimit}
+   if e:=encoder.Encode(node);e!=nil{
+    if errors.Is(e,errCatalogSpoolLimit){
+     window.NextOffset=pos
+     // Oversized individual entry: advance past it rather than retrying
+     // the very same entry indefinitely.
+     if count==0{window.NextOffset=pos+1}
+    }
+    return e
+   }
+  }else if e:=encoder.Encode(node);e!=nil{return e}
   count++
   return nil
  }
@@ -61,6 +82,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
  }
  if catalogURIScheme.Match(first){
   handled=true
+ uriLoop:
   for rest:=decoded;len(rest)>0;{
    if e:=ctx.Err();e!=nil{return "",0,false,false,e}
    line,next,_:=bytes.Cut(rest,[]byte{'\n'})
@@ -70,12 +92,15 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte)(path string,
    if !catalogURIScheme.Match(line)||len(line)>256<<10{partial=true;continue}
    nodes,e:=convert.ConvertsV2Ray(line)
    if e!=nil||len(nodes)==0{partial=true;continue}
-   for _,node:=range nodes{if e:=writeNode(node,true);e!=nil{return "",0,false,false,e}}
+   for _,node:=range nodes{if e:=writeNode(node,true);e!=nil{
+    if errors.Is(e,errCatalogSpoolLimit){partial=true;break uriLoop}
+    return "",0,false,false,e
+   }}
   }
  }else{
   e:=walkCatalogYAML(ctx,data,func(node map[string]any)error{return writeNode(node,false)})
   if errors.Is(e,errComplexCatalog){return "",0,false,false,nil}
-  if e!=nil{return "",0,false,false,e}
+  if errors.Is(e,errCatalogSpoolLimit){partial=true}else if e!=nil{return "",0,false,false,e}
   handled=true
  }
  if e:=writer.Flush();e!=nil{return "",0,false,false,e}
@@ -135,6 +160,6 @@ func walkCatalogYAML(ctx context.Context,data []byte,yield func(map[string]any)e
 // Count serialized bytes without one seek syscall for every proxy.
 type catalogSpoolWriter struct{w io.Writer;size,limit int64}
 func(w *catalogSpoolWriter) Write(p []byte)(int,error){
- if int64(len(p))>w.limit-w.size{return 0,fmt.Errorf("catalog spool exceeds size limit")}
+ if int64(len(p))>w.limit-w.size{return 0,errCatalogSpoolLimit}
  n,err:=w.w.Write(p);w.size+=int64(n);return n,err
 }

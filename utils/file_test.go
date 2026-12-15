@@ -57,3 +57,15 @@ func TestWriteFileAtomic_CreatesDirAndReplaces(t *testing.T) {
 		}
 	}
 }
+
+func TestWritePreferenceUnchangedAndBounded(t *testing.T) {
+ t.Setenv("PROXY_LAB_STORAGE_MANAGED","1")
+ path:=filepath.Join(t.TempDir(),"prefs.json")
+ if err:=WritePreference(path,[]byte("original"));err!=nil{t.Fatal(err)}
+ before,err:=os.Stat(path);if err!=nil{t.Fatal(err)}
+ if err=WritePreference(path,[]byte("original"));err!=nil{t.Fatal(err)}
+ after,err:=os.Stat(path);if err!=nil{t.Fatal(err)}
+ if !os.SameFile(before,after){t.Fatal("unchanged preference was replaced")}
+ if err=WritePreference(path,make([]byte,(256<<10)+1));err==nil{t.Fatal("oversized preference accepted")}
+ data,err:=os.ReadFile(path);if err!=nil||string(data)!="original"{t.Fatal(string(data),err)}
+}

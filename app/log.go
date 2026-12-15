@@ -32,3 +32,12 @@ var GinFileLogger = &lumberjack.Logger{
 func TempLog() string {
 	return FileLogger.Filename
 }
+
+// Both logs share the bounded RAM mount on managed routers. Keep rotations
+// small enough that diagnostic output cannot consume the entire runtime.
+func init(){
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  FileLogger.MaxSize=1;FileLogger.MaxBackups=1
+  GinFileLogger.MaxSize=1;GinFileLogger.MaxBackups=1
+ }
+}

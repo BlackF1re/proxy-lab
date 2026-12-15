@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/BlackF1re/proxy-lab/check"
 
@@ -38,5 +39,15 @@ func main() {
 		}
 		return
 	}
-	application.Run()
+	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+	defer stop()
+	done:=make(chan struct{})
+	go func(){application.Run();close(done)}()
+	select{
+	case <-done:return
+	case <-ctx.Done():
+		shutdown,cancel:=context.WithTimeout(context.Background(),25*time.Second)
+		defer cancel()
+		if err:=application.Shutdown(shutdown);err!=nil{slog.Warn("Graceful shutdown deadline reached","error",err)}
+	}
 }

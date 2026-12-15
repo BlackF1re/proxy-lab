@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ var cacheDir string
 // the config dir (e.g. the Docker volume) and /sub/ never serves it; the config
 // name keeps instances that share a config dir apart.
 func SetCacheDir(configPath string) {
+	if path:=os.Getenv("PROXY_LAB_CACHE_DIR");path!=""{cacheDir=path;return}
 	if abs, err := filepath.Abs(configPath); err == nil {
 		configPath = abs
 	}
@@ -56,4 +59,18 @@ func WriteFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// Save small router preferences, not bulk subscriptions, to internal flash.
+// The comparison is bounded; ordinary desktop deployments retain their
+// existing file-size limits. The caller must pass only preference files.
+func WritePreference(path string,data []byte)error{
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&len(data)>256<<10{return fmt.Errorf("router preference exceeds 256 KiB")}
+ if st,e:=os.Stat(path);e==nil&&st.Size()==int64(len(data)){
+  if old,e:=os.ReadFile(path);e==nil&&bytes.Equal(old,data){return nil}
+ }
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+  if free:=preferenceFree(filepath.Dir(path));free>=0&&free<int64(len(data))+(1<<20){return fmt.Errorf("system configuration storage reserve would be exhausted")}
+ }
+ return WriteFileAtomic(path,data)
 }

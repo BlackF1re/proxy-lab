@@ -19,15 +19,17 @@ check_install(){
   [ "$(grep -c '^proxylab:' /etc/group)" = 1 ] || fail "duplicate group"
   [ -f /etc/config/proxy-lab ] || fail "missing UCI config"
   [ -x /etc/init.d/proxy-lab ] || fail "missing init script"
-  for f in setup launch guard nnp resources; do
+  for f in setup launch guard nnp resources storage payload; do
     [ -x "/usr/libexec/proxy-lab-$f" ] || fail "missing $f"
   done
   if /etc/init.d/proxy-lab enabled; then fail "unexpected autostart"; fi
   apk info -L proxy-lab >/dev/null
-  gzip -dc /usr/share/proxy-lab/proxy-lab.gz > /tmp/proxy-lab-smoke-bin
-  digest="$(cat /usr/share/proxy-lab/binary.sha256)"
-  printf '%s  %s\n' "$digest" /tmp/proxy-lab-smoke-bin | sha256sum -c -
-  rm /tmp/proxy-lab-smoke-bin
+  [ ! -e /usr/share/proxy-lab/proxy-lab.gz ] || fail "duplicate payload in package"
+  mkdir -p /tmp/proxy-lab-smoke
+  /usr/libexec/proxy-lab-payload /tmp/proxy-lab-smoke/proxy-lab /usr/share/proxy-lab/payload.meta "/dist/proxy-lab-$version-linux-arm64-router.gz"
+  test -x /tmp/proxy-lab-smoke/proxy-lab
+  /usr/libexec/proxy-lab-payload /tmp/proxy-lab-smoke/proxy-lab /usr/share/proxy-lab/payload.meta "/does-not-exist"
+  rm -rf /tmp/proxy-lab-smoke
 }
 check_install
 # Verify the common setup is idempotent, and upgrade never overwrites config.

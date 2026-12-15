@@ -113,7 +113,7 @@ func (s *labStore) importLegacy(dir string, now time.Time) error {
 		return e
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"legacy_nodes", "legacy_sources", "legacy_memberships", "legacy_imports"} {
+	for _, table := range []string{"legacy_nodes", "legacy_sources", "legacy_imports"} {
 		if _, e = tx.Exec("DELETE FROM "+table+" WHERE scope=?", s.scope); e != nil {
 			return e
 		}
@@ -183,17 +183,10 @@ func (s *labStore) importLegacy(dir string, now time.Time) error {
 	if len(sources) != meta.Sources {
 		return fmt.Errorf("legacy source totals mismatch")
 	}
-	m, e := tx.Prepare("INSERT INTO legacy_memberships VALUES(?,?,?)")
-	if e != nil {
-		return e
-	}
-	defer m.Close()
+	// Validate provenance without duplicating a potentially enormous CSV.
 	e = legacyCSV(dir, "memberships.csv", []string{"config_id", "source_id"}, func(r []string) error {
-		if !seen[r[0]] || !sources[r[1]] {
-			return fmt.Errorf("orphan historical membership")
-		}
-		_, err := m.Exec(s.scope, r[0], r[1])
-		return err
+		if !seen[r[0]] || !sources[r[1]] {return fmt.Errorf("orphan historical membership")}
+		return nil
 	})
 	if e != nil {
 		return e

@@ -18,7 +18,10 @@ func TestRouterGovernor(t *testing.T){
  d=g.step(75,.10,.5,.6,0,normal)
  if d.cpuTarget!=5||!d.critical{t.Fatal("critical memory",d)}
  normal.available=100<<20
- for i:=0;i<5;i++{d=g.step(75,.04,.20,.5,0,normal)}
+ for i:=0;i<5;i++{
+  d=g.step(75,.04,.20,.5,0,normal)
+  if g.memoryRecovery!=max(0,2-i){t.Fatal("memory recovery countdown",g.memoryRecovery)}
+ }
  if d.cpuTarget!=10||d.critical{t.Fatal("did not recover",d)}
  normal.networkCongested=true
  d=g.step(75,.04,.20,.5,0,normal)

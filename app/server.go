@@ -287,6 +287,7 @@ func (app *App) getConfig(c *gin.Context) {
 
 // updateConfig 更新配置文件内容
 func (app *App) updateConfig(c *gin.Context) {
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{c.Request.Body=http.MaxBytesReader(c.Writer,c.Request.Body,512<<10)}
 	var req struct {
 		Content string `json:"content"`
 	}
@@ -303,7 +304,7 @@ func (app *App) updateConfig(c *gin.Context) {
 	}
 
 	// 写入新配置
-	if err := utils.WriteFileAtomic(app.configPath, []byte(req.Content)); err != nil {
+	if err := utils.WritePreference(app.configPath, []byte(req.Content)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf(uiMessage(c,"Save configuration: %v","Ошибка сохранения конфигурации: %v"), err)})
 		return
 	}

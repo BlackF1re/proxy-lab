@@ -2,7 +2,9 @@ package check
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -14,9 +16,11 @@ import (
 	"time"
 
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 type LabControl struct {
+	Protocols           *[]string        `json:"protocols,omitempty"`
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
 	CPUPercent          int              `json:"cpu_percent"`
@@ -197,6 +201,17 @@ func ValidateLabControl(c *LabControl) error {
 		return fmt.Errorf("invalid worker limits")
 	}
 	if lowMemoryProfile() && (c.AliveWorkers>16||c.FetchWorkers>2||c.ContentWorkers>4||c.SpeedWorkers>1){return fmt.Errorf("low-memory profile: maximum workers 16/2/4/1 (availability/fetch/content/speed)")}
+	if c.Protocols!=nil{
+		seen:=map[string]bool{}
+		out:=make([]string,0,len(*c.Protocols))
+		if len(*c.Protocols)>64{return fmt.Errorf("too many protocol selections")}
+		for _,raw:=range *c.Protocols{
+			v:=proxyutils.CanonicalProtocol(raw)
+			if !proxyutils.KnownProtocol(v){return fmt.Errorf("unsupported protocol: %s",raw)}
+			if !seen[v]{out=append(out,v);seen[v]=true}
+		}
+		c.Protocols=&out
+	}
 	if c.Sources != nil {
 		if len(*c.Sources) > 20000 {
 			return fmt.Errorf("too many sources")
@@ -248,7 +263,8 @@ func ParseLabControl(data []byte) (*LabControl, error) {
 func ReadLabControl() (*LabControl, error) {
 	path := os.Getenv("SUB_CHECK_CONTROL_FILE")
 	if path != "" {
-		data, e := readQualityFile(path, 8<<20)
+		data, e := readLabControlFile(path)
+		if os.IsNotExist(e)&&strings.HasSuffix(path,".gz"){data,e=readLabControlFile(strings.TrimSuffix(path,".gz"))}
 		if e == nil {
 			return ParseLabControl(data)
 		}
@@ -299,3 +315,26 @@ func lowMemoryProfile()bool{
 // FinishLabProgress records the result only after the output saver has returned.
 // Outcome 1 = saved, 2 = failed, 3 = stopped or nothing due.
 func FinishLabProgress(count int,outcome uint64){labProgress.exported.Store(uint64(max(0,count)));labProgress.outcome.Store(outcome);labProgress.finished.Store(uint64(time.Now().Unix()))}
+
+func LabControlByteLimit()int64{
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{return 2<<20}
+ return 8<<20
+}
+func readLabControlFile(path string)([]byte,error){
+ data,e:=readQualityFile(path,LabControlByteLimit());if e!=nil{return nil,e}
+ if len(data)<2||data[0]!=0x1f||data[1]!=0x8b{return data,nil}
+ reader,e:=gzip.NewReader(bytes.NewReader(data));if e!=nil{return nil,e};defer reader.Close()
+ b,e:=io.ReadAll(io.LimitReader(reader,LabControlByteLimit()+1))
+ if e!=nil{return nil,e};if int64(len(b))>LabControlByteLimit(){return nil,fmt.Errorf("expanded settings exceed storage limit")}
+ return b,nil
+}
+// Deterministic gzip (zero mtime) avoids writing unchanged preferences.
+func EncodeLabControl(c *LabControl,path string)([]byte,error){
+ raw,e:=json.Marshal(c);if e!=nil{return nil,e}
+ if int64(len(raw))>LabControlByteLimit(){return nil,fmt.Errorf("settings exceed input budget")}
+ if !strings.HasSuffix(path,".gz"){return raw,nil}
+ var b bytes.Buffer
+ z:=gzip.NewWriter(&b)
+ if _,e=z.Write(raw);e!=nil{return nil,e};if e=z.Close();e!=nil{return nil,e}
+ return b.Bytes(),nil
+}

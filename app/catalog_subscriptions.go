@@ -11,15 +11,23 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/BlackF1re/proxy-lab/check"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 // Catalog generations carry individual expiry timestamps. Do not serve
 // legacy static files from a paused, crashed, or not-yet-initialized engine.
 func (app *App) installCatalogSubscriptions(router *gin.Engine){
 	serve:=func(c *gin.Context,profile string){
-		nodes,err:=readFreshCatalogProfile(os.Getenv("SUB_CHECK_AUDIT_DIR"),profile,time.Now().Unix())
+		nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix())
 		if err!=nil{c.JSON(503,gin.H{"error":"No valid catalog generation"});return}
 		if nodes==nil{c.Status(404);return}
+		control,err:=check.ReadLabControl()
+		if err!=nil{c.JSON(503,gin.H{"error":"Invalid protocol policy"});return}
+		ctx:=proxyutils.WithProtocolPolicy(c.Request.Context(),control.Protocols)
+		selected:=nodes[:0]
+		for _,n:=range nodes{if proxyutils.ProtocolAllowed(ctx,n){selected=append(selected,n)}}
+		nodes=selected
 		c.Header("Cache-Control","no-store")
 		c.JSON(200,gin.H{"proxies":nodes}) // JSON is valid YAML 1.2.
 	}

@@ -20,6 +20,7 @@ func readCatalog(base string,control *LabControl)(*labCatalog,error){
  db,err:=sql.Open(labSQLiteDriver,path)
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
+ if _,err=db.Exec("PRAGMA query_only=ON");err!=nil{db.Close();return nil,err}
  if _,err=db.Exec("PRAGMA busy_timeout=2000");err!=nil{db.Close();return nil,err}
  var exists int
  if err=db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='catalog_observations'").Scan(&exists);err!=nil||exists==0{db.Close();return nil,err}
@@ -46,7 +47,13 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
  now:=time.Now()
  if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
- args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now),query,query,query}
+ args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now)}
+ if query!="" {
+  condition=` AND (instr(lower(json_extract(k.config,'$.server')),lower(?))>0
+   OR instr(lower(hex(k.hash)),lower(?))>0
+   OR instr(lower(json_extract(k.config,'$.type')),lower(?))>0)`+condition
+  args=append(args,query,query,query)
+ }
  if filter=="quality"{args=append(args,now.Add(-c.probeFreshness()).Unix(),now.Add(-c.qualityFreshness()).Unix())}
  args=append(args,offset)
  orderBy:="j.probe_checked DESC"
@@ -59,7 +66,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
  LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
  LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
- WHERE j.scope=? AND `+catalogActive+` AND (instr(lower(coalesce(json_extract(k.config,'$.server'),'')),lower(?))>0 OR instr(lower(hex(k.hash)),lower(?))>0 OR instr(lower(coalesce(json_extract(k.config,'$.type'),'')),lower(?))>0)`+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
+ WHERE j.scope=? AND `+catalogActive+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
  if err!=nil{return nil,err}
  defer rows.Close()
  for rows.Next(){
@@ -79,7 +86,9 @@ func ReadCatalogNodeHistory(base string,control *LabControl,id string)(LabNodeHi
  c,err:=readCatalog(base,control)
  if err!=nil||c==nil{return out,err}
  defer c.db.Close()
- rows,err:=c.db.Query(`SELECT o.kind,o.checked,o.passed,o.reason,o.latency_ms,o.quality FROM catalog_observations o JOIN catalog_configs k ON k.id=o.config_id
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+ defer cancel()
+ rows,err:=c.db.QueryContext(ctx,`SELECT o.kind,o.checked,o.passed,o.reason,o.latency_ms,o.quality FROM catalog_observations o JOIN catalog_configs k ON k.id=o.config_id
  WHERE o.scope=? AND k.hash=? ORDER BY o.checked DESC,o.id DESC LIMIT 30`,c.jobScope(),hash)
  if err!=nil{return out,err}
  defer rows.Close()

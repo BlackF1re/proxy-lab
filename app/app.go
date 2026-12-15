@@ -37,6 +37,7 @@ type App struct {
 	labMu sync.Mutex
 	labCancel context.CancelFunc
 	labPaused atomic.Bool
+	shuttingDown atomic.Bool
 	labError atomic.Pointer[string]
 }
 
@@ -252,6 +253,11 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 	}()
 	if check.CatalogEngineEnabled() && os.Getenv("SUB_CHECK_AUDIT_DIR")!="" {
 		err:=check.RunLabCatalog(ctx,save.SaveLabQuality)
+		outcome := uint64(3)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			outcome = 2
+		}
+		check.FinishLabProgress(0, outcome)
 		if err!=nil && !errors.Is(err,context.Canceled){
 			message:=err.Error()
 			if len(message)>500{message=message[:500]}
@@ -333,4 +339,17 @@ func (app *App) checkProxies(ctx context.Context,stats *check.RoundStats) (int, 
 	utils.ExecuteCallback(len(results))
 
 	return len(results), nil
+}
+
+// Shutdown prevents new scheduled/manual work and drains the active run.
+// procd's hard timeout remains a final safeguard for a stuck device.
+func(app *App) Shutdown(ctx context.Context)error{
+ app.labMu.Lock()
+ app.shuttingDown.Store(true)
+ if app.labCancel!=nil{app.labCancel()}
+ app.labMu.Unlock()
+ ticker:=time.NewTicker(50*time.Millisecond)
+ defer ticker.Stop()
+ for app.checking.Load(){select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}}
+ return nil
 }

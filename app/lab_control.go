@@ -20,6 +20,7 @@ import (
 
 	"github.com/BlackF1re/proxy-lab/check"
 	"github.com/BlackF1re/proxy-lab/config"
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 	"github.com/BlackF1re/proxy-lab/utils"
 	"github.com/gin-gonic/gin"
 )
@@ -62,16 +63,18 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		c.Data(200, "text/html; charset=utf-8", b)
 	})
-	router.GET("/admin/lab-vps.js", func(c *gin.Context) {
-		b, e := configFS.ReadFile("static/lab-vps.js")
-		if e != nil {
-			c.Status(500)
-			return
-		}
-		c.Header("Cache-Control", "no-cache")
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Data(200, "text/javascript; charset=utf-8", b)
-	})
+	for _, script := range []string{"lab-vps.js", "lab-view.js"} {
+		router.GET("/admin/"+script, func(c *gin.Context) {
+			b, e := configFS.ReadFile("static/" + script)
+			if e != nil {
+				c.Status(500)
+				return
+			}
+			c.Header("Cache-Control", "no-cache")
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Data(200, "text/javascript; charset=utf-8", b)
+		})
+	}
 	api.GET("/lab/settings", app.getLabSettings)
 	api.POST("/lab/settings", app.putLabSettings)
 	api.GET("/lab/stats", app.getLabStats)
@@ -108,10 +111,11 @@ func (app *App) getLabSettings(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"settings": x, "catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
+	c.JSON(200, gin.H{"settings": x, "protocols_available":proxyutils.AvailableProtocols(),"protocols_effective":proxyutils.EffectiveProtocols(x.Protocols),"catalog_engine":check.CatalogEngineEnabled(),"cpu_ceiling":check.CatalogCPUCeiling(), "local_available": os.Getenv("SUB_CHECK_LOCAL_INPUT") != "", "inherited_sources": inherited, "remote_catalogs": len(config.GlobalConfig.SubUrlsRemote), "password_available": os.Getenv("SUB_CHECK_PUBLISH_PASSWORD") != ""})
 }
 func (app *App) putLabSettings(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
+	limit:=check.LabControlByteLimit()
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	data, e := io.ReadAll(c.Request.Body)
 	if e != nil {
 		c.JSON(400, gin.H{"error": uiMessage(c,"Invalid request size","Некорректный размер запроса")})
@@ -130,12 +134,13 @@ func (app *App) putLabSettings(c *gin.Context) {
 		c.JSON(400, gin.H{"error": uiMessage(c,"Proxy Lab requires save-method: local","В лаборатории нужен save-method: local")})
 		return
 	}
-	b, e := json.MarshalIndent(x, "", "  ")
+	path:=os.Getenv("SUB_CHECK_CONTROL_FILE")
+	b, e := check.EncodeLabControl(x,path)
 	if e != nil {
-		c.Status(500)
+		c.JSON(400,gin.H{"error":e.Error()})
 		return
 	}
-	if e = utils.WriteFileAtomic(os.Getenv("SUB_CHECK_CONTROL_FILE"), b); e != nil {
+	if e = utils.WritePreference(path, b); e != nil {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not save settings","Не удалось сохранить настройки")})
 		return
 	}
@@ -152,7 +157,7 @@ func readLabJSON(path string) (json.RawMessage, bool) {
 }
 func (app *App) getLabStats(c *gin.Context) {
 	base := os.Getenv("SUB_CHECK_AUDIT_DIR")
-	dirs, e := os.ReadDir(base)
+	dirs, e := os.ReadDir(check.CatalogPublicationBase(base))
 	if e != nil && !os.IsNotExist(e) {
 		c.JSON(500, gin.H{"error": uiMessage(c,"Could not read reports","Не удалось прочитать отчёты")})
 		return
@@ -163,7 +168,7 @@ func (app *App) getLabStats(c *gin.Context) {
 		if !d.IsDir() || !strings.HasPrefix(d.Name(), "run-") {
 			continue
 		}
-		p := filepath.Join(base, d.Name())
+		p := filepath.Join(check.CatalogPublicationBase(base), d.Name())
 		status, ok := readLabJSON(filepath.Join(p, "status.json"))
 		if !ok {
 			continue
@@ -202,7 +207,7 @@ func (app *App) getLabStats(c *gin.Context) {
 			live["exported"] = quality.Exported
 		}
 	}
-	catalog,_:=readLabJSON(filepath.Join(base,"catalog-status.json"))
+	catalog,_:=readLabJSON(check.CatalogStatusPath(base))
 	if !check.CatalogEngineEnabled(){catalog=nil}
 	c.JSON(200, gin.H{"checking": app.checking.Load(), "live": live, "runs": runs, "next_run": next, "state":state,"state_detail":detail,"paused":app.labPaused.Load(),"catalog":catalog,"catalog_engine":check.CatalogEngineEnabled()})
 }
@@ -321,7 +326,7 @@ func (app *App) getLabSources(c *gin.Context) {
 		c.Status(400)
 		return
 	}
-	dir := filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"), id)
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), id)
 	rows, e := readLabCSV(filepath.Join(dir, "sources.csv"))
 	if e != nil || len(rows) == 0 || len(rows[0]) < 12 {
 		c.JSON(404, gin.H{"error": uiMessage(c,"Source report unavailable","Отчёт источников недоступен")})
@@ -394,7 +399,8 @@ var labFinished atomic.Int64
 func (app *App) startLabCheck(manual bool) bool {
 	app.labMu.Lock()
 	defer app.labMu.Unlock()
-	if (!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
+	if !check.StorageAvailable(){msg:="Selected storage is unavailable; reconnect and restart service";app.labError.Store(&msg);return false}
+	if app.shuttingDown.Load()||(!manual && app.labPaused.Load()) || !app.checking.CompareAndSwap(false,true) {return false}
 	if manual {
 		app.labPaused.Store(false)
 		if path := labPauseFile(); path != "" {
@@ -468,8 +474,18 @@ func (app *App) runLab() {
 		case <-app.checkChan:
 			app.startLabCheck(true)
 		case <-ticker.C:
+			if !check.StorageAvailable(){
+				app.labMu.Lock()
+				if app.labCancel!=nil{app.labCancel()}
+				app.labMu.Unlock()
+				msg:="Selected storage is unavailable; reconnect and restart service"
+				app.labError.Store(&msg)
+				labNext.Store(0)
+				continue
+			}
+			if app.labPaused.Load()||app.checking.Load()||app.shuttingDown.Load(){labNext.Store(0);continue}
 			c,e:=check.ReadLabControl()
-			if e!=nil || !c.Continuous || app.labPaused.Load() || app.checking.Load() {
+			if e!=nil || !c.Continuous {
 				labNext.Store(0)
 				continue
 			}
@@ -526,30 +542,59 @@ func (app *App) getLabNodeHistory(c *gin.Context) {
 	c.JSON(200, h)
 }
 
+var reportStreaming atomic.Bool
+
 func (app *App) downloadLabReport(c *gin.Context) {
-	id:=c.Query("run")
-	if !safeLabRun(id) {c.Status(http.StatusBadRequest);return}
-	dir:=filepath.Join(os.Getenv("SUB_CHECK_AUDIT_DIR"),id)
-	if _,ok:=readLabJSON(filepath.Join(dir,"status.json"));!ok {c.Status(http.StatusNotFound);return}
-	names:=[]string{"status.json","quality-status.json","sources.csv","quality-sources.csv","nodes.csv","quality.csv","memberships.csv"}
-	var files []string
-	var total int64
-	for _,name:=range names {
-		info,e:=os.Lstat(filepath.Join(dir,name))
-		if os.IsNotExist(e){continue}
-		if e!=nil || !info.Mode().IsRegular(){c.Status(http.StatusInternalServerError);return}
-		total+=info.Size();files=append(files,name)
+	id := c.Query("run")
+	if !safeLabRun(id) {
+		c.Status(http.StatusBadRequest)
+		return
 	}
-	if total>128<<20 {c.JSON(413,gin.H{"error":uiMessage(c,"Report too large; copy files locally","Отчёт слишком большой; скопируй файлы с диска")});return}
-	c.Header("Cache-Control","no-store")
-	c.Header("Content-Type","application/zip")
-	c.Header("Content-Disposition","attachment; filename=\""+id+".zip\"")
-	w:=zip.NewWriter(c.Writer)
-	defer w.Close()
-	for _,name:=range files {
-		f,e:=os.Open(filepath.Join(dir,name));if e!=nil{return}
-		entry,e:=w.Create(name)
-		if e==nil {_,e=io.Copy(entry,f)}
-		f.Close();if e!=nil{return}
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), id)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if !reportStreaming.CompareAndSwap(false, true) {
+		c.Header("Retry-After", "5")
+		c.JSON(429, gin.H{"error": uiMessage(c, "Report download in progress", "Уже идёт скачивание отчёта")})
+		return
+	}
+	defer reportStreaming.Store(false)
+	names := []string{"status.json", "quality-status.json", "sources.csv", "quality-sources.csv", "nodes.csv", "quality.csv", "memberships.csv"}
+	var files []*os.File
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) && name != "status.json" {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		files = append(files, f)
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", "attachment; filename="+strconv.Quote(id+".zip"))
+	w := zip.NewWriter(c.Writer)
+	for _, f := range files {
+		entry, err := w.Create(filepath.Base(f.Name()))
+		if err == nil {
+			_, err = io.Copy(entry, f)
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if err := w.Close(); err != nil {
+		panic(http.ErrAbortHandler)
 	}
 }

@@ -2,6 +2,7 @@ package check
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/gob"
@@ -97,8 +98,13 @@ func FinishLabCheckpoint(dir string) error {
 		return err
 	}
 	defer db.Close()
-	if _, err = db.Exec("DELETE FROM round_results WHERE run=?", p.Run); err != nil {
-		return err
+	db.SetMaxOpenConns(1)
+	if _,err=db.Exec("PRAGMA busy_timeout=5000");err!=nil{return err}
+	for{
+		if err=guardStorageWAL(context.Background(),db,filepath.Join(base,"lab.sqlite"));err!=nil{return err}
+		res,e:=db.Exec("DELETE FROM round_results WHERE rowid IN (SELECT rowid FROM round_results WHERE run=? LIMIT 1024)",p.Run)
+		if e!=nil{return e}
+		n,e:=res.RowsAffected();if e!=nil{return e};if n<1024{break}
 	}
 	if err = os.Remove(filepath.Join(base, pendingLabFile)); err != nil {
 		return err
@@ -291,8 +297,10 @@ func (a *sourceAudit) checkpointResult(id string, result Result) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.store.db.Exec("INSERT OR REPLACE INTO round_results(scope,run,id,result) VALUES(?,?,?,?)",
-		a.store.scope, a.store.run, id, body)
+	_,err=storageWrite(a.store.batch,a.store.db,context.Background(),func(tx *sql.Tx)(bool,error){
+		_,e:=tx.Exec("INSERT OR REPLACE INTO round_results(scope,run,id,result) VALUES(?,?,?,?)",a.store.scope,a.store.run,id,body)
+		return e==nil,e
+	})
 	return err
 }
 

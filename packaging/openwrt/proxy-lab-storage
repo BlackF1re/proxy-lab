@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+# Output: mode mount available_MiB reserve_MiB batch_ms
+# Only local POSIX filesystems, never network mounts or an absent mountpoint.
+requested="${1:-auto}"
+mounts="${2:-/proc/mounts}"
+fail(){ echo "proxy-lab storage: $*" >&2; exit 1; }
+valid_path(){
+ case "$1" in /*) ;; *) return 1;; esac
+ case "$1" in *[!a-zA-Z0-9/_.-]*|*/../*|*/..|*/./*|*/.|*//*) return 1;; esac
+}
+free_mib(){ df -Pk "$1" | awk 'END{if($4 ~ /^[0-9]+$/)printf "%d",$4/1024;else exit 1}'; }
+if [ "$requested" = volatile ]; then echo "volatile - 0 8 100"; exit 0; fi
+if [ "$requested" != auto ]; then valid_path "$requested" || fail "invalid mount path"; fi
+best=0
+selection=""
+while read -r dev point fs flags rest; do
+ valid_path "$point" || continue
+ case ",$flags," in *,ro,*|*,noexec,*) continue;; esac
+ case "$fs" in
+  ext4|f2fs|btrfs|xfs)
+   case "$dev" in /dev/mtd*|/dev/ubi*) continue;; /dev/*) mode=block; reserve=128; batch=150;; *) continue;; esac;;
+  ubifs|jffs2) mode=flash; reserve=64; batch=1000;;
+  *) continue;;
+ esac
+ if [ "$requested" = auto ]; then
+  case "$point" in /overlay|/|/mnt|/mnt/*|/media|/media/*) ;; *) continue;; esac
+  # Never put the hot catalog on SPI NOR automatically. Large NAND may
+  # be selected, but only with much stricter admission and write batching.
+  [ "$fs" != jffs2 ] || continue
+ else
+  [ "$point" = "$requested" ] || continue
+ fi
+ free="$(free_mib "$point")" || continue
+ case "$free" in ''|*[!0-9]*) continue;; esac
+ minfree=$((reserve+64))
+ [ "$mode" != flash ] || minfree=256
+ [ "$free" -ge "$minfree" ] || continue
+ # Prefer block storage to internal flash, then the greatest usable space.
+ score=$((free-reserve))
+ [ "$mode" != block ] || score=$((score+1073741824))
+ if [ "$score" -gt "$best" ]; then
+  best="$score"
+  selection="$mode $point $free $reserve $batch"
+ fi
+done < "$mounts"
+if [ -n "$selection" ]; then printf '%s\n' "$selection"
+elif [ "$requested" = auto ]; then echo "volatile - 0 8 100"
+else fail "requested local writable mount absent or too small: $requested"
+fi

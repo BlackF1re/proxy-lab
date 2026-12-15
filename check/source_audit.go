@@ -388,8 +388,9 @@ func (a *sourceAudit) rememberStoreError(e error) {
 func (a *sourceAudit) finish(results []Result, roundErr error) error {
 	if a.store != nil {
 		defer a.store.close()
-		if e := a.store.memberships(a.nodes, a.sources); e != nil && a.storeErr == nil {
-			a.storeErr = e
+		if a.storeErr==nil&&roundErr==nil{
+			if e:=a.store.saveSources(a.sources);e!=nil{a.storeErr=e}
+			if a.storeErr==nil{if e:=a.store.pruneRoundHistory(context.Background(),time.Now());e!=nil{a.storeErr=e}}
 		}
 	}
 	if a.storeErr != nil {

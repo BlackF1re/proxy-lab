@@ -1,48 +1,45 @@
-# OpenWrt 25.12
+# OpenWrt 25.12 storage-aware deployment (development branch)
 
-Install from the signed [BlackF1re feed](https://github.com/BlackF1re/openwrt-repo) for your architecture. Prepare persistent storage (ext4/f2fs/btrfs/xfs).
+The signed APK is a small service/launcher plus a pinned release descriptor. On first explicit service start it verifies and materializes the exact upstream router-only gzip payload. No large compressed copy is stored in overlay. The launcher can reuse a previously verified binary on persistent storage; a RAM-backed binary is fetched again after reboot. Initial download requires WAN connectivity and sufficient space for the executable and reserved working storage (streamed decompression, no archive copy). There is no unsigned fallback and no automatic formatting, extroot setup or repartitioning.
+
+## Install
+
+Use the signed [feed](https://github.com/BlackF1re/openwrt-repo). The service is not enabled automatically.
 
 ```sh
 apk update
 apk add proxy-lab
-uci set proxy-lab.main.mount='/mnt/storage'
-uci set proxy-lab.main.directory='/mnt/storage/proxy-lab'
+uci set proxy-lab.main.mount='auto'
+uci set proxy-lab.main.directory='auto'
 uci set proxy-lab.main.engine='catalog'
+uci set proxy-lab.main.catalog_max_mib='auto'
 uci commit proxy-lab
-/etc/init.d/proxy-lab enable
 /etc/init.d/proxy-lab start
 ```
 
-Open the panel through SSH forwarding:
+Open the loopback web panel through SSH forwarding (`ssh -L 18299:127.0.0.1:18299 root@ROUTER`). The API key and preferences are in `/etc/proxy-lab/config.yaml`; quality and lab policy JSON files are beside it. Only explicit settings are retained on the internal overlay. Output, cache, telemetry and catalog publication generations are bounded RAM files. New router installs default to the continuous catalog engine; legacy round mode requires persistent storage. On a reboot the catalog regenerates publications from fresh, eligible evidence. A previously published remote generation remains subject to its original expiry. Existing persistent catalog data is not deleted. On first migration the configuration is copied from the old state directory when it exists; inspect the original if switching disks.
 
-```sh
-ssh -L 18299:127.0.0.1:18299 root@ROUTER
-```
+| Layout | Auto policy |
+|---|---|
+| Local ext4/f2fs/btrfs/xfs block root, extroot or separate mounted disk under /mnt or /media | Private data directory on selected filesystem; pinned bind mount |
+| Large UBIFS | Conservative flash budget and longer batching |
+| SPI NOR/JFFS2, no eligible disk, or explicit volatile | Bounded tmpfs; persistent preferences only; catalog and binary lost on reboot |
+| Explicit mount missing/read-only/too small | Fail without falling back into overlay |
 
-Visit http://127.0.0.1:18299/admin. The API key is in `/mnt/storage/proxy-lab/state/config.yaml`. Select quality rules, continuous mode and the optional CPU ceiling (0 = automatic).
+Only mounted local POSIX filesystems are eligible. Set `mount` to an exact mountpoint to override selection; leave `directory=auto` for its private proxy-lab subdirectory. With no suitable local disk, the launcher selects volatile mode **only when there is enough RAM to hold the compact executable and a bounded catalog, after reserving resources for the router**. A small router that cannot fit even this envelope is not supported as a full checker; use a different host. Volatile mode is not persistent and cannot retain a million-config catalog.
 
-The catalog service uses a dedicated account, WAN-only IPv4 nftables isolation, nice +10, low cgroup CPU weight and a hard memory cap calculated from Linux MemTotal/MemAvailable at startup. CPU starts at 20% and adapts to measured pressure; the Go soft memory target and concurrency change at runtime. Set `memory_mib`, `cpu_ceiling` and `cpu_initial` to `auto` to enable automatic sizing. Existing numeric settings are retained as optional bounds; the memory cap is clamped to safe startup headroom. The service refuses to start if fewer than 64 MiB can safely be assigned. The [Router Performance Lab](router-performance.md) validates behavior, not a universal optimal profile. Change system limits in `/etc/config/proxy-lab` and restart the service. Upgrades and removal preserve state.
+Storage budgets are calculated from available space with a reserve; explicit numeric settings are ceilings. Active catalog growth stops before the reserve is exhausted. The database has a page ceiling, and high-frequency job writes are grouped into transactions. Storage pressure may pause discovery and probes; previously published evidence expires normally.
 
-### Upgrade from 0.1.x
+Do not switch a running service's storage. Stop first, back up data and upgrade the managed VPS publisher before enabling the catalog engine. Test sustained forwarding, RAM, disk exhaustion and unplug behavior on the physical device before enabling automatic startup. [Catalog architecture](continuous-catalog.md).
 
-The existing UCI configuration is preserved during package upgrades. Existing numeric CPU and memory settings continue to act as bounds. To explicitly opt into the automatic envelope for catalog mode:
+The router-specific payload uses upstream Mihomo's `no_tailscale,no_zerotier,no_easytier` build tags; those three mesh protocols are excluded from new source snapshots on routers. Desktop ZIPs keep the full build. The new release publishes five additional gzip payloads with the existing signed APKs and verified SHA256SUMS. The full runtime still has a minimum RAM requirement; insufficient RAM can rule out local checking.
 
-```sh
-uci set proxy-lab.main.memory_mib='auto'
-uci set proxy-lab.main.cpu_ceiling='auto'
-uci set proxy-lab.main.cpu_initial='auto'
-uci commit proxy-lab
-/etc/init.d/proxy-lab restart
-```
+The Router Storage Lab checks topology selection, payload integrity, SQLite page exhaustion and transaction coalescing; it records process write bytes and fsync/fdatasync counts for identical direct/batched workloads. The Router Performance Lab additionally checks real bounded tmpfs and bind mount behavior in OpenWrt, and runs its catalog with the write batcher enabled. A logical catalog ceiling pauses discovery earlier than the physical disk reserve; revalidation can continue while sufficient working space remains. Under catalog pressure old diagnostic observations may be deleted early. Clean SIGTERM drains active workers within the 25-second shutdown budget. Forced power loss may lose recent observations; volatile mode loses the entire catalog on reboot.
 
-Set the optional CPU ceiling in the web panel to 0 (automatic) as well. The legacy round engine remains the default; switching engines is a separate explicit decision.
+The MIPS VM smoke additionally starts the actual service in volatile mode using an offline hash-verified router payload, checks the web panel, privilege drop, no-new-privileges, and clean SIGTERM. This is not a hardware endurance test.
 
-[Catalog architecture and settings](continuous-catalog.md).
+Managed SQLite uses a 75% main-file page budget, a 55% admission watermark, capped individual source snapshots, grouped writes and an explicit WAL checkpoint watermark. An incomplete snapshot cannot remove missing members or certify them through HTTP validators. Saturation restricts new acquisitions but allows revalidating existing snapshots; small maintenance batches reclaim obsolete acquisition policies and aged confirmed failures. Detailed managed observations retain the last three per kind and configuration, while rolling eligibility samples remain in the job table. Legacy round finalization no longer writes the duplicate membership table; existing copies are not destroyed automatically. WAL watermarks are pre-transaction admission thresholds, not hard upper bounds on an active SQLite transaction. Never delete a WAL manually.
 
-> [!IMPORTANT]
-> Use a trusted package feed, keep the panel private, and upgrade the managed VPS publisher before switching engines. Stop the old service and back up the database.
+Managed preference changes use deterministic gzip in /etc/proxy-lab/lab-control.json.gz, with a 2 MiB expanded request limit and 256 KiB persistent compressed limit. Previous plain lab-control.json is read as a fallback until the first save. This reduces space and write amplification for large source lists. A bounded RAM spool may retain only a partial source snapshot; the router is not expected to hold the entire multi-million-entry collection.
 
-> [!WARNING]
-> Validate sustained operation and memory use on your router before relying on the new engine unattended.
-
-For a standalone Linux deployment, use a dedicated service/cgroup when possible. The executable lowers its Linux thread priority to nice +10 in catalog mode; systemd may additionally use `Nice=10`, `CPUWeight=10`, `IOWeight=10` and an administrator-owned memory ceiling. The application does not modify unrelated cgroups or host sysctls. Without a writable dedicated CPU quota it uses adaptive admission only; hard OOM isolation requires the service cgroup.
+Large source snapshots are consumed in rotating windows. The next offset is persisted with the partial snapshot, wraps after the tail, and never implies an authoritative deletion. This allows a bounded router to explore later parts of large sources without holding the complete source's expanded candidate list.

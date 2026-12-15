@@ -39,7 +39,7 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 | `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | auto (20% starting target) |
 | Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s per CPU (low-memory mode) |
 | `memory_mib` (OpenWrt) | Go memory limit + cgroup | auto (safe startup envelope, 64–2048 MiB) |
-| `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | 8192 |
+| `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | auto on managed OpenWrt; 8192 elsewhere |
 | `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
 | `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
 | `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
@@ -63,3 +63,8 @@ CI covers one million configurations, ten million memberships, recovery, selecti
 ## Design references
 
 [Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) · [Kubernetes probes](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/) · [Prometheus blackbox exporter](https://github.com/prometheus/blackbox_exporter) · [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) · [Mihomo](https://github.com/MetaCubeX/mihomo).
+
+## Bounded router catalogs
+Managed OpenWrt deployments limit one source transaction and retain at most three detailed observations per kind per configuration on subsequent writes. The rolling quality window is independent. Source snapshots truncated by the storage budget are partial, not authoritative; a full catalog can continue refreshing existing members and revalidating its pool. Aged confirmed failures and superseded acquisition scopes are reclaimed incrementally under pressure. This is a bounded working set, not a complete copy of the Internet's public configurations.
+
+Managed source windows persist a per-source ordinal cursor and wrap after the tail. The source may change between windows; the cursor is a best-effort exploration position, not a proof of complete snapshot coverage. Only a complete untruncated snapshot can renew its HTTP validators or remove absent members.

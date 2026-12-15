@@ -41,6 +41,7 @@ type catalogRuntime struct{
 	workerError atomic.Bool
 	memoryPressure atomic.Bool
 	diskPressure atomic.Bool
+	catalogFull atomic.Bool
 	storageBytes atomic.Int64
 	freeBytes atomic.Int64
 	storageLimit int64
@@ -135,7 +136,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 	defer r.trackProbe(index,nil)
 	for ctx.Err()==nil{
 		r.trackProbe(index,nil)
-		if index>=int(r.probeLimit.Load())||(lowMemoryProfile()&&r.speedActive.Load()&&index>=1){
+		if r.diskPressure.Load()||index>=int(r.probeLimit.Load())||(lowMemoryProfile()&&r.speedActive.Load()&&index>=1){
 			if !catalogWait(ctx,time.Second){return};continue
 		}
 		j,err:=r.catalog.claimJob(ctx,false,order[turn%len(order)],time.Now())
@@ -165,7 +166,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 			if epoch!=r.pressureEpoch.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||!r.health.availability(taskCtx,auditField(j.node["server"]))||epoch!=r.pressureEpoch.Load() {
 				r.uncertain.Add(1);cancel();r.release(j,false);continue
 			}
-			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now())
+			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now(),reason)
 			if err!=nil{cancel();r.workerFailed(err);r.release(j,false);continue}
 			if deferred{r.suspect.Add(1);cancel();continue}
 		}
@@ -195,7 +196,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 	defer r.trackQuality(index,nil)
 	for ctx.Err()==nil{
 		r.trackQuality(index,nil)
-		if index>=int(r.qualityLimit.Load()){
+		if r.diskPressure.Load()||index>=int(r.qualityLimit.Load()){
 			if !catalogWait(ctx,time.Second){return};continue
 		}
 		if !r.qualityBudget.reserve(time.Now()){
@@ -248,13 +249,13 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 		// An existing source pass is bounded by the configured fetch worker
 		// limit and byte limit. Do not launch new passes under memory pressure.
 		if r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load()||r.trafficBusy.Load()||r.diskPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
-		if time.Since(discovered)>=10*time.Minute{
+		if !r.catalogFull.Load()&&time.Since(discovered)>=10*time.Minute{
 			if err:=r.catalog.discover(ctx);err!=nil{r.sourceError.Store(true);if !catalogWait(ctx,10*time.Second){return};continue}
 			discovered=time.Now()
 		}
 		passCtx,cancel:=context.WithCancel(ctx)
 		r.trackSource(cancel)
-		n,err:=r.catalog.refreshDue(passCtx,max(4,4*r.catalog.control.FetchWorkers))
+		n,err:=r.catalog.refreshDue(passCtx,max(4,4*r.catalog.control.FetchWorkers),r.catalogFull.Load())
 		interrupted:=passCtx.Err()!=nil
 		r.trackSource(nil)
 		cancel()
@@ -265,15 +266,18 @@ func(r *catalogRuntime) sourceLoop(ctx context.Context){
 		if err!=nil{slog.Warn("Catalog source pass incomplete; committed snapshots retained")}
 		delay:=time.Second
 		if n==0{delay=30*time.Second}
-		if err!=nil{delay=5*time.Second}
+		if err!=nil{
+			delay=5*time.Second
+			if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{delay=time.Minute}
+		}
 		if !catalogWait(ctx,delay){return}
 	}
 }
 
 func(r *catalogRuntime) seedLoop(ctx context.Context){
 	for ctx.Err()==nil{
-		if r.diskPressure.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
-		n,err:=r.catalog.seedJobs(ctx,4096)
+		if r.diskPressure.Load()||r.catalogFull.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
+		n,err:=r.catalog.seedJobs(ctx,min(4096,catalogSeedBatchLimit()))
 		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
 		delay:=time.Second
 		if n==0||err!=nil{delay=10*time.Second}
@@ -292,6 +296,7 @@ type catalogGovernorSample struct{
 }
 
 func(r *catalogRuntime) adapt(){
+ r.measureStorageHeadroom()
  var m runtime.MemStats
  runtime.ReadMemStats(&m)
  limit:=debug.SetMemoryLimit(-1)
@@ -334,7 +339,7 @@ func(r *catalogRuntime) adapt(){
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  r.probeLimit.Store(int32(r.admission.probe))
  qualityLimit:=r.admission.quality
- if busy{qualityLimit=0}
+ if busy || r.governor.memoryRecovery>0 {qualityLimit=0}
  r.qualityLimit.Store(int32(qualityLimit))
  if d.critical||d.cpuPressure||d.memoryPressure||d.ioPressure||busy{r.cancelQuality()}
  if d.critical{r.cancelCritical()}
@@ -390,8 +395,8 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount=time.Now(),current
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_bytes":r.storageBytes.Load(),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
-	if err==nil{_ = utils.WriteFileAtomic(filepath.Join(r.base,"catalog-status.json"),body)}
+	body,err:=json.Marshal(map[string]any{"updated":now,"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}
 }
 
 // RunLabCatalog owns all checker workers until stopped. No legacy round
@@ -428,6 +433,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	if err!=nil||probe.Scheme!="https"||probe.Hostname()==""||probe.User!=nil{return fmt.Errorf("invalid availability URL")}
 	base:=os.Getenv("SUB_CHECK_AUDIT_DIR")
 	if base==""{return fmt.Errorf("missing catalog storage directory")}
+	if !catalogStoragePresent(){return fmt.Errorf("selected storage mount unavailable")}
 	if err:=os.MkdirAll(base,0700);err!=nil{return err}
 	store,err:=openLabStore(base,control,"catalog-engine")
 	if err!=nil{return err}
@@ -489,16 +495,17 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	var signature string
 	for {
 		now:=time.Now()
+		if !catalogStoragePresent(){return fmt.Errorf("selected storage mount disappeared; stop and reconnect")}
 		if now.Sub(lastMaintenance)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastMaintenance=now
 			if latest,err:=ReadLabControl();err==nil{
 				raw,_:=json.Marshal(latest)
 				if !bytes.Equal(settingsJSON,raw){return errCatalogReload}
 			}
-			if err:=c.maintain(ctx,now);err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
+			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
 			r.measureStorage(ctx)
 		}
-		if now.Sub(lastPublish)>=time.Minute&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
+		if now.Sub(lastPublish)>=time.Minute&&!r.diskPressure.Load()&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastPublish=now
 			next,count,err:=r.publish(ctx,saveGeneration,signature)
 			if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}else if next!=signature{
@@ -514,3 +521,11 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 		case <-ticker.C:}
 	}
 }
+
+// Telemetry is disposable; the OpenWrt launcher points it at bounded tmpfs.
+func CatalogStatusPath(base string)string{
+ if path:=os.Getenv("PROXY_LAB_STATUS_FILE");path!=""{return path}
+ return filepath.Join(base,"catalog-status.json")
+}
+func batchCommits(b *storageBatch)uint64{if b==nil{return 0};return b.commits.Load()}
+func batchOperations(b *storageBatch)uint64{if b==nil{return 0};return b.operations.Load()}

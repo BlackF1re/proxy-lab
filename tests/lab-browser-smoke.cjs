@@ -47,8 +47,11 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await new Promise((resolve, reject) => falseProxy.once("error", reject).listen(0, "127.0.0.1", resolve));
   fs.writeFileSync(path.join(dir,"input.yaml"), [
     "proxies:",
-    "  - {name: invalid, type: no-such-protocol, server: example.com, port: 443}",
-    "  - {name: direct, type: direct, server: example.net, port: 443}",
+    "  - {name: invalid-ss1, type: ss, server: example.com, port: 443, cipher: invalid-cipher, password: test}",
+    "  - {name: invalid-ss2, type: ss, server: example.net, port: 443, cipher: invalid-cipher, password: test}",
+    "  - {name: excluded, type: vless, server: excluded.example, port: 443}",
+    "  - {name: unsupported, type: no-such-protocol, server: unknown.example, port: 443}",
+    "  - {name: direct, type: direct, server: direct.example, port: 443}",
     `  - {name: false-connect, type: http, server: 127.0.0.1, port: ${falseProxy.address().port}}`,
     ""
   ].join("\n"));
@@ -118,6 +121,19 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(await page.locator("#dirtyBadge").isVisible(),false);
   await page.locator('[data-tab="rules"]').click();
   assert.equal(await page.locator("#continuous").isChecked(),false);
+  // Explicit selection must persist and affect the actual run, not just
+  // display checkboxes. The three selected fixtures exercise checkpoint
+  // recovery; the excluded, unknown and direct fixtures never enter it.
+  await page.locator("#protocolNone").click();
+  assert.equal(await page.locator("#protocolChoices input:checked").count(),0);
+  await page.locator('#protocolChoices input[value="ss"]').check();
+  await page.locator('#protocolChoices input[value="http"]').check();
+  await page.locator("#save").click();
+  await waitFor(async()=>{const a=await api("lab/settings");return JSON.stringify(a.settings.protocols)===JSON.stringify(["ss","http"])});
+  await page.locator("#notice").waitFor({state:"hidden",timeout:8000});
+  await page.reload();await page.locator("#workspace").waitFor({state:"visible"});
+  assert.equal(await page.locator("#protocolChoices input:checked").count(),2);
+  assert.equal(await page.locator('#protocolChoices input[value="vless"]').isChecked(),false);
   assert.equal(await page.locator("#targets .editor-row.draft").count(),1);
   assert.equal(await page.locator("#qualityExpert").isVisible(),false);
   assert.equal(await page.locator("#quality-min_mbps").getAttribute("step"),"any");
@@ -155,11 +171,23 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   assert.equal(live.alive_done,3);assert.equal(live.alive_pass,0);assert.equal(live.exported,0);
   await page.locator("#stages .flow-step").first().waitFor();
   const run=(await api("lab/stats")).runs[0];
+  await page.waitForFunction(() => /\d+:\d{2}:\d{2}/.test(document.querySelector("#rate").textContent) && !document.querySelector("#start").disabled);
+  const largeReport = path.join(dir, "reports", run.id, "memberships.csv");
+  fs.writeFileSync(largeReport, "");
+  fs.truncateSync(largeReport, 129 * 1024 * 1024);
   const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
   assert.equal(zip.status,200);assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0,2).toString(),"PK");
+  await page.evaluate(() => Object.defineProperty(window, "showSaveFilePicker", {value: undefined, configurable: true}));
+  const download = page.waitForEvent("download");
+  await page.locator("#downloadReport").click();
+  const archive = await download;
+  assert.equal(archive.suggestedFilename(), run.id + ".zip");
+  assert.equal(await archive.failure(), null);
   const unauthorized=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id));assert.equal(unauthorized.status,401);
   const db=await api("lab/database");assert.equal(db.known,3);assert.equal(db.observations,3);
   await page.locator('[data-tab="nodes"]').click();
+  assert.equal(await page.locator("#nodeFilter").inputValue(), "all");
+  await page.locator("#nodeFilter").selectOption("quality");
   await page.locator("#nodeFilter").selectOption("all");
   await page.locator("#nodeLoad").click();
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();

@@ -71,15 +71,20 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 
 func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[]Result)(int,error),previous string)(string,int,error){
 	now:=time.Now().UTC()
+	base:=CatalogPublicationBase(r.base)
+	if err:=os.MkdirAll(base,0700);err!=nil{return previous,0,err}
 	limit:=4096
 	if lowMemoryProfile(){limit=512}
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+		limit=min(limit,max(16,int(r.storageLimit/(256<<10))))
+	}
 	pool,err:=r.catalog.pool(ctx,now,limit)
 	if err!=nil{return previous,0,err}
 	m,results:=buildCatalogManifest(r.catalog.control.Quality,pool,now)
 	// Never wipe the previous installation solely because the new catalog
 	// has not found its first passing node. After a catalog generation exists,
 	// an empty pool is authoritative and must remove expired configurations.
-	if len(results)==0 && previous=="" && !hasCatalogGeneration(r.base){
+	if len(results)==0 && previous=="" && !hasCatalogGeneration(base){
 		return previous,0,nil
 	}
 	m.CheckedAt=0
@@ -91,7 +96,7 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	raw,err=json.Marshal(m)
 	if err!=nil{return previous,0,err}
 	if len(raw)>32<<20{return previous,0,fmt.Errorf("catalog manifest exceeds size limit")}
-	stage,err:=os.MkdirTemp(r.base,".catalog-publication-")
+	stage,err:=os.MkdirTemp(base,".catalog-publication-")
 	if err!=nil{return previous,0,err}
 	defer os.RemoveAll(stage)
 	write:=func(name string,b []byte)error{return utils.WriteFileAtomic(filepath.Join(stage,name),b)}
@@ -122,9 +127,9 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	if err!=nil{return previous,0,err}
 	token,err:=catalogToken()
 	if err!=nil{return previous,0,err}
-	dest:=filepath.Join(r.base,"run-"+now.Format("20060102-150405")+"-catalog-"+token[:8])
+	dest:=filepath.Join(base,"run-"+now.Format("20060102-150405")+"-catalog-"+token[:8])
 	if err=os.Rename(stage,dest);err!=nil{return previous,0,err}
-	pruneCatalogGenerations(r.base,3)
+	pruneCatalogGenerations(base,3)
 	return signature,count,nil
 }
 
@@ -144,4 +149,9 @@ func pruneCatalogGenerations(base string,keep int){
 	names:=catalogGenerationNames(base)
 	if len(names)<=keep{return}
 	for _,name:=range names[keep:]{_ = os.RemoveAll(filepath.Join(base,name))}
+}
+
+func CatalogPublicationBase(base string)string{
+ if CatalogEngineEnabled(){if p:=os.Getenv("PROXY_LAB_PUBLICATION_DIR");p!=""{return p}}
+ return base
 }

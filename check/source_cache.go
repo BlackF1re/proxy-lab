@@ -1,6 +1,7 @@
 package check
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -44,6 +45,7 @@ func (c *sourceCache) record(raw string,body []byte,status string,now time.Time)
 	if status!="ok" || len(body)>4<<20 {body=nil}
 	failures:=1
 	if status=="ok" {failures=0}
+	if err:=guardStorageWAL(context.Background(),c.store.db,c.store.path);err!=nil{return err}
 	tx,err:=c.store.db.Begin();if err!=nil{return err};defer tx.Rollback()
 	_,err=tx.Exec("INSERT INTO source_cache(scope,id,body,updated,failures,status) VALUES(?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET body=excluded.body,updated=excluded.updated,failures=CASE WHEN excluded.failures=0 THEN 0 ELSE source_cache.failures+1 END,status=excluded.status",c.store.scope,sourceID(raw),body,now.Unix(),failures,status)
 	if err!=nil{return err}
