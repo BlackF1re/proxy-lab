@@ -9,7 +9,7 @@ Multi-platform proxy subscription checker with a local web console. [Русск�
 3. Open http://127.0.0.1:18299/admin. The API key is printed on interactive startup or stored in `config.yaml`.
 4. Import HTTPS sources, choose quality rules and start checking.
 
-Enable the new continuous engine with `PROXY_LAB_ENGINE=catalog`. See [catalog setup](docs/continuous-catalog.md) and [OpenWrt setup](docs/openwrt.md).
+The continuous catalog engine is enabled by default. See [catalog setup](docs/continuous-catalog.md) and [OpenWrt setup](docs/openwrt.md).
 
 ## Features
 

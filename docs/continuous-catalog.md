@@ -2,12 +2,12 @@
 
 ## Start
 
-1. Enable the catalog engine: `PROXY_LAB_ENGINE=catalog` on desktop or `engine=catalog` on [OpenWrt](openwrt.md).
+1. The catalog engine is the default on desktop and [OpenWrt](openwrt.md).
 2. Select subscription input, local saving, continuous mode and quality rules. Disable full rounds and skipped probes.
 3. Leave the CPU budget at 0 (automatic) in the web panel and start. Set a nonzero ceiling only when an explicit administrative limit is needed.
 
 > [!IMPORTANT]
-> Stop the existing service, back up SQLite and upgrade the managed VPS publisher (catalog expiry support) before switching. Use one writer per data directory. The catalog engine is currently opt-in.
+> Use one writer per data directory. Select sources and quality rules, then start the catalog. The requested running state survives clean shutdown and reboot (even with volatile catalog data); an explicit stop remains persistent. The experimental round engine is not the production mode.
 
 ## Pipeline
 
@@ -68,3 +68,13 @@ CI covers one million configurations, ten million memberships, recovery, selecti
 Managed OpenWrt deployments limit one source transaction and retain at most three detailed observations per kind per configuration on subsequent writes. The rolling quality window is independent. Source snapshots truncated by the storage budget are partial, not authoritative; a full catalog can continue refreshing existing members and revalidating its pool. Aged confirmed failures and superseded acquisition scopes are reclaimed incrementally under pressure. This is a bounded working set, not a complete copy of the Internet's public configurations.
 
 Managed source windows persist a per-source ordinal cursor and wrap after the tail. The source may change between windows; the cursor is a best-effort exploration position, not a proof of complete snapshot coverage. Only a complete untruncated snapshot can renew its HTTP validators or remove absent members.
+
+## Publication
+
+Local network sharing is optional in **Subscriptions and publishing**. It opens a separate subscription-only listener (default TCP 18300). The admin panel remains on loopback. It accepts actual socket peers in RFC1918, IPv6 ULA, loopback and 100.64.0.0/10, and requires a randomly generated independent URL token. Copy the Global, Preferred or custom profile URL displayed for the reachable LAN or private VPN address. Routed downstream networks work when routing and firewall policy allow it. No WAN port forwarding is needed or configured. HTTP is unencrypted; use a trusted LAN or encrypted private VPN. Disabling and re-enabling sharing revokes old URLs.
+
+Managed VPS deployment and attachment enable automatic publication. Freshness is based on the original observations, not download time. A subscription is a snapshot; clients must refresh it to receive changes.
+
+The catalog retains bounded publication generations and per-node evidence in SQLite. Large diagnostic round CSVs (nodes, memberships and detailed quality) are disabled by default; select the explicit diagnostics checkbox only when using experimental round mode. Aggregate source and quality reports remain available in round mode.
+
+Desktop catalog storage is also bounded by `PROXY_LAB_CATALOG_MAX_MIB` (default 8192 MiB); the main-file ceiling is 75% and the used-page discovery watermark is 55%. At saturation, aged failures and retired acquisition scopes are reclaimed incrementally. Desktop source commits have larger rotating windows than routers. Publication staging directories abandoned by a crashed process are removed under the engine lock. Successful VPS delivery progress is a volatile hint; retrying an identical manifest after a restart is idempotent. Publisher credentials and preferences remain persistent, not a constantly rewritten delivery cursor.

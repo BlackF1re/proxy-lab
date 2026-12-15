@@ -95,7 +95,7 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)e
 	// very old confirmed failures in small increments. Never evict a fresh,
 	// eligible or leased configuration. Managed devices retain a bounded
 	// rolling working set instead of filling permanently with dead nodes.
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"&&len(compact)>0&&compact[0]{
+	if len(compact)>0&&compact[0]{
 		if err:=c.reclaimManagedCatalog(ctx,tx,stamp);err!=nil{return err}
 	}
 	// Retain previous policy state for rollback for 30 days, then drop it
@@ -117,7 +117,6 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)e
 // Used pages, not file length: SQLite can reuse freelist pages. Keep
 // substantial headroom below max_page_count for updates and indexes.
 func catalogAtCapacity(ctx context.Context,tx *sql.Tx)(bool,error){
- if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return false,nil}
  var pages,free,size int64
  for _,q:=range []struct{d *int64;s string}{{&pages,"PRAGMA page_count"},{&free,"PRAGMA freelist_count"},{&size,"PRAGMA page_size"}}{
   if e:=tx.QueryRowContext(ctx,q.s).Scan(q.d);e!=nil{return false,e}
@@ -143,8 +142,7 @@ func(r *catalogRuntime) measureStorage(ctx context.Context){
 	used:=(pages-free)*size
 	// Stop acquisition early, but keep revalidating the existing catalog
 	// while actual filesystem reserve remains intact.
-	threshold:=r.storageLimit*8/10
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{threshold=r.storageLimit*55/100}
+	threshold:=r.storageLimit*55/100
 	r.catalogFull.Store(used>=threshold)
 	if st,err:=os.Stat(filepath.Join(r.base,"lab.sqlite-wal"));err==nil{used+=st.Size()}
 	r.storageBytes.Store(used)

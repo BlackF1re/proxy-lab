@@ -54,6 +54,10 @@ type vpsCatalog struct {
 	} `json:"profiles"`
 }
 
+// A successful delivery is an in-memory hint, not a durable source of truth.
+// Replaying the same manifest after reboot is safe at the publisher.
+type vpsDeliveryState struct {origin,upload,run string; checked time.Time}
+
 var vpsMu sync.Mutex
 var vpsPublicationError atomic.Pointer[string]
 
@@ -75,15 +79,20 @@ func (app *App) readVPS() (vpsConfig, error) {
 		return cfg, err
 	}
 	err = json.Unmarshal(b, &cfg)
+	if check.CatalogEngineEnabled(){
+		cfg.LastRun=""
+		if cfg.Origin==app.vpsDelivery.origin&&cfg.Upload==app.vpsDelivery.upload{cfg.LastRun=app.vpsDelivery.run}
+	}
 	return cfg, err
 }
 
 func (app *App) saveVPS(cfg vpsConfig) error {
+	if check.CatalogEngineEnabled(){cfg.LastRun=""}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
-	return utils.WriteFileAtomic(app.vpsPath(), b)
+	return utils.WritePreference(app.vpsPath(), b)
 }
 
 func randomVPSValue(n int) (string, error) {
@@ -310,6 +319,7 @@ func (app *App) changeVPS(c *gin.Context) {
 		err = os.Remove(app.vpsPath())
 	case "install":
 		cfg.Ready = true
+		cfg.Auto = true
 		err = app.saveVPS(cfg)
 	}
 	if err != nil {
@@ -348,7 +358,7 @@ func (app *App) attachVPS(c *gin.Context) {
 		vpsError(c, 400, errors.New("HTTPS origin and separate administration and upload tokens are required"))
 		return
 	}
-	cfg = vpsConfig{Origin: strings.TrimRight(req.Origin, "/"), Admin: req.Admin, Upload: req.Upload, Ready: true}
+	cfg = vpsConfig{Origin: strings.TrimRight(req.Origin, "/"), Admin: req.Admin, Upload: req.Upload, Ready: true, Auto:true}
 	if _, err = readVPSCatalog(c.Request.Context(), cfg); err != nil {
 		vpsError(c, 502, err)
 		return
@@ -375,6 +385,7 @@ func (app *App) setVPSAuto(c *gin.Context) {
 		return
 	}
 	cfg.Auto = req.Auto
+	if req.Auto {app.vpsDelivery=vpsDeliveryState{}}
 	if err = app.saveVPS(cfg); err != nil {
 		vpsError(c, 500, errors.New("cannot save auto-publishing setting"))
 		return
@@ -481,6 +492,10 @@ func (app *App) deliverVPS(ctx context.Context, cfg vpsConfig, run string, body 
 	if _, err = vpsRequest(ctx, cfg, http.MethodPut, "/manage/publication", cfg.Upload, body, catalog.Revision); err != nil {
 		return err
 	}
+	if check.CatalogEngineEnabled(){
+		app.vpsDelivery=vpsDeliveryState{origin:cfg.Origin,upload:cfg.Upload,run:run,checked:time.Now()}
+		return nil
+	}
 	cfg.LastRun = run
 	return app.saveVPS(cfg)
 }
@@ -547,7 +562,7 @@ func (app *App) publishNewestVPSRun() {
 		}
 		if check.CatalogEngineEnabled() && !strings.Contains(run,"-catalog-"){continue}
 		if !check.CatalogEngineEnabled() && strings.Contains(run,"-catalog-"){continue}
-		if run <= cfg.LastRun {
+		if run < cfg.LastRun || (run==cfg.LastRun && (!check.CatalogEngineEnabled() || time.Since(app.vpsDelivery.checked)<10*time.Minute)) {
 			break
 		}
 		if _, err := os.Stat(filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run, "status.json")); err != nil {

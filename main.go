@@ -16,6 +16,9 @@ import (
 )
 
 func main() {
+	// Production defaults to continuous catalog on every platform. Explicit
+	// round mode remains available for controlled diagnostic experiments.
+	if os.Getenv("PROXY_LAB_ENGINE")=="" && os.Getenv("SUB_CHECK_LOCAL_INPUT")=="" { _=os.Setenv("PROXY_LAB_ENGINE","catalog") }
 	if check.CatalogEngineEnabled(){check.ApplyCatalogBackgroundPriority()}
 	catalogImport := flag.Bool("catalog-import", false, "Refresh the experimental persistent source catalog once, without probing nodes or publishing")
 	application := app.New(fmt.Sprintf("%s-%s", Version, CurrentCommit))

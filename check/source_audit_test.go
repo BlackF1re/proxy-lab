@@ -52,3 +52,20 @@ func TestSourceAuditSharedAndExclusive(t *testing.T) {
 		}
 	}
 }
+
+func TestRoundDiagnosticsOptIn(t *testing.T){
+ for _,enabled:=range []bool{false,true}{
+  t.Run(map[bool]string{false:"default",true:"enabled"}[enabled],func(t *testing.T){
+   a,err:=newSourceAudit(t.TempDir());if err!=nil{t.Fatal(err)}
+   a.control.Diagnostics=enabled
+   a.source("https://example.org/a","ok",1)
+   p:=map[string]any{"server":"example.org","port":443,"type":"ss","sub_url":"https://example.org/a"}
+   a.add(p);a.probe(p,"timeout")
+   if err:=a.finish(nil,nil);err!=nil{t.Fatal(err)}
+   for _,name:=range []string{"nodes.csv","memberships.csv"}{
+    _,err:=os.Stat(filepath.Join(a.dir,name));if enabled&&err!=nil||!enabled&&!os.IsNotExist(err){t.Fatalf("%s enabled=%v err=%v",name,enabled,err)}
+   }
+   for _,name:=range []string{"status.json","sources.csv"}{if _,err:=os.Stat(filepath.Join(a.dir,name));err!=nil{t.Fatal(err)}}
+  })
+ }
+}

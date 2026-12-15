@@ -39,6 +39,8 @@ type App struct {
 	labPaused atomic.Bool
 	shuttingDown atomic.Bool
 	labError atomic.Pointer[string]
+	localShare localShareState
+	vpsDelivery vpsDeliveryState
 }
 
 // New 创建新的应用实例
@@ -244,7 +246,7 @@ func (app *App) runClaimedCheck(ctx context.Context) {
 		if app.labCancel!=nil {app.labCancel();app.labCancel=nil}
 		if os.Getenv("SUB_CHECK_AUDIT_DIR") != "" {labFinished.Store(time.Now().Unix())}
 		if app.labPaused.Load() { saveLabPause() }
-		if path := labRunInFlightFile(); path != "" {
+		if path := labRunInFlightFile(); path != "" && (!check.CatalogEngineEnabled() || app.labPaused.Load()) {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				slog.Warn("Could not clear active checker run", "error", err)
 			}
@@ -348,6 +350,7 @@ func(app *App) Shutdown(ctx context.Context)error{
  app.shuttingDown.Store(true)
  if app.labCancel!=nil{app.labCancel()}
  app.labMu.Unlock()
+ app.stopLocalSharing()
  ticker:=time.NewTicker(50*time.Millisecond)
  defer ticker.Stop()
  for app.checking.Load(){select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}}

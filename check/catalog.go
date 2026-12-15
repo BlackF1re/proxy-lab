@@ -399,7 +399,7 @@ func(catalog *labCatalog) fetch(ctx context.Context,override *[]string)error{
 	ctx = proxyutils.WithLabSourceTransport(ctx,control.AllowHTTPSource)
 	ctx = proxyutils.WithLabFetchWorkers(ctx,control.FetchWorkers)
 	if lowMemoryProfile()||os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{ctx=proxyutils.WithLabSourceSpool(ctx,catalogSpoolDirectory(os.Getenv("SUB_CHECK_AUDIT_DIR")))}
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
+	{
 		ctx=proxyutils.WithLabSourceWindow(ctx,func(url string)(proxyutils.LabSourceWindow,error){
 			rows,bytes:=catalogSnapshotBudget()
 			w:=proxyutils.LabSourceWindow{MaxRows:rows,MaxBytes:bytes}
@@ -540,10 +540,10 @@ func cleanCatalogSpools(base string){
  }
 }
 
-// Deliberately bounded per-source snapshot on constrained devices.
-// Desktop catalogs retain full source snapshots.
+// Bound source transactions on both desktop and router. Oversized snapshots
+// retain their members and advance a rotating ordinal cursor.
 func catalogSnapshotBudget()(int,int){
- if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return 0,0}
+ if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return 16384,8<<20}
  limit,e:=catalogStorageLimit();if e!=nil{return 128,64<<10}
  return int(min(int64(2048),max(int64(128),limit/(64<<10)))),int(min(int64(1<<20),max(int64(64<<10),limit/32)))
 }

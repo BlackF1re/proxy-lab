@@ -29,7 +29,7 @@ const falseProxy = net.createServer(socket => {
     socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nportal"));
   });
 });
-const env={...process.env,SUB_CHECK_AUDIT_DIR:path.join(dir,"reports"),SUB_CHECK_LOCAL_INPUT:path.join(dir,"input.yaml"),SUB_CHECK_CONTROL_FILE:path.join(dir,"lab-control.json"),SUB_CHECK_TRUST_PRIVATE_NETWORK:"1"};
+const env={...process.env,PROXY_LAB_ENGINE:"round",SUB_CHECK_AUDIT_DIR:path.join(dir,"reports"),SUB_CHECK_LOCAL_INPUT:path.join(dir,"input.yaml"),SUB_CHECK_CONTROL_FILE:path.join(dir,"lab-control.json"),SUB_CHECK_TRUST_PRIVATE_NETWORK:"1"};
 delete env.SUB_CHECK_QUALITY_FILE; delete env.SUB_CHECK_HISTORY_DIR;
 let log="";
 function launch(){
@@ -173,6 +173,8 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   const run=(await api("lab/stats")).runs[0];
   await page.waitForFunction(() => /\d+:\d{2}:\d{2}/.test(document.querySelector("#rate").textContent) && !document.querySelector("#start").disabled);
   const largeReport = path.join(dir, "reports", run.id, "memberships.csv");
+  assert.ok(!fs.existsSync(largeReport),"detailed memberships report must be opt-in");
+  assert.ok(!fs.existsSync(path.join(dir,"reports",run.id,"nodes.csv")),"detailed nodes report must be opt-in");
   fs.writeFileSync(largeReport, "");
   fs.truncateSync(largeReport, 129 * 1024 * 1024);
   const zip=await fetch(base+"/api/lab/report?run="+encodeURIComponent(run.id),{headers:{"X-API-Key":key}});
@@ -193,6 +195,29 @@ async function api(route){const r=await fetch(base+"/api/"+route,{headers:{"X-AP
   await page.locator("#nodeRows").getByText("example.com",{exact:false}).waitFor();
   await page.locator("#nodeRows th").first().click();
   await page.locator('#nodeRows th[aria-sort="ascending"]').waitFor();
+  // A transient SQL/API failure during the final refresh must not mark the
+  // stale page as fresh or postpone the retry for the idle 60-second interval.
+  await page.waitForFunction(() => !nodesPending);
+  const nodeRoute = /\/api\/lab\/nodes\?/;
+  let nodeRefreshRequests = 0;
+  await page.route(nodeRoute, async route => {
+    if (++nodeRefreshRequests === 1) {
+      await route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"temporary database failure"})});
+    } else {
+      await route.continue();
+    }
+  });
+  await page.evaluate(() => refreshVisibleNodes(true));
+  await waitFor(() => nodeRefreshRequests >= 2, 25000);
+  await page.waitForFunction(() => !nodesPending && nodeAppliedGeneration === nodeRefreshGeneration);
+  await page.unroute(nodeRoute);
+  const duration = await page.evaluate(() => {
+    renderDuration({checking:false,live:{started:2000,finished:0},runs:[{status:{started:"2020-01-01T00:00:00Z",finished:"2020-01-01T00:01:05Z"}}]});
+    const text = document.querySelector("#rate").textContent;
+    renderDuration(stats);
+    return text;
+  });
+  assert.match(duration,/00:01:05/);
 
   for(const lang of ["en","ru"]){
     await page.goto(base+"/admin/lab?lang="+lang+"#dash");
