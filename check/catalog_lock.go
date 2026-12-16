@@ -119,7 +119,7 @@ func execDeleteLock(db *sql.DB, token string) error {
 
 func (c *labCatalog) checkLock(ctx context.Context, tx *sql.Tx) error {
 	if !catalogStoragePresent() {
-		return fmt.Erroorf("selected storage mount unavailable")
+		return fmt.Errorf("selected storage mount unavailable")
 	}
 	if c.lockToken == "" {
 		return nil // Isolated storage tests.
