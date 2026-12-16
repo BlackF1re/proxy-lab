@@ -1,7 +1,6 @@
 package check
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,13 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"sort"
 	"time"
 
 	"gopkg.in/yaml.v3"
 	"github.com/BlackF1re/proxy-lab/config"
-	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
 const (
