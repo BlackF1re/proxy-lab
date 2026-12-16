@@ -1,0 +1,82 @@
+package check
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, now time.Time) (*catalogJob, error) {
+	token, err := catalogToken()
+	if err != nil {
+		return nil, err
+	}
+	return storageWrite(c.batch, c.db, ctx, func(tx *sql.Tx) (*catalogJob, error) {
+		var err error
+		if err := c.checkLock(ctx, tx); err != nil {
+			return nil, err
+		}
+		scope := c.jobScope()
+		j := &catalogJob{token: token}
+		var raw []byte
+		var name string
+		var ms, hintMS int64
+		classes := []int{preferred, catalogNew, catalogAlive, catalogFailed}
+		if quality {
+			classes = []int{preferred, 1 - preferred}
+		}
+		due, until, lease := "next_probe", "probe_until", "probe_lease"
+		extra := ""
+		if quality {
+			due, until, lease = "next_quality", "quality_until", "quality_lease"
+			extra = " AND j.probe_checked>=? AND j.eligible=?"
+		}
+		found := false
+		for _, class := range classes {
+			args := []any{scope, class, now.Unix(), now.Unix(), c.scope, c.sourceCutoff(now)}
+			if quality {
+				args[1] = catalogAlive
+				args = append(args, now.Add(-c.probeFreshness()).Unix(), class)
+			}
+			query := `SELECT j.config_id,j.class,j.latency_ms,k.config,j.failures,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),susp.config_id IS NOT NULL,
+			coalesce((SELECT m.name FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=j_scope.scope ORDER BY m.source_id LIMIT 1),'')
+			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			LEFT JOIN catalog_probe_hints h ON h.scope=j.scope AND h.config_id=j.config_id
+			LEFT JOIN catalog_suspicions susp ON susp.scope=j.scope AND susp.config_id=j.config_id
+			CROSS JOIN (SELECT ? AS scope) j_scope
+			WHERE j.scope=? AND j.class=? AND j.` + due + `<=? AND j.` + until + `<=? AND ` + catalogActive + extra +
+				" ORDER BY j." + due + ",j.config_id LIMIT 1"
+			args = append([]any{c.scope}, args...)
+			err = tx.QueryRowContext(ctx, query, args...).Scan(&j.id, &j.class, &ms, &raw, &j.failures, &j.preferred, &hintMS, &j.suspected, &name)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			found = true
+			break
+		}
+		if !found {
+			return nil, nil
+		}
+		if err = decodeCatalogConfig(raw, &j.node); err != nil {
+			// Undecodable rows must not be re-claimed forever (worker error flood).
+			_, _ = tx.ExecContext(ctx, `UPDATE catalog_jobs SET class=2,failures=failures+1,next_probe=?,probe_lease='',probe_until=0,
+			eligible=0,result=NULL,quality_lease='',quality_until=0,next_quality=0 WHERE scope=? AND config_id=?`,
+				now.Add(24*time.Hour).Unix(), scope, j.id)
+			return nil, nil
+		}
+		if name == "" {
+			name = fmt.Sprintf("catalog-%d", j.id)
+		}
+		j.node["name"] = name
+		j.latency = time.Duration(ms) * time.Millisecond
+		j.timeout = time.Duration(hintMS) * time.Millisecond
+		if _, err = tx.ExecContext(ctx, "UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?", token, now.Add(catalogLease).Unix(), scope, j.id); err != nil {
+			return nil, err
+		}
+		return j, nil
+	})
+}
