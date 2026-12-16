@@ -28,10 +28,14 @@ func routerRoutingReserve(total int64,managed,small bool)int64{
  return min(int64(64<<20),total/3)
 }
 
-// Do not ramp a single-core constrained router up to desktop-level CPU
-// occupancy. The configured ceiling remains an upper bound, never a target.
+// Do not ramp a constrained router up to desktop-level CPU occupancy.
+// The configured ceiling remains an upper bound, never a target.
+// Single-core: 50%. Dual-core home routers (hEX-class): 60%.
 func routerSafetyCeiling(ceiling,cores int,managed,small bool)int{
- if managed&&small&&cores==1{return min(ceiling,50)}
+ if managed&&small{
+  if cores<=1{return min(ceiling,50)}
+  if cores==2{return min(ceiling,60)}
+ }
  return ceiling
 }
 

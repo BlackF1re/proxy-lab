@@ -14,15 +14,27 @@ avail="$(awk '$1=="MemAvailable:" {printf "%d",$2/1024;exit}' "$info")"
 number "$total" && number "$avail" && [ "$total" -ge "$avail" ] || fail "missing or invalid Linux memory telemetry"
 reserve=$((total/8))
 [ "$reserve" -ge 32 ] || reserve=32
+# On 256 MiB-class devices (hEX and similar) keep a larger absolute reserve
+# for the kernel and forwarding path so the checker cannot starve routing.
+if [ "$total" -le 256 ]; then
+ [ "$reserve" -ge 48 ] || reserve=48
+fi
 safe=$((avail-reserve))
 half=$((total/2))
 [ "$safe" -le "$half" ] || safe="$half"
 [ "$safe" -le 2048 ] || safe=2048
-[ "$safe" -ge 64 ] || fail "insufficient memory headroom ($safe MiB; need 64 MiB)"
+# 48 MiB is the practical floor for catalog mode on 256 MiB routers; 64 MiB
+# remains the floor on larger systems.
+min_mem=64
+[ "$total" -le 256 ] && min_mem=48
+[ "$safe" -ge "$min_mem" ] || fail "insufficient memory headroom ($safe MiB; need $min_mem MiB)"
 if [ "$mem" = auto ]; then
  mem="$safe"
+ # Cap auto allocation on small routers so the hard cgroup limit leaves
+ # headroom for softirq and conntrack under transit load.
+ if [ "$total" -le 256 ] && [ "$mem" -gt 96 ]; then mem=96; fi
 else
- number "$mem" && [ "$mem" -ge 64 ] && [ "$mem" -le 2048 ] || fail "invalid manual memory ceiling"
+ number "$mem" && [ "$mem" -ge "$min_mem" ] && [ "$mem" -le 2048 ] || fail "invalid manual memory ceiling"
  [ "$mem" -le "$safe" ] || mem="$safe"
 fi
 if [ "$cpu" = auto ]; then cpu=100; fi

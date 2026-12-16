@@ -1,17 +1,24 @@
 #!/bin/sh
+# Install an nftables outbound filter for the proxylab uid. Failure is non-fatal
+# for the launcher so a misnamed WAN interface cannot brick startup on small
+# home routers; the process simply runs without the extra egress filter.
 set -eu
 umask 077
 
-wan_name="$(uci -q get proxy-lab.main.wan)"
-case "$wan_name" in ''|*[!a-zA-Z0-9_-]*) exit 1;; esac
-wan=$(ubus call "network.interface.$wan_name" status | jsonfilter -e '@.l3_device')
+wan_name="$(uci -q get proxy-lab.main.wan || echo wan)"
+case "$wan_name" in ''|*[!a-zA-Z0-9_-]*) echo "proxy-lab: invalid wan option" >&2; exit 1;; esac
+
+if ! wan=$(ubus call "network.interface.$wan_name" status 2>/dev/null | jsonfilter -e '@.l3_device'); then
+	echo "proxy-lab: WAN interface '$wan_name' not ready; skipping network guard" >&2
+	exit 1
+fi
 case "$wan" in
-	''|*[!a-zA-Z0-9_.:-]*) echo 'proxy-lab: invalid WAN device' >&2; exit 1 ;;
+	''|*[!a-zA-Z0-9_.:-]*) echo "proxy-lab: invalid WAN device for '$wan_name'" >&2; exit 1 ;;
 esac
 test "$wan" != lo && test "$wan" != tailscale0
-test -e "/sys/class/net/$wan"
+test -e "/sys/class/net/$wan" || { echo "proxy-lab: WAN device $wan missing" >&2; exit 1; }
 
-routes=$(ip -4 route show scope link dev "$wan")
+routes=$(ip -4 route show scope link dev "$wan" 2>/dev/null || true)
 direct=$(printf '%s\n' "$routes" |
 	awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ {printf ", %s", $1}')
 rules=$(mktemp /tmp/proxy-lab-nft.XXXXXX)

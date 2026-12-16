@@ -65,6 +65,7 @@ func TestRouterCriticalCPUDoesNotImplyCriticalMemory(t *testing.T){
 func TestRouterRoutingSafety(t *testing.T){
  if got:=routerSafetyCeiling(100,1,true,true);got!=50{t.Fatal(got)}
  if got:=routerSafetyCeiling(35,1,true,true);got!=35{t.Fatal(got)}
+ if got:=routerSafetyCeiling(100,2,true,true);got!=60{t.Fatal("dual-core",got)}
  if got:=routerSafetyCeiling(100,4,true,true);got!=100{t.Fatal(got)}
  if got:=routerSafetyCeiling(100,1,false,true);got!=100{t.Fatal(got)}
  s:=routerSignals{total:242<<20,available:55<<20,cpuPSI:0,memoryPSI:0,ioPSI:0,routingReserve:routerRoutingReserve(242<<20,true,true)}
