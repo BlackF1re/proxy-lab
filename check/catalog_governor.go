@@ -16,9 +16,35 @@ type routerSignals struct {
  externalCPU float64
  externalKnown bool
  memoryCeiling int64
+ // Managed small routers need extra headroom for kernel/network buffers.
+ routingReserve int64
+ transitBusy bool
 }
 
-type routerDecision struct {
+func routerMemoryReserve(s routerSignals)int64{return max(int64(32<<20),s.total/8,s.routingReserve)}
+
+func routerRoutingReserve(total int64,managed,small bool)int64{
+ if !managed||!small||total<=0{return 0}
+ return min(int64(64<<20),total/3)
+}
+
+// Do not ramp a single-core constrained router up to desktop-level CPU
+// occupancy. The configured ceiling remains an upper bound, never a target.
+func routerSafetyCeiling(ceiling,cores int,managed,small bool)int{
+ if managed&&small&&cores==1{return min(ceiling,50)}
+ return ceiling
+}
+
+// A real congestion/pressure event must not immediately restart work on
+// the first apparently healthy sample. Five quiet samples = ten seconds.
+type routerPauseGate struct{ quiet int; paused bool }
+func(g *routerPauseGate)step(hazard bool)bool{
+ if hazard{g.paused=true;g.quiet=0;return true}
+ if g.paused{g.quiet++;if g.quiet>=5{g.paused=false;g.quiet=0}}
+ return g.paused
+}
+
+ type routerDecision struct {
  cpuTarget int
  memoryPressure, cpuPressure, ioPressure, critical, criticalMemory bool
  reason string
@@ -38,7 +64,7 @@ func catalogInitialCPU(ceiling int) int {
 func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s routerSignals) routerDecision {
  if g.target==0{g.target=catalogInitialCPU(ceiling)}
  g.target=max(5,min(g.target,ceiling))
- reserve:=max(int64(32<<20),s.total/8)
+ reserve:=routerMemoryReserve(s)
  criticalReserve:=max(int64(16<<20),s.total/16)
  hostMemory:=s.available>=0&&s.available<reserve
  // Keep bulk transfers paused for three healthy samples after RAM pressure.
@@ -50,7 +76,7 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
  criticalMemory:=s.available>=0&&s.available<criticalReserve
  d:=routerDecision{
   memoryPressure:memory>=.85||hostMemory||s.memoryPSI>=2,
-  cpuPressure:host>=.90||s.networkCongested||(host>=.75&&(s.cpuPSI>=20||s.softIRQ>=.18)),
+  cpuPressure:host>=.90||s.networkCongested||s.transitBusy||(host>=.75&&(s.cpuPSI>=20||s.softIRQ>=.18)),
   ioPressure:s.ioPSI>=5,
   criticalMemory:criticalMemory||memory>=.95||s.memoryPSI>=10,
   critical:criticalMemory||memory>=.95||s.memoryPSI>=10||host>=.98,
@@ -66,6 +92,9 @@ func(g *routerGovernor) step(ceiling int,cpu,host,memory,throttling float64,s ro
  switch{
  case d.critical:
   g.target=5;g.quiet=0;d.reason="critical"
+ case s.transitBusy||s.networkCongested:
+  // Reduce even an already-low target on each congested sample; 5% is the floor.
+  g.target=max(5,min(headroom,g.target*7/10,15));g.quiet=0;d.reason="network"
  case d.memoryPressure||d.cpuPressure||d.ioPressure:
   g.target=max(5,min(headroom,g.target*7/10));g.quiet=0
   switch{case d.memoryPressure:d.reason="memory";case s.networkCongested:d.reason="network";case d.ioPressure:d.reason="io";default:d.reason="cpu"}
@@ -112,7 +141,7 @@ func catalogForwardThreshold()float64{
 func nextRouterMemoryLimit(base,current,live int64,s routerSignals,healthy bool)int64{
  if base<=0||base==math.MaxInt64{return base}
  floor:=min(base,max(live+(8<<20),int64(32<<20)))
- reserve:=max(int64(32<<20),s.total/8)
+ reserve:=routerMemoryReserve(s)
  if (s.available>=0&&s.available<reserve)||s.memoryPSI>=2{
   return max(floor,current-max(int64(4<<20),current/8))
  }

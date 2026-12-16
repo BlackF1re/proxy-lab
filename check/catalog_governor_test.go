@@ -61,3 +61,32 @@ func TestRouterCriticalCPUDoesNotImplyCriticalMemory(t *testing.T){
  d=g.step(75,.05,.20,.50,0,s)
  if !d.criticalMemory{t.Fatal(d)}
 }
+
+func TestRouterRoutingSafety(t *testing.T){
+ if got:=routerSafetyCeiling(100,1,true,true);got!=50{t.Fatal(got)}
+ if got:=routerSafetyCeiling(35,1,true,true);got!=35{t.Fatal(got)}
+ if got:=routerSafetyCeiling(100,4,true,true);got!=100{t.Fatal(got)}
+ if got:=routerSafetyCeiling(100,1,false,true);got!=100{t.Fatal(got)}
+ s:=routerSignals{total:242<<20,available:55<<20,cpuPSI:0,memoryPSI:0,ioPSI:0,routingReserve:routerRoutingReserve(242<<20,true,true)}
+ g:=routerGovernor{target:50}
+ if d:=g.step(50,.45,.55,.4,0,s);!d.memoryPressure||d.cpuTarget>=50{t.Fatal("kernel headroom ignored",d)}
+ s.available=150<<20;s.transitBusy=true
+ if d:=g.step(50,.20,.30,.4,0,s);!d.cpuPressure||d.cpuTarget>15||d.reason!="network"{t.Fatal("transit ignored",d)}
+ gate:=routerPauseGate{}
+ if !gate.step(true){t.Fatal("did not pause")}
+ for i:=0;i<4;i++{if !gate.step(false){t.Fatal("premature resume")}}
+ if gate.step(false){t.Fatal("did not recover")}
+ if !gate.step(true)||!gate.step(false)||!gate.step(true){t.Fatal("renewed congestion ignored")}
+}
+
+func TestRouterNetworkBackoffAtLowTargets(t *testing.T){
+ s:=routerSignals{available:128<<20,total:256<<20,cpuPSI:0,memoryPSI:0,ioPSI:0,networkCongested:true}
+ for _,tc:=range []struct{initial,want int}{{50,15},{15,10},{10,7},{7,5},{5,5}}{
+  g:=routerGovernor{target:tc.initial}
+  d:=g.step(50,.04,.20,.4,0,s)
+  if d.cpuTarget!=tc.want||!d.cpuPressure||d.reason!="network"{t.Fatalf("target %d: got %+v, want %d",tc.initial,d,tc.want)}
+ }
+ s.networkCongested=false;s.transitBusy=true
+ g:=routerGovernor{target:10}
+ if d:=g.step(50,.04,.20,.4,0,s);d.cpuTarget!=7||d.reason!="network"{t.Fatal("transit backoff",d)}
+}

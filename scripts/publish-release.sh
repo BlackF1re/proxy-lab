@@ -14,11 +14,11 @@ fi
 cd "${1:?artifact directory required}"
 shopt -s nullglob
 zips=( *.zip ); apks=( *.apk ); payloads=( *-router.gz )
-[[ ${#zips[@]} -eq 11 && ${#apks[@]} -eq 5 && ${#payloads[@]} -eq 5 ]] || fail "Expected 11 ZIP, 5 APK and 5 router payload files"
+[[ ${#zips[@]} -eq 9 && ${#apks[@]} -eq 5 && ${#payloads[@]} -eq 5 ]] || fail "Expected 9 ZIP, 5 APK and 5 router payload files"
 for target in linux-amd64 linux-arm64 linux-armv7 linux-mipsle linux-mips; do
   test -s "proxy-lab-$version-$target-router.gz" || fail "Missing router payload $target"
 done
-for target in linux-amd64 linux-arm64 linux-armv7 linux-386 linux-riscv64 linux-mipsle linux-mips windows-amd64 windows-arm64 darwin-amd64 darwin-arm64; do
+for target in linux-amd64 linux-arm64 linux-armv7 linux-386 linux-riscv64 linux-mipsle linux-mips windows-amd64 windows-arm64; do
   test -s "proxy-lab-$version-$target.zip" || fail "Missing $target ZIP"
 done
 for arch in x86_64 aarch64_cortex-a53 arm_cortex-a7_neon-vfpv4 mipsel_24kc mips_24kc; do
@@ -76,7 +76,7 @@ else
   manifest="$scratch/SHA256SUMS"
   expected="sha256:$(sha256sum "$manifest" | cut -d ' ' -f1)"
   [[ "$(jq -er '.[]|select(.name=="SHA256SUMS" and .state=="uploaded")|.digest' <<<"$remote")" == "$expected" ]] || fail "Published manifest digest mismatch"
-  [[ "$(wc -l < "$manifest")" -eq 21 ]] || fail "Unexpected published manifest length"
+  [[ "$(wc -l < "$manifest")" -eq $((${#assets[@]} - 1)) ]] || fail "Unexpected published manifest length"
   for name in "${zips[@]}" "${apks[@]}" "${payloads[@]}"; do
     digest="$(awk -v name="$name" '$2==name {print $1}' "$manifest")"
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "Missing or duplicate manifest entry $name"

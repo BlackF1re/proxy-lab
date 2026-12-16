@@ -106,7 +106,7 @@ phase(){
   [ "$count" -le "$((disk-8))" ] || count=$((disk-8))
   [ "$count" -ge 16 ] || fail "insufficient safe memory stress headroom"
   dd if=/dev/zero of=/tmp/bench-pressure bs=1048576 count="$count" 2>/dev/null || fail "memory stress allocation"
-  echo "BENCH_MEMORY_STRESS $count"
+  echo "BENCH_MEMORY_STRESS $name $count"
  fi
  echo "BENCH_PHASE $name"
  end=$(( $(date +%s)+duration ))
@@ -141,6 +141,10 @@ if [ "$SMOKE" = 1 ]; then
  sync
  exit 0
 fi
+# Independent memory-pressure control with the checker not running.
+# Same residual memory headroom and offered traffic as active phases.
+phase baseline-memory 38 2
+phase baseline-memory-recovery 50 0
 mkdir -p /root/bench-data
 (
  echo $$ > /dev/null

@@ -1,6 +1,6 @@
 # BlackFire Proxy Lab
 
-Кроссплатформенный чекер прокси-подписок с локальной веб-панелью. [English](README.md)
+Чекер прокси-подписок для Linux, Windows и OpenWrt с локальной веб-панелью. [English](README.md)
 
 ## Запуск
 
@@ -23,7 +23,7 @@
 
 ## Сборка
 
-Go 1.27.5: `CGO_ENABLED=0 go build -tags=headless -trimpath -o proxy-lab .`. Архитектуры и сборки SQLite проверяются в CI.
+Поддерживаемые платформы: Linux (amd64, arm64, armv7, 386, riscv64, mipsle, mips), Windows (amd64, arm64) и OpenWrt (пять архитектур APK). Go 1.27.5: `CGO_ENABLED=0 go build -tags=headless -trimpath -o proxy-lab .`. Архитектуры и сборки SQLite проверяются в CI.
 
 > [!IMPORTANT]
 > Не публикуй базу SQLite и конфигурацию. Непроверенные прокси запускай в изолированной сети, панель открывай через SSH-туннель.

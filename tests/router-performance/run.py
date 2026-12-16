@@ -13,7 +13,7 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-PHASES = ("baseline-light", "baseline-busy", "light", "busy", "recovery", "memory", "memory-recovery")
+PHASES = ("baseline-light", "baseline-busy", "baseline-memory", "baseline-memory-recovery", "light", "busy", "recovery", "memory", "memory-recovery")
 BASE = "https://downloads.openwrt.org/releases/25.12.6/targets/malta/le/"
 PREFIX = BASE + "openwrt-25.12.6-malta-le-"
 NIC_APK = "kmod-e1000-6.12.112-r1.apk"
@@ -311,7 +311,7 @@ def run(args, work, out, summary):
                 raise RuntimeError("missing engine exit status")
             if result:
                 summary.update(json.loads(result[-1]))
-            active = [r for r in rows if r["phase"] not in ("baseline-light", "baseline-busy")]
+            active = [r for r in rows if not r["phase"].startswith("baseline-")]
             if not active:
                 raise RuntimeError("missing active resource samples")
             intervals = [(b["cpu_usec"]-a["cpu_usec"])/1e4/(b["time"]-a["time"])
@@ -354,8 +354,9 @@ def run(args, work, out, summary):
                 summary["go_"+phase+"_min"]=min(selected,default=None)
                 summary["go_"+phase+"_max"]=max(selected,default=None)
                 summary["go_"+phase+"_last"]=selected[-1] if selected else None
-            stress=re.findall(r"BENCH_MEMORY_STRESS (\d+)",text)
-            summary["memory_stress_mib"]=int(stress[-1]) if stress else 0
+            stress=dict(re.findall(r"BENCH_MEMORY_STRESS ([a-z-]+) (\d+)",text))
+            summary["memory_stress_mib"]=int(stress.get("memory",0))
+            summary["baseline_memory_stress_mib"]=int(stress.get("baseline-memory",0))
             failure = re.findall(r"BENCH_CASE_FAILED ([^\r\n]+)", text)
             if failure:
                 summary["case_failure"] = ", ".join(failure)
