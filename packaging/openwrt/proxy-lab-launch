@@ -148,7 +148,16 @@ existing=0
 if [ -f "$state/reports/lab.sqlite" ] && [ ! -L "$state/reports/lab.sqlite" ]; then
  existing="$(du -k "$state/reports/lab.sqlite" | awk '{printf "%d",$1/1024}')"
 fi
-storage=$(( existing+(free-reserve)/2 ))
+# Persistent disks keep half of free-after-reserve for growth/other users.
+# Volatile tmpfs already holds the binary; use the remaining free space
+# (minus reserve) so 256 MiB guests can still admit an 8 MiB catalog floor.
+if [ "$mode" = volatile ]; then
+ usable=$((free-reserve))
+ [ "$usable" -ge 0 ] || usable=0
+ storage=$((existing+usable))
+else
+ storage=$(( existing+(free-reserve)/2 ))
+fi
 [ "$storage" -le 8192 ] || storage=8192
 if [ "$mode" = flash ] && [ "$storage" -gt 128 ]; then storage=128; fi
 if [ "$mode" = volatile ] && [ "$storage" -gt 32 ]; then storage=32; fi
