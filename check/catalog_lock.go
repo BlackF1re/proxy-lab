@@ -53,7 +53,7 @@ func (c *labCatalog) lock(parent context.Context) (context.Context, func(), erro
 		}
 	}
 	if err != nil {
-		if delErr := execDeleteLock(c.db, token); delErr != nil {
+		if delErr := execDeleteLock(context.Background(), c.db, token); delErr != nil {
 			slog.Warn("failed to release catalog lock after ownership setup error", "error", delErr)
 		}
 		return nil, nil, err
@@ -104,7 +104,7 @@ func (c *labCatalog) lock(parent context.Context) (context.Context, func(), erro
 		<-done
 		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelCleanup()
-		if err := execDeleteLock(c.db, token); err != nil {
+		if err := execDeleteLock(cleanup, c.db, token); err != nil {
 			// Swallowing this left a stale 90s lock after crashes, blocking
 			// the next engine instance with errCatalogBusy.
 			slog.Warn("failed to delete catalog engine lock on cleanup", "error", err)
@@ -112,8 +112,8 @@ func (c *labCatalog) lock(parent context.Context) (context.Context, func(), erro
 	}, nil
 }
 
-func execDeleteLock(db *sql.DB, token string) error {
-	_, err := db.Exec("DELETE FROM catalog_engine_lock WHERE singleton=1 AND token=?", token)
+func execDeleteLock(ctx context.Context, db *sql.DB, token string) error {
+	_, err := db.ExecContext(ctx, "DELETE FROM catalog_engine_lock WHERE singleton=1 AND token=?", token)
 	return err
 }
 
