@@ -28,11 +28,11 @@ if [ "$workers" = auto ]; then
 fi
 storage_requested="$(uci -q get proxy-lab.main.catalog_max_mib || echo auto)"
 # Quality traffic is the main WAN cost; default low on constrained RAM.
-if [ "$mem" -le 192 ]; then
- quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 512)"
-else
- quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 2048)"
+quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo auto)"
+if [ "$quality_budget" = auto ] || [ -z "$quality_budget" ]; then
+ if [ "$mem" -le 192 ]; then quality_budget=512; else quality_budget=2048; fi
 fi
+case "$quality_budget" in ''|*[!0-9]*) fail "invalid quality budget";; esac
 quality_refresh="$(uci -q get proxy-lab.main.quality_refresh_minutes || echo 360)"
 health="$(uci -q get proxy-lab.main.health_url || echo https://example.com/)"
 case "$engine" in round|catalog) ;; *) fail "invalid engine";; esac
@@ -139,6 +139,9 @@ if [ "$(uci -q get proxy-lab.main.workers || echo auto)" = auto ]; then
  elif [ "$mem" -le 192 ] || [ "$cpus" -le 2 ]; then workers=2
  else workers=4
  fi
+fi
+if [ "$(uci -q get proxy-lab.main.quality_mib_per_hour || echo auto)" = auto ]; then
+ if [ "$mem" -le 192 ]; then quality_budget=512; else quality_budget=2048; fi
 fi
 free="$(df -Pk "$root" | awk 'END{printf "%d",$4/1024}')"
 existing=0
