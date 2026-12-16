@@ -47,3 +47,15 @@ func TestExactConfigDedup(t *testing.T) {
 		t.Fatalf("expected four distinct configs in input order; got %v", got)
 	}
 }
+
+func TestPortTypeNormalization(t *testing.T) {
+	intPort := map[string]any{"type": "vless", "server": "example.com", "port": 443, "uuid": "id"}
+	strPort := map[string]any{"type": "vless", "server": "example.com", "port": "443", "uuid": "id"}
+	if ConfigID(intPort) == "" || ConfigID(intPort) != ConfigID(strPort) {
+		t.Fatalf("port 443 and \"443\" must share a fingerprint; got %q vs %q", ConfigID(intPort), ConfigID(strPort))
+	}
+	got := DeduplicateProxies([]map[string]any{intPort, strPort})
+	if len(got) != 1 {
+		t.Fatalf("expected one node after dedup of int/string port, got %d", len(got))
+	}
+}
