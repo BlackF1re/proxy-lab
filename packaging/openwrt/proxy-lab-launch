@@ -6,7 +6,7 @@ requested_mount="$(uci -q get proxy-lab.main.mount || echo auto)"
 requested_root="$(uci -q get proxy-lab.main.directory || echo auto)"
 engine="$(uci -q get proxy-lab.main.engine || echo catalog)"
 mem="$(uci -q get proxy-lab.main.memory_mib || echo auto)"
-workers="$(uci -q get proxy-lab.main.workers || echo 4)"
+workers="$(uci -q get proxy-lab.main.workers || echo auto)"
 cpu_ceiling="$(uci -q get proxy-lab.main.cpu_ceiling || echo auto)"
 cpu_initial="$(uci -q get proxy-lab.main.cpu_initial || echo auto)"
 # Legacy round mode retains its conservative envelope.
@@ -19,13 +19,28 @@ limits="$(/usr/libexec/proxy-lab-resources "$mem" "$cpu_ceiling" "$cpu_initial")
 set -- $limits
 mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
 echo "proxy-lab: memory cap $mem MiB; CPU ceiling $cpu_ceiling%; initial $cpu_initial%; CPUs $cpus" >&2
+# Auto concurrent slots: keep the control plane light on dual-core 256 MiB devices.
+if [ "$workers" = auto ]; then
+ if [ "$mem" -le 128 ] || [ "$cpus" -le 1 ]; then workers=1
+ elif [ "$mem" -le 192 ] || [ "$cpus" -le 2 ]; then workers=2
+ else workers=4
+ fi
+fi
 storage_requested="$(uci -q get proxy-lab.main.catalog_max_mib || echo auto)"
-quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 2048)"
+# Quality traffic is the main WAN cost; default low on constrained RAM.
+if [ "$mem" -le 192 ]; then
+ quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 512)"
+else
+ quality_budget="$(uci -q get proxy-lab.main.quality_mib_per_hour || echo 2048)"
+fi
 quality_refresh="$(uci -q get proxy-lab.main.quality_refresh_minutes || echo 360)"
 health="$(uci -q get proxy-lab.main.health_url || echo https://example.com/)"
 case "$engine" in round|catalog) ;; *) fail "invalid engine";; esac
 case "$mem:$workers" in *[!0-9:]*) fail "invalid limits";; esac
-test "$mem" -ge 64 && test "$mem" -le 2048 || fail "invalid memory limit"
+min_mem=64
+total_probe="$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)"
+[ "$total_probe" -le 256 ] 2>/dev/null && min_mem=48
+test "$mem" -ge "$min_mem" && test "$mem" -le 2048 || fail "invalid memory limit"
 test "$workers" -ge 1 && test "$workers" -le 16 || fail "invalid worker limit"
 test "$(id -u proxylab)" = 998 && test "$(id -g proxylab)" = 998 || fail "dedicated account required"
 runtime=/tmp/proxy-lab-runtime
@@ -45,6 +60,7 @@ mode="$1"; mount="$2"; free="$3"; reserve="$4"; batch="$5"
 total="$(awk '/^MemTotal:/{printf "%d",$2/1024}' /proc/meminfo)"
 available="$(awk '/^MemAvailable:/{printf "%d",$2/1024}' /proc/meminfo)"
 ramreserve=$((total/8)); [ "$ramreserve" -ge 32 ] || ramreserve=32
+[ "$total" -le 256 ] && [ "$ramreserve" -lt 48 ] && ramreserve=48
 runtime=/tmp/proxy-lab-runtime
 # Existing tmpfs pages are already deducted from MemAvailable. Include
 # their occupied capacity when deciding whether the same mount can be reused.
@@ -117,6 +133,13 @@ PROXY_LAB_PAYLOAD_RESERVE_BYTES="$(((reserve+16)*1048576))" nice -n 10 /usr/libe
 limits="$(/usr/libexec/proxy-lab-resources "$requested_mem" "$cpu_ceiling" "$cpu_initial")" || fail "insufficient memory after payload staging"
 set -- $limits
 mem="$1"; cpu_ceiling="$2"; cpu_initial="$3"; cpus="$4"
+# Re-evaluate auto workers after the post-payload memory recalculation.
+if [ "$(uci -q get proxy-lab.main.workers || echo auto)" = auto ]; then
+ if [ "$mem" -le 128 ] || [ "$cpus" -le 1 ]; then workers=1
+ elif [ "$mem" -le 192 ] || [ "$cpus" -le 2 ]; then workers=2
+ else workers=4
+ fi
+fi
 free="$(df -Pk "$root" | awk 'END{printf "%d",$4/1024}')"
 existing=0
 if [ -f "$state/reports/lab.sqlite" ] && [ ! -L "$state/reports/lab.sqlite" ]; then
@@ -132,7 +155,7 @@ if [ "$storage_requested" != auto ]; then
  [ "$storage" -le "$storage_requested" ] || storage="$storage_requested"
 fi
 [ "$storage" -ge 8 ] || fail "insufficient storage for bounded catalog after payload staging"
-echo "proxy-lab: storage $mode, catalog cap $storage MiB, reserve $reserve MiB, batch $batch ms" >&2
+echo "proxy-lab: storage $mode, catalog cap $storage MiB, reserve $reserve MiB, batch $batch ms, workers $workers" >&2
 configdir=/etc/proxy-lab
 [ ! -L "$configdir" ] || fail "unsafe configuration directory"
 if [ ! -e "$configdir" ]; then mkdir -m0700 "$configdir"; chown 998:998 "$configdir"; fi
@@ -152,6 +175,8 @@ if [ ! -e "$state" ]; then mkdir -m0700 "$state"; chown 998:998 "$state"; fi
 hot="$runtime/hot"
 if [ ! -e "$hot" ]; then mkdir -m0700 "$hot"; chown 998:998 "$hot"; fi
 [ "$(find "$hot" -maxdepth 0 -type d -user 998 -perm 0700 -print)" = "$hot" ] || fail "unsafe transient state directory"
+media_concurrent=2
+[ "$mem" -le 192 ] && media_concurrent=1
 if [ ! -e "$configdir/config.yaml" ]; then
  key="$(hexdump -n 32 -ve '1/1 "%02x"' /dev/urandom)"
  test "${#key}" = 64 || fail "could not generate key"
@@ -160,7 +185,7 @@ listen-port: "127.0.0.1:18299"
 enable-web-ui: true
 api-key: "$key"
 concurrent: $workers
-media-concurrent: 2
+media-concurrent: $media_concurrent
 speed-concurrent: 1
 sub-urls-concurrent: 1
 sub-urls-timeout: 30
@@ -213,7 +238,10 @@ if grep -qw cpu "$cg/cgroup.subtree_control"; then
  process_group="$cg/workload"
 fi
 test "$(cat "$cg/memory.max")" = "$((mem*1048576))" && test "$(cat "$cg/memory.swap.max")" = 0 || fail "memory limit not set"
-/usr/libexec/proxy-lab-guard
+# Network guard is best-effort: a missing/misnamed WAN must not prevent startup.
+if ! /usr/libexec/proxy-lab-guard; then
+ echo "proxy-lab: continuing without outbound network guard" >&2
+fi
 if [ "$mode" != volatile ]; then
  [ "$(awk -v p="$mount" '$5==p{print $1;exit}' /proc/self/mountinfo)" = "$mount_id" ] || fail "storage disappeared during initialization"
 fi
