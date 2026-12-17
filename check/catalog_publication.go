@@ -44,11 +44,11 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 		p["name"]=name
 		r.LabName=name
 		r.ExportEligible=true
+		_,configHash,configErr:=catalogConfig(r.Proxy)
+		if configErr!=nil{continue}
 		i:=len(m.Proxies)
 		m.Proxies=append(m.Proxies,p)
 		m.ExpiresAt=append(m.ExpiresAt,item.Expires)
-		_,configHash,configErr:=catalogConfig(r.Proxy)
-		if configErr!=nil{return m,results}
 		m.ConfigIDs=append(m.ConfigIDs,fmt.Sprintf("%x",configHash[:]))
 		m.Profiles["global"]=append(m.Profiles["global"],i)
 		if containsString(q.PreferredCountries,strings.ToUpper(r.Country))&&publicEgress(r.IP){m.Profiles["preferred"]=append(m.Profiles["preferred"],i)}
