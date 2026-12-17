@@ -63,7 +63,7 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 		c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		c.Data(200, "text/html; charset=utf-8", b)
 	})
-	for _, script := range []string{"lab-vps.js", "lab-view.js"} {
+	for _, script := range []string{"lab-vps.js", "lab-view.js", "lab-nodes.js"} {
 		router.GET("/admin/"+script, func(c *gin.Context) {
 			b, e := configFS.ReadFile("static/" + script)
 			if e != nil {
@@ -80,6 +80,9 @@ func (app *App) installLabRoutes(router *gin.Engine, api *gin.RouterGroup) error
 	api.GET("/lab/stats", app.getLabStats)
 	api.GET("/lab/report",app.downloadLabReport)
 	api.GET("/lab/nodes", app.getLabNodes)
+	api.GET("/lab/selection", app.getNodeSelection)
+	api.POST("/lab/selection", app.updateNodeSelection)
+	api.GET("/lab/node-share", app.getNodeShare)
 	api.GET("/lab/node-history", app.getLabNodeHistory)
 	api.GET("/lab/database", app.getLabDatabase)
 	api.GET("/lab/sources", app.getLabSources)
