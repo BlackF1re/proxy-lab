@@ -40,9 +40,13 @@ func ShareURI(node map[string]any) (string, error) {
 		}
 		q.Set("encryption", encryption)
 		shareTransport(q, node)
+		if q.Get("type") == "tcp" {
+			q.Set("headerType", "none")
+		}
 		shareTLS(q, node)
 		if flow := shareString(node, "flow"); flow != "" {
 			q.Set("flow", flow)
+			q.Set("xtls", "2")
 		}
 		return "vless://" + url.User(uuid).String() + "@" + address + "?" + q.Encode() + "#" + tag, nil
 
@@ -100,6 +104,10 @@ func ShareURI(node map[string]any) (string, error) {
 		if q.Get("security") == "none" {
 			q.Set("security", "tls")
 		}
+		if shareEnabled(node["skip-cert-verify"]) {
+			q.Del("allowInsecure")
+			q.Set("insecure", "1")
+		}
 		return "trojan://" + url.User(password).String() + "@" + address + "?" + q.Encode() + "#" + tag, nil
 
 	case "socks5":
@@ -109,6 +117,27 @@ func ShareURI(node map[string]any) (string, error) {
 			return "socks://" + auth + "@" + address + "#" + tag, nil
 		}
 		return "socks://" + address + "#" + tag, nil
+
+	case "wireguard":
+		privateKey := shareString(node, "private-key")
+		publicKey := shareString(node, "public-key")
+		if privateKey == "" || publicKey == "" {
+			return "", fmt.Errorf("WireGuard private or peer public key is missing")
+		}
+		q := url.Values{}
+		addresses := make([]string, 0, 2)
+		if ip := shareString(node, "ip"); ip != "" { addresses = append(addresses, ip) }
+		if ip := shareString(node, "ipv6"); ip != "" { addresses = append(addresses, ip) }
+		if len(addresses) == 0 {
+			return "", fmt.Errorf("WireGuard interface address is missing")
+		}
+		q.Set("publickey", publicKey)
+		q.Set("address", strings.Join(addresses, ","))
+		q.Set("allowinsecure", "1")
+		if psk := shareString(node, "pre-shared-key"); psk != "" { q.Set("presharedkey", psk) }
+		if mtu := node["mtu"]; mtu != nil && fmt.Sprint(mtu) != "0" { q.Set("mtu", fmt.Sprint(mtu)) }
+		if reserved := shareList(node["reserved"]); reserved != "" { q.Set("reserved", reserved) }
+		return "wireguard://" + url.User(privateKey).String() + "@" + address + "?" + q.Encode() + "#" + tag, nil
 
 	case "hysteria2":
 		password := shareString(node, "password")
@@ -269,6 +298,19 @@ func shareALPN(node map[string]any) string {
 		return strings.Join(items, ",")
 	}
 	return ""
+}
+
+func shareList(v any) string {
+	switch x := v.(type) {
+	case []string:
+		return strings.Join(x, ",")
+	case []any:
+		items := make([]string, 0, len(x))
+		for _, item := range x { items = append(items, fmt.Sprint(item)) }
+		return strings.Join(items, ",")
+	default:
+		return ""
+	}
 }
 
 func shareString(m map[string]any, key string) string {
