@@ -19,7 +19,13 @@ import (
 // legacy static files from a paused, crashed, or not-yet-initialized engine.
 func (app *App) installCatalogSubscriptions(router *gin.Engine){
 	serve:=func(c *gin.Context,profile string){
-		nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix())
+		var selectedIDs []string
+		if profile=="selected" {
+			var selectionErr error
+			selectedIDs,selectionErr=app.readSelectedNodeIDs()
+			if selectionErr!=nil{c.JSON(503,gin.H{"error":"Selected node list is unavailable"});return}
+		}
+		nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix(),selectedIDs)
 		if err!=nil{c.JSON(503,gin.H{"error":"No valid catalog generation"});return}
 		if nodes==nil{c.Status(404);return}
 		control,err:=check.ReadLabControl()
@@ -40,6 +46,7 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 		switch path{
 		case "/all.yaml":serve(c,"global")
 		case "/publication.yaml":serve(c,"global")
+		case "/selected.yaml":serve(c,"selected")
 		default:
 			if strings.HasPrefix(path,"/profiles/")&&strings.HasSuffix(path,".yaml"){
 				serve(c,strings.TrimSuffix(strings.TrimPrefix(path,"/profiles/"),".yaml"))
@@ -52,7 +59,38 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 	router.HEAD("/sub/*path",sub)
 }
 
-func readFreshCatalogProfile(base,profile string,now int64)([]map[string]any,error){
+
+func readFreshCatalogConfigIDs(base string, now int64) (map[string]struct{}, error) {
+	entries, err := os.ReadDir(base)
+	if err != nil { return nil, err }
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() > entries[j].Name() })
+	for _, entry := range entries {
+		if !entry.IsDir() || !safeLabRun(entry.Name()) || !strings.Contains(entry.Name(), "-catalog-") { continue }
+		path := filepath.Join(base, entry.Name(), "quality-managed.json")
+		raw, err := os.ReadFile(path)
+		if err != nil { return nil, err }
+		if len(raw) == 0 || len(raw) > 32<<20 { return nil, io.ErrUnexpectedEOF }
+		var manifest struct {
+			Version int `json:"version"`
+			Engine string `json:"engine"`
+			Proxies []json.RawMessage `json:"proxies"`
+			ConfigIDs []string `json:"config_ids"`
+			ExpiresAt []int64 `json:"expires_at"`
+		}
+		if json.Unmarshal(raw, &manifest) != nil || manifest.Version != 2 || manifest.Engine != "catalog" ||
+			len(manifest.ConfigIDs) != len(manifest.Proxies) || len(manifest.ExpiresAt) != len(manifest.Proxies) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		ids := make(map[string]struct{}, len(manifest.ConfigIDs))
+		for i, id := range manifest.ConfigIDs {
+			if manifest.ExpiresAt[i] > now { ids[strings.ToLower(id)] = struct{}{} }
+		}
+		return ids, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func readFreshCatalogProfile(base,profile string,now int64,selected ...[]string)([]map[string]any,error){
 	entries,err:=os.ReadDir(base)
 	if err!=nil{return nil,err}
 	sort.Slice(entries,func(i,j int)bool{return entries[i].Name()>entries[j].Name()})
@@ -70,8 +108,20 @@ func readFreshCatalogProfile(base,profile string,now int64)([]map[string]any,err
 			Proxies []map[string]any `json:"proxies"`
 			Profiles map[string][]int `json:"profiles"`
 			Expires []int64 `json:"expires_at"`
+			ConfigIDs []string `json:"config_ids"`
 		}
 		if json.Unmarshal(b,&m)!=nil||m.Version!=2||m.Engine!="catalog"||len(m.Expires)!=len(m.Proxies){return nil,io.ErrUnexpectedEOF}
+		if profile=="selected"{
+			if len(selected)==0||len(selected[0])==0{return []map[string]any{},nil}
+			// Older catalog generations have no stable index; keep the\n\t\t\t// selected subscription valid but empty until the next generation.\n\t\t\tif len(m.ConfigIDs)!=len(m.Proxies){return []map[string]any{},nil}
+			wanted:=make(map[string]struct{},len(selected[0]))
+			for _,id:=range selected[0]{wanted[strings.ToLower(id)]=struct{}{}}
+			nodes:=make([]map[string]any,0,min(len(wanted),len(m.Proxies)))
+			for i,id:=range m.ConfigIDs{
+				if _,ok:=wanted[strings.ToLower(id)];ok&&m.Expires[i]>now{nodes=append(nodes,m.Proxies[i])}
+			}
+			return nodes,nil
+		}
 		indexes,ok:=m.Profiles[profile]
 		if !ok{return nil,nil}
 		nodes:=make([]map[string]any,0,len(indexes))

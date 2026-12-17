@@ -311,6 +311,7 @@ type LabNodeRow struct {
 	Reason    string          `json:"reason"`
 	LatencyMS int64           `json:"latency_ms"`
 	Quality   json.RawMessage `json:"quality"`
+	Eligible  bool            `json:"eligible"`
 }
 
 func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, order ...string) ([]LabNodeRow, error) {

@@ -56,7 +56,7 @@ type vpsCatalog struct {
 
 // A successful delivery is an in-memory hint, not a durable source of truth.
 // Replaying the same manifest after reboot is safe at the publisher.
-type vpsDeliveryState struct {origin,upload,run string; checked time.Time}
+type vpsDeliveryState struct {origin,upload,run,selectionDigest string; checked time.Time}
 
 var vpsMu sync.Mutex
 var vpsPublicationError atomic.Pointer[string]
@@ -440,16 +440,19 @@ func (app *App) changeVPSProfile(c *gin.Context) {
 	c.JSON(200, gin.H{"updated": true})
 }
 
+// managedManifest preserves the legacy run-validation helper used by
+// non-catalog publication tests and callers. Catalog generations require the
+// App-aware path below so selected profile indexes and expiry are preserved.
 func managedManifest(run string) ([]byte, error) {
 	if !safeLabRun(run) {
 		return nil, errors.New("invalid run ID")
 	}
 	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run)
 	var status struct {
-		State        string         `json:"state"`
-		Engine       string         `json:"engine"`
-		Finished     time.Time      `json:"finished"`
-		Sources      int            `json:"sources"`
+		State string `json:"state"`
+		Engine string `json:"engine"`
+		Finished time.Time `json:"finished"`
+		Sources int `json:"sources"`
 		SourceStatus map[string]int `json:"source_status"`
 	}
 	b, ok := readLabJSON(filepath.Join(dir, "status.json"))
@@ -458,15 +461,15 @@ func managedManifest(run string) ([]byte, error) {
 		return nil, errors.New("run is outdated or incomplete")
 	}
 	okSources := status.SourceStatus["ok"] + status.SourceStatus["cached"] + status.SourceStatus["empty"]
-	if status.Engine!="catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
+	if status.Engine != "catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
 		return nil, errors.New("less than 80% of sources were available; previous publication preserved")
 	}
 	var quality struct {
 		Complete bool `json:"complete"`
-		Exported int  `json:"exported"`
+		Exported int `json:"exported"`
 	}
 	b, ok = readLabJSON(filepath.Join(dir, "quality-status.json"))
-	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine!="catalog") {
+	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine != "catalog") {
 		return nil, errors.New("quality pool is incomplete or empty")
 	}
 	f, err := os.Open(filepath.Join(dir, "quality-managed.json"))
@@ -481,19 +484,152 @@ func managedManifest(run string) ([]byte, error) {
 	return b, nil
 }
 
-func (app *App) deliverVPS(ctx context.Context, cfg vpsConfig, run string, body []byte) error {
-	catalog, err := readVPSCatalog(ctx, cfg)
-	if err != nil {
-		return err
+func (app *App) managedManifest(run string, cfg vpsConfig, publisherCheckedAt int64) ([]byte, string, error) {
+	if !safeLabRun(run) {
+		return nil, "", errors.New("invalid run ID")
 	}
-	if strings.Contains(run,"-catalog-")&&!catalog.CatalogExpiry{
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run)
+	var status struct {
+		State        string         `json:"state"`
+		Engine       string         `json:"engine"`
+		Finished     time.Time      `json:"finished"`
+		Sources      int            `json:"sources"`
+		SourceStatus map[string]int `json:"source_status"`
+	}
+	b, ok := readLabJSON(filepath.Join(dir, "status.json"))
+	if !ok || json.Unmarshal(b, &status) != nil || status.State != "complete" ||
+		time.Since(status.Finished) > 24*time.Hour || time.Until(status.Finished) > time.Minute {
+		return nil, "", errors.New("run is outdated or incomplete")
+	}
+	okSources := status.SourceStatus["ok"] + status.SourceStatus["cached"] + status.SourceStatus["empty"]
+	if status.Engine != "catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
+		return nil, "", errors.New("less than 80% of sources were available; previous publication preserved")
+	}
+	var quality struct {
+		Complete bool `json:"complete"`
+		Exported int  `json:"exported"`
+	}
+	b, ok = readLabJSON(filepath.Join(dir, "quality-status.json"))
+	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine != "catalog") {
+		return nil, "", errors.New("quality pool is incomplete or empty")
+	}
+	f, err := os.Open(filepath.Join(dir, "quality-managed.json"))
+	if err != nil {
+		return nil, "", errors.New("run has no managed publication manifest")
+	}
+	defer f.Close()
+	b, err = io.ReadAll(io.LimitReader(f, (32<<20)+1))
+	if err != nil || len(b) == 0 || len(b) > 32<<20 {
+		return nil, "", errors.New("managed publication manifest has an invalid size")
+	}
+	if status.Engine != "catalog" {
+		return b, "", nil
+	}
+
+	selectedIDs, selectionErr := app.readSelectedNodeIDs()
+	if selectionErr != nil {
+		return nil, "", errors.New("cannot read selected node list")
+	}
+	selectionDigest := selectedIDsDigest(selectedIDs)
+	previousDigest := ""
+	if app.vpsDelivery.origin == cfg.Origin && app.vpsDelivery.upload == cfg.Upload && app.vpsDelivery.run == run {
+		previousDigest = app.vpsDelivery.selectionDigest
+	}
+	if selectionDigest == previousDigest {
+		return b, selectionDigest, nil
+	}
+
+	var manifest struct {
+		Version   int              `json:"version"`
+		CheckedAt int64            `json:"checked_at"`
+		Engine    string           `json:"engine"`
+		Proxies   []json.RawMessage `json:"proxies"`
+		Profiles  map[string][]int `json:"profiles"`
+		ExpiresAt []int64          `json:"expires_at"`
+		ConfigIDs []string         `json:"config_ids"`
+	}
+	if json.Unmarshal(b, &manifest) != nil || manifest.Version != 2 || manifest.Engine != "catalog" ||
+		manifest.Profiles == nil || len(manifest.ExpiresAt) != len(manifest.Proxies) {
+		return nil, "", errors.New("catalog publication manifest is invalid")
+	}
+	oldCount := len(manifest.Proxies)
+	hasConfigIDs := len(manifest.ConfigIDs) == oldCount
+	if len(manifest.ConfigIDs) != 0 && !hasConfigIDs {
+		return nil, "", errors.New("catalog configuration index is inconsistent")
+	}
+
+	stamp := max(time.Now().Unix(), manifest.CheckedAt+1, publisherCheckedAt+1)
+	if stamp > time.Now().Unix()+60 {
+		return nil, "", errors.New("publisher clock is too far ahead to safely update this generation")
+	}
+	oldToNew := make(map[int]int, oldCount)
+	newProxies := make([]json.RawMessage, 0, oldCount)
+	newExpiry := make([]int64, 0, oldCount)
+	var newConfigIDs []string
+	if hasConfigIDs {
+		newConfigIDs = make([]string, 0, oldCount)
+	}
+	for oldIndex, expires := range manifest.ExpiresAt {
+		if expires <= stamp {
+			continue
+		}
+		oldToNew[oldIndex] = len(newProxies)
+		newProxies = append(newProxies, manifest.Proxies[oldIndex])
+		newExpiry = append(newExpiry, expires)
+		if hasConfigIDs {
+			newConfigIDs = append(newConfigIDs, manifest.ConfigIDs[oldIndex])
+		}
+	}
+
+	for name, indexes := range manifest.Profiles {
+		remapped := make([]int, 0, len(indexes))
+		for _, oldIndex := range indexes {
+			if oldIndex < 0 || oldIndex >= oldCount {
+				return nil, "", errors.New("catalog profile contains an invalid node index")
+			}
+			if newIndex, ok := oldToNew[oldIndex]; ok {
+				remapped = append(remapped, newIndex)
+			}
+		}
+		manifest.Profiles[name] = remapped
+	}
+	selected := make([]int, 0, len(selectedIDs))
+	if hasConfigIDs {
+		wanted := make(map[string]struct{}, len(selectedIDs))
+		for _, id := range selectedIDs {
+			wanted[strings.ToLower(id)] = struct{}{}
+		}
+		for i, id := range newConfigIDs {
+			if _, ok := wanted[strings.ToLower(id)]; ok {
+				selected = append(selected, i)
+			}
+		}
+	}
+	manifest.Profiles["selected"] = selected
+	manifest.Proxies = newProxies
+	manifest.ExpiresAt = newExpiry
+	if hasConfigIDs {
+		manifest.ConfigIDs = newConfigIDs
+	} else {
+		manifest.ConfigIDs = nil
+	}
+	manifest.CheckedAt = stamp
+	b, err = json.Marshal(manifest)
+	if err != nil || len(b) > 32<<20 {
+		return nil, "", errors.New("catalog publication manifest has an invalid size")
+	}
+	return b, selectionDigest, nil
+}
+
+func (app *App) deliverVPS(ctx context.Context, cfg vpsConfig, run string, body []byte, selectionDigest string, catalog vpsCatalog) error {
+	if strings.Contains(run, "-catalog-") && !catalog.CatalogExpiry {
 		return errors.New("upgrade the managed publisher before publishing catalog generations: expiry capability is missing")
 	}
-	if _, err = vpsRequest(ctx, cfg, http.MethodPut, "/manage/publication", cfg.Upload, body, catalog.Revision); err != nil {
+	if _, err := vpsRequest(ctx, cfg, http.MethodPut, "/manage/publication", cfg.Upload, body, catalog.Revision); err != nil {
 		return err
 	}
-	if check.CatalogEngineEnabled(){
-		app.vpsDelivery=vpsDeliveryState{origin:cfg.Origin,upload:cfg.Upload,run:run,checked:time.Now()}
+	if check.CatalogEngineEnabled() {
+		app.vpsDelivery = vpsDeliveryState{origin: cfg.Origin, upload: cfg.Upload, run: run, selectionDigest: selectionDigest, checked: time.Now()}
 		return nil
 	}
 	cfg.LastRun = run
@@ -519,12 +655,17 @@ func (app *App) publishVPS(c *gin.Context) {
 		vpsError(c, 409, errors.New("configure a publisher first"))
 		return
 	}
-	body, err := managedManifest(req.Run)
+	catalog, err := readVPSCatalog(c.Request.Context(), cfg)
+	if err != nil {
+		vpsError(c, 502, err)
+		return
+	}
+	body, selectionDigest, err := app.managedManifest(req.Run, cfg, catalog.CheckedAt)
 	if err != nil {
 		vpsError(c, 409, err)
 		return
 	}
-	if err = app.deliverVPS(c.Request.Context(), cfg, req.Run, body); err != nil {
+	if err = app.deliverVPS(c.Request.Context(), cfg, req.Run, body, selectionDigest, catalog); err != nil {
 		vpsError(c, 502, err)
 		return
 	}
@@ -562,23 +703,32 @@ func (app *App) publishNewestVPSRun() {
 		}
 		if check.CatalogEngineEnabled() && !strings.Contains(run,"-catalog-"){continue}
 		if !check.CatalogEngineEnabled() && strings.Contains(run,"-catalog-"){continue}
-		if run < cfg.LastRun || (run==cfg.LastRun && (!check.CatalogEngineEnabled() || time.Since(app.vpsDelivery.checked)<10*time.Minute)) {
+		selectionDigest:=app.selectedNodeDigest()
+		if run < cfg.LastRun || (run==cfg.LastRun && (!check.CatalogEngineEnabled() || (selectionDigest==app.vpsDelivery.selectionDigest && time.Since(app.vpsDelivery.checked)<10*time.Minute))) {
 			break
 		}
 		if _, err := os.Stat(filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run, "status.json")); err != nil {
 			if check.CatalogEngineEnabled(){rejected="latest catalog generation is incomplete";break}
 			continue
 		}
-		body, err := managedManifest(run)
+		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		catalog, err := readVPSCatalog(ctx, cfg)
 		if err != nil {
+			cancel()
+			message := err.Error()
+			vpsPublicationError.Store(&message)
+			return
+		}
+		body, selectionDigest, err := app.managedManifest(run, cfg, catalog.CheckedAt)
+		if err != nil {
+			cancel()
 			if rejected == "" {
 				rejected = err.Error()
 			}
 			if check.CatalogEngineEnabled(){break}
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
-		err = app.deliverVPS(ctx, cfg, run, body)
+		err = app.deliverVPS(ctx, cfg, run, body, selectionDigest, catalog)
 		cancel()
 		if err != nil {
 			message := err.Error()

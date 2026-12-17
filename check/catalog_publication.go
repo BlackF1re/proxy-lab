@@ -23,6 +23,7 @@ type catalogManifest struct{
 	Profiles map[string][]int `json:"profiles"`
 	Engine string `json:"engine"`
 	ExpiresAt []int64 `json:"expires_at"`
+	ConfigIDs []string `json:"config_ids,omitempty"`
 }
 
 func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.Time)(catalogManifest,[]Result){
@@ -43,9 +44,12 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 		p["name"]=name
 		r.LabName=name
 		r.ExportEligible=true
+		_,configHash,configErr:=catalogConfig(r.Proxy)
+		if configErr!=nil{continue}
 		i:=len(m.Proxies)
 		m.Proxies=append(m.Proxies,p)
 		m.ExpiresAt=append(m.ExpiresAt,item.Expires)
+		m.ConfigIDs=append(m.ConfigIDs,fmt.Sprintf("%x",configHash[:]))
 		m.Profiles["global"]=append(m.Profiles["global"],i)
 		if containsString(q.PreferredCountries,strings.ToUpper(r.Country))&&publicEgress(r.IP){m.Profiles["preferred"]=append(m.Profiles["preferred"],i)}
 		scores=append(scores,item.Score)
