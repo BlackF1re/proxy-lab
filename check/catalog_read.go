@@ -9,6 +9,7 @@ import (
  "os"
  "path/filepath"
  "sort"
+ "strings"
  "time"
 )
 
@@ -118,4 +119,65 @@ func ReadCatalogNodeHistory(base string,control *LabControl,id string)(LabNodeHi
  sort.Float64s(speeds)
  if n:=len(speeds);n>0{out.MedianMbps=(speeds[(n-1)/2]+speeds[n/2])/2}
  return out,nil
+}
+
+
+// ReadCatalogNodeConfigs retrieves stored configurations by stable catalog ID.
+// The API is read-only and resolves IDs in bounded batches to keep SQL queries
+// below SQLite's parameter limit.
+func ReadCatalogNodeConfigs(base string, control *LabControl, ids []string) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(ids))
+	if len(ids) == 0 { return out, nil }
+	if len(ids) > 5000 { return nil, fmt.Errorf("too many selected node IDs") }
+	hashes := make([][]byte, 0, len(ids))
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		raw, err := hex.DecodeString(id)
+		if err != nil || len(raw) != 32 { return nil, fmt.Errorf("invalid config ID") }
+		key := strings.ToLower(id)
+		if _, ok := wanted[key]; ok { continue }
+		wanted[key] = struct{}{}
+		hashes = append(hashes, raw)
+	}
+	c, err := readCatalog(base, control)
+	if err != nil || c == nil { return out, err }
+	defer c.db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for start := 0; start < len(hashes); start += 400 {
+		end := min(start+400, len(hashes))
+		args := []any{c.jobScope()}
+		marks := make([]string, 0, end-start)
+		for _, hash := range hashes[start:end] {
+			marks = append(marks, "?")
+			args = append(args, hash)
+		}
+		query := `SELECT lower(hex(k.hash)),k.config
+			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			WHERE j.scope=? AND k.hash IN (` + strings.Join(marks, ",") + `)`
+		rows, err := c.db.QueryContext(ctx, query, args...)
+		if err != nil { return nil, err }
+		for rows.Next() {
+			var id string
+			var raw []byte
+			if err = rows.Scan(&id, &raw); err != nil { rows.Close(); return nil, err }
+			if !json.Valid(raw) { rows.Close(); return nil, fmt.Errorf("invalid stored configuration") }
+			out[id] = append(json.RawMessage(nil), raw...)
+		}
+		if err = rows.Err(); err != nil { rows.Close(); return nil, err }
+		rows.Close()
+	}
+	return out, nil
+}
+
+func ReadCatalogNodeConfig(base string, control *LabControl, id string) (map[string]any, error) {
+	configs, err := ReadCatalogNodeConfigs(base, control, []string{id})
+	if err != nil { return nil, err }
+	raw, ok := configs[strings.ToLower(id)]
+	if !ok { return nil, sql.ErrNoRows }
+	var node map[string]any
+	if err = json.Unmarshal(raw, &node); err != nil || node == nil {
+		return nil, fmt.Errorf("invalid stored configuration")
+	}
+	return node, nil
 }
