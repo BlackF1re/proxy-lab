@@ -76,7 +76,13 @@
                 const checkbox = document.createElement("input");
                 checkbox.type = "checkbox";
                 checkbox.dataset.nodeSelect = "1";
-                checkbox.checked = effectiveSelection().has(id);
+                const eligible = row.dataset.nodeEligible === "true";
+                const selected = effectiveSelection().has(id);
+                checkbox.checked = selected;
+                checkbox.disabled = !eligible && !selected;
+                checkbox.title = eligible
+                    ? local("Add this node to the subscription", "Добавить узел в подписку")
+                    : local("Only fresh quality-approved nodes can be added", "Добавлять можно только свежие узлы, прошедшие проверку качества");
                 checkbox.setAttribute("aria-label", local("Select node for subscription", "Выбрать узел для подписки"));
                 checkbox.addEventListener("change", () => changeSelection(id, checkbox.checked));
                 cell.append(checkbox);
