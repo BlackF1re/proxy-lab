@@ -64,9 +64,9 @@ func ShareURI(node map[string]any) (string, error) {
 			tls = "tls"
 		}
 		host, path := shareTransportHostPath(node)
-		config := map[string]string{
-			"v": "2", "ps": name, "add": server, "port": strconv.Itoa(port), "id": uuid,
-			"aid": fmt.Sprint(shareDefault(node["alterId"], 0)),
+		config := map[string]any{
+			"v": "2", "ps": name, "add": server, "port": port, "id": uuid,
+			"aid": shareInteger(shareDefault(node["alterId"], 0)),
 			"scy": shareDefaultString(shareString(node, "cipher"), "auto"),
 			"net": network, "type": "none", "host": host, "path": path, "tls": tls,
 		}
@@ -91,7 +91,7 @@ func ShareURI(node map[string]any) (string, error) {
 			return "", fmt.Errorf("Shadowsocks method or password is missing")
 		}
 		auth := base64.StdEncoding.EncodeToString([]byte(method + ":" + password))
-		return "ss://" + auth + "@" + address + "#" + tag, nil
+		return "ss://" + url.User(auth).String() + "@" + address + "#" + tag, nil
 
 	case "trojan":
 		password := shareString(node, "password")
@@ -352,6 +352,21 @@ func sharePort(v any) (int, bool) {
 		return n, err == nil && n > 0 && n <= 65535
 	default:
 		return 0, false
+	}
+}
+
+func shareInteger(v any) int {
+	switch x := v.(type) {
+	case int: return x
+	case int64: return int(x)
+	case float64: return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	case string:
+		n, _ := strconv.Atoi(x)
+		return n
+	default: return 0
 	}
 }
 
