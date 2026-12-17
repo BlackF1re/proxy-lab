@@ -232,20 +232,19 @@ func (app *App) getNodeShare(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
 		return
 	}
-	if len(uri) > 2500 {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Share URI is too large for a QR code"})
-		return
-	}
-	png, err := qrcode.Encode(uri, qrcode.Medium, 384)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Cannot generate QR code"})
-		return
+	qrDataURL := ""
+	qrError := ""
+	png, qrErr := qrcode.Encode(uri, qrcode.Low, 384)
+	if qrErr != nil {
+		qrError = "This URI is too large for a QR code; copy the share link instead."
+	} else {
+		qrDataURL = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	}
 	name, _ := proxy["name"].(string)
 	protocol, _ := proxy["type"].(string)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"id": id, "name": name, "protocol": protocol, "uri": uri,
-		"qr_data_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
+		"qr_data_url": qrDataURL, "qr_error": qrError,
 	})
 }
