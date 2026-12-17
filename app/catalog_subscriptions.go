@@ -59,6 +59,37 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 	router.HEAD("/sub/*path",sub)
 }
 
+
+func readFreshCatalogConfigIDs(base string, now int64) (map[string]struct{}, error) {
+	entries, err := os.ReadDir(base)
+	if err != nil { return nil, err }
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() > entries[j].Name() })
+	for _, entry := range entries {
+		if !entry.IsDir() || !safeLabRun(entry.Name()) || !strings.Contains(entry.Name(), "-catalog-") { continue }
+		path := filepath.Join(base, entry.Name(), "quality-managed.json")
+		raw, err := os.ReadFile(path)
+		if err != nil { return nil, err }
+		if len(raw) == 0 || len(raw) > 32<<20 { return nil, io.ErrUnexpectedEOF }
+		var manifest struct {
+			Version int `json:"version"`
+			Engine string `json:"engine"`
+			Proxies []json.RawMessage `json:"proxies"`
+			ConfigIDs []string `json:"config_ids"`
+			ExpiresAt []int64 `json:"expires_at"`
+		}
+		if json.Unmarshal(raw, &manifest) != nil || manifest.Version != 2 || manifest.Engine != "catalog" ||
+			len(manifest.ConfigIDs) != len(manifest.Proxies) || len(manifest.ExpiresAt) != len(manifest.Proxies) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		ids := make(map[string]struct{}, len(manifest.ConfigIDs))
+		for i, id := range manifest.ConfigIDs {
+			if manifest.ExpiresAt[i] > now { ids[strings.ToLower(id)] = struct{}{} }
+		}
+		return ids, nil
+	}
+	return nil, os.ErrNotExist
+}
+
 func readFreshCatalogProfile(base,profile string,now int64,selected ...[]string)([]map[string]any,error){
 	entries,err:=os.ReadDir(base)
 	if err!=nil{return nil,err}
