@@ -611,12 +611,17 @@ func (app *App) publishVPS(c *gin.Context) {
 		vpsError(c, 409, errors.New("configure a publisher first"))
 		return
 	}
-	body, selectionDigest, err := app.managedManifest(req.Run, cfg)
+	catalog, err := readVPSCatalog(c.Request.Context(), cfg)
+	if err != nil {
+		vpsError(c, 502, err)
+		return
+	}
+	body, selectionDigest, err := app.managedManifest(req.Run, cfg, catalog.CheckedAt)
 	if err != nil {
 		vpsError(c, 409, err)
 		return
 	}
-	if err = app.deliverVPS(c.Request.Context(), cfg, req.Run, body, selectionDigest); err != nil {
+	if err = app.deliverVPS(c.Request.Context(), cfg, req.Run, body, selectionDigest, catalog); err != nil {
 		vpsError(c, 502, err)
 		return
 	}
@@ -662,16 +667,24 @@ func (app *App) publishNewestVPSRun() {
 			if check.CatalogEngineEnabled(){rejected="latest catalog generation is incomplete";break}
 			continue
 		}
-		body, selectionDigest, err := app.managedManifest(run, cfg)
+		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		catalog, err := readVPSCatalog(ctx, cfg)
 		if err != nil {
+			cancel()
+			message := err.Error()
+			vpsPublicationError.Store(&message)
+			return
+		}
+		body, selectionDigest, err := app.managedManifest(run, cfg, catalog.CheckedAt)
+		if err != nil {
+			cancel()
 			if rejected == "" {
 				rejected = err.Error()
 			}
 			if check.CatalogEngineEnabled(){break}
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
-		err = app.deliverVPS(ctx, cfg, run, body, selectionDigest)
+		err = app.deliverVPS(ctx, cfg, run, body, selectionDigest, catalog)
 		cancel()
 		if err != nil {
 			message := err.Error()
