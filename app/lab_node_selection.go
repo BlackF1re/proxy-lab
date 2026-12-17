@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/skip2/go-qrcode"
 	"github.com/BlackF1re/proxy-lab/check"
