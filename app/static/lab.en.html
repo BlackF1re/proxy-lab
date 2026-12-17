@@ -252,9 +252,10 @@ function metric(root,label,v){const e=node("div",undefined,"metric");e.append(no
 const labels={confirmation_failed:"Confirmation failed",slow_confirmation:"Confirmation slow",quality_deferred:"Quality retry deferred",non_proxy_type:"Not a proxy",content_failed:"Content",stability_failed:"Repeat connections",speed_small_failed:"Small file: failed",slow_small:"Small file: slow",speed_large_failed:"Large file: failed",slow:"Large file: slow",passed:"Passed",ready_speed:"Incomplete",latency_failed:"Slow response",secondary_speed_failed:"Second resource: failed",slow_secondary:"Second resource: slow"};
 function bars(root,items){root.replaceChildren();if(!items.length){root.append(node("p","No data","mut"));return}const max=Math.max(1,...items.map(x=>Number(x[1])||0));const total=items.reduce((n,x)=>n+(Number(x[1])||0),0);for(const [l,v,code] of items){const r=node("div",undefined,"chart-row"),b=node("div",undefined,"bar"),i=node("i");i.style.width=v/max*100+"%";b.append(i);r.tabIndex=0;r.title=l+" · "+number(v);r.setAttribute("aria-label",r.title);r.append(code?countryElement(code):node("span",l),b,node("span",number(v)));root.append(r)}}
 
-function catalogDuration(seconds){
+function catalogDuration(seconds,ru){
  const n=Math.max(0,Math.floor(Number(seconds)||0)),d=Math.floor(n/86400),h=Math.floor(n%86400/3600),m=Math.floor(n%3600/60),s=n%60;
- if(d)return d+" д "+h+" ч";if(h)return h+" ч "+m+" мин";if(m)return m+" мин "+s+" с";return s+" с";
+ if(ru){if(d)return d+" д "+h+" ч";if(h)return h+" ч "+m+" мин";if(m)return m+" мин "+s+" с";return s+" с";}
+ if(d)return d+" d "+h+" h";if(h)return h+" h "+m+" min";if(m)return m+" min "+s+" s";return s+" s";
 }
 function catalogFlowStep(root,index,name,detail,value,state,sub,parts){
  const step=node("div",undefined,"flow-step catalog-flow-step "+state),mark=node("span",state==="done"?"✓":state==="failed"?"!":String(index),"flow-num"),txt=node("div"),count=node("div",value===undefined||value===null?"—":String(value),"flow-count");
@@ -303,7 +304,7 @@ function renderCatalog(){
   configurations:"Configurations",indexed:"catalog records",indexedJobs:"jobs seeded",availability:"Availability checks",checks:"checks",perSecond:"/s",quality:"Quality checks",published:"Publication",publishedNodes:"nodes in latest generation",notPublished:"not published yet",
   new:"New",alive:"Alive",failedNodes:"Failed",primaryQueue:"new jobs queued",dueQuality:"awaiting checks",qualityPool:"quality-approved",
   poolConfigs:"Configurations",poolAlive:"Alive now",poolQuality:"Quality-approved",poolSources:"Sources",
-  primaryRate:"Availability",qualityRate:"Quality",total:"total",slots:"Admitted worker slots",primarySlots:"Availability",qualitySlots:"Quality",eta:"New-queue estimate",queueEmpty:"new queue is empty",etaUnknown:"not enough data yet",
+  primaryRate:"Availability",qualityRate:"Quality",total:"total",slots:"Admitted worker slots",primarySlots:"Availability",qualitySlots:"Quality",eta:"New-queue estimate (≈)",queueEmpty:"new queue is empty",etaUnknown:"not enough data yet",
   cpu:"Checker CPU",hostCpu:"Device CPU",goMemory:"Go memory",systemFree:"System available",storage:"Catalog storage",qualityBudget:"Quality traffic budget",unlimited:"unlimited",pressure:"Load state",
   sourceWarn:"source errors",workerWarn:"worker errors",memWarn:"memory pressure",cpuWarn:"CPU pressure",diskWarn:"disk or I/O pressure",routeWarn:"routing-priority pause",adaptive:"CPU is adaptively managed",noWarnings:"No errors or resource limits reported",
   lastPublish:"last publication",refreshPasses:"refresh passes",sourceStage:"Source retrieval and refresh",catalogStage:"Configuration catalog and deduplication",availableStage:"Availability checks",qualityStage:"Deep quality checks",publishStage:"Publish eligible nodes",
@@ -315,7 +316,7 @@ function renderCatalog(){
  const warnings=[];if(c.source_error)warnings.push(t.sourceWarn);if(c.worker_error)warnings.push(t.workerWarn);if(c.memory_pressure)warnings.push(t.memWarn);if(c.cpu_pressure)warnings.push(t.cpuWarn);if(c.disk_pressure||c.io_pressure)warnings.push(t.diskWarn);if(c.traffic_busy||c.routing_pause)warnings.push(t.routeWarn);
  const live=$("catalogLive");live.className="catalog-live "+(stale?"stale":paused?"paused":warnings.length?"warning":"live");live.textContent=stale?t.stale:paused?t.paused:warnings.length?t.warning:t.running;
  const uptime=Number(c.uptime_seconds)||0,updated=c.updated?new Date(Number(c.updated)*1000).toLocaleTimeString(ru?"ru-RU":"en-US"):"—";
- $("catalogTime").textContent=t.uptime+": "+catalogDuration(uptime)+" · "+t.updated+": "+updated;
+ $("catalogTime").textContent=t.uptime+": "+catalogDuration(uptime,ru)+" · "+t.updated+": "+updated;
  const flow=$("catalogFlow");flow.replaceChildren();
  const seeded=newJobs+aliveJobs+failedJobs,probeWorkers=n("probe_workers"),qualityWorkers=n("quality_workers");
  catalogFlowStep(flow,1,t.sourceStage,sourceCount+" "+t.sources.toLowerCase()+" · "+n("source_passes")+" "+t.refreshPasses,number(sourceCount),c.source_error?"failed":stale?"wait":"running",c.source_error?t.sourceError:t.currentRate);
@@ -334,7 +335,7 @@ function renderCatalog(){
  catalogRate(rates,t.primaryRate,fmtRate(probeRate),number(probes)+" "+t.total);
  catalogRate(rates,t.qualityRate,fmtRate(qRate),number(qChecks)+" "+t.total);
  performance.append(rates);
- const queueEstimate=newJobs===0?t.queueEmpty:probeRate>0.01?catalogDuration(newJobs/probeRate):t.etaUnknown;
+ const queueEstimate=newJobs===0?t.queueEmpty:probeRate>0.01?catalogDuration(newJobs/(probeRate*.6),ru):t.etaUnknown;
  const data=node("div",undefined,"catalog-data-list");
  for(const item of [[t.primarySlots,number(probeWorkers)],[t.qualitySlots,number(qualityWorkers)],[t.eta,queueEstimate]]){const row=node("div",undefined,"catalog-data-row");row.append(node("span",item[0]),node("strong",item[1]));data.append(row)}
  performance.append(data);

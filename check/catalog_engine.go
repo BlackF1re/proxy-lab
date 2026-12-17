@@ -429,7 +429,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 // executes concurrently inside this process. Use a single writer service
 // per data directory. Settings are snapshotted for the lifetime of the engine.
 func RunLabCatalog(parent context.Context,saveGeneration func(string,[]Result)(int,error))error{
-	catalogEngineStartedAt.CompareAndSwap(0,time.Now().Unix())
+	catalogEngineStartedAt.Store(time.Now().Unix())
 	resetLabProgress()
 	for parent.Err()==nil{
 		err:=runLabCatalogOnce(parent,saveGeneration)
