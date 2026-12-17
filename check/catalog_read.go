@@ -48,7 +48,11 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
  now:=time.Now()
  if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
- args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now)}
+ args:=[]any{
+  now.Add(-c.probeFreshness()).Unix(),
+  now.Add(-c.qualityFreshness()).Unix(),
+  c.jobScope(),c.scope,c.sourceCutoff(now),
+ }
  if query!="" {
   condition=` AND (instr(lower(json_extract(k.config,'$.server')),lower(?))>0
    OR instr(lower(hex(k.hash)),lower(?))>0
@@ -63,7 +67,8 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
   if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}
  }
  rows,err:=c.db.QueryContext(ctx,`SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
- CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END
+ CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END,
+ j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=?
  FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
  LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
  LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
@@ -73,7 +78,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  for rows.Next(){
   var v LabNodeRow
   var raw []byte
-  if err=rows.Scan(&v.ID,&v.Server,&v.Protocol,&v.Checked,&v.Alive,&v.Reason,&v.LatencyMS,&raw);err!=nil{return nil,err}
+  if err=rows.Scan(&v.ID,&v.Server,&v.Protocol,&v.Checked,&v.Alive,&v.Reason,&v.LatencyMS,&raw,&v.Eligible);err!=nil{return nil,err}
   if json.Valid(raw){v.Quality=json.RawMessage(raw)}
   out=append(out,v)
  }
