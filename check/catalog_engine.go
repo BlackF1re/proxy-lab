@@ -35,6 +35,9 @@ type catalogRuntime struct{
 	probeLimit atomic.Int32
 	qualityLimit atomic.Int32
 	probes atomic.Uint64
+	newProbes atomic.Uint64
+	aliveProbes atomic.Uint64
+	failedProbes atomic.Uint64
 	qualities atomic.Uint64
 	sourcePasses atomic.Uint64
 	sourceError atomic.Bool
@@ -77,6 +80,9 @@ type catalogRuntime struct{
 	qualityBudget *catalogQualityBudget
 	lastStatusTime time.Time
 	lastProbeCount uint64
+	lastNewProbeCount uint64
+	lastAliveProbeCount uint64
+	lastFailedProbeCount uint64
 	lastQualityCount uint64
 	startedAt int64
 	lastPublication atomic.Int64
@@ -177,7 +183,14 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		}
 		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now(),reason)
 		cancel()
-		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{r.probes.Add(1)}
+		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{
+			r.probes.Add(1)
+			switch j.class{
+			case catalogNew:r.newProbes.Add(1)
+			case catalogAlive:r.aliveProbes.Add(1)
+			case catalogFailed:r.failedProbes.Add(1)
+			}
+		}
 	}
 }
 
@@ -407,21 +420,26 @@ func(r *catalogRuntime) status(ctx context.Context){
 		if err:=r.catalog.db.QueryRowContext(ctx,q.query,q.args...).Scan(q.target);err!=nil{return}
 	}
 	probeRate,qualityRate:=float64(0),float64(0)
+	newRate,aliveRate,failedRate:=float64(0),float64(0),float64(0)
 	current,qualityCurrent:=r.probes.Load(),r.qualities.Load()
+	newCurrent,aliveCurrent,failedCurrent:=r.newProbes.Load(),r.aliveProbes.Load(),r.failedProbes.Load()
 	if !r.lastStatusTime.IsZero(){
 		elapsed:=max(1,time.Since(r.lastStatusTime).Seconds())
 		probeRate=float64(current-r.lastProbeCount)/elapsed
 		qualityRate=float64(qualityCurrent-r.lastQualityCount)/elapsed
+		newRate=float64(newCurrent-r.lastNewProbeCount)/elapsed
+		aliveRate=float64(aliveCurrent-r.lastAliveProbeCount)/elapsed
+		failedRate=float64(failedCurrent-r.lastFailedProbeCount)/elapsed
 		if probeRate>0&&failedJobs>0{
 			// Reserve approximately a tenth of observed capacity for retries.
 			days:=min(180.,max(7.,float64(failedJobs)/(probeRate*.1*86400)))
 			r.catalog.coldRetry.Store(int64(time.Duration(days*float64(24*time.Hour))))
 		}
 	}
-	r.lastStatusTime,r.lastProbeCount,r.lastQualityCount=time.Now(),current,qualityCurrent
+	r.lastStatusTime,r.lastProbeCount,r.lastNewProbeCount,r.lastAliveProbeCount,r.lastFailedProbeCount,r.lastQualityCount=time.Now(),current,newCurrent,aliveCurrent,failedCurrent,qualityCurrent
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"new_probes":newCurrent,"alive_probes":aliveCurrent,"failed_probes":failedCurrent,"new_probe_rate":newRate,"alive_probe_rate":aliveRate,"failed_probe_rate":failedRate,"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}
 }
 

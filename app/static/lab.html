@@ -293,7 +293,7 @@ function renderCatalog(){
   configurations:"Конфигурации",indexed:"записей в каталоге",indexedJobs:"поставлено в очередь",availability:"Проверка доступности",checks:"проверок",perSecond:"/с",quality:"Проверка качества",published:"Публикация",publishedNodes:"узлов в последнем поколении",notPublished:"ещё не публиковалось",
   new:"Новые",alive:"Доступны",failedNodes:"Отказавшие",primaryQueue:"новых в очереди",dueQuality:"ожидают проверки",qualityPool:"прошли отбор качества",
   poolConfigs:"Всего конфигураций",poolAlive:"Доступны",poolQuality:"Качественные",poolSources:"Источники",
-  primaryRate:"Доступность",qualityRate:"Качество",total:"всего",slots:"Допущено рабочих слотов",primarySlots:"Проверка доступности",qualitySlots:"Проверка качества",eta:"Оценка очереди новых (≈)",queueEmpty:"новая очередь пуста",etaUnknown:"пока недостаточно данных",
+  probeTotal:"Доступность",newRate:"Новые",aliveRate:"Повтор доступных",failedRate:"Повтор отказов",qualityRate:"Качество",checks:"проверок",total:"всего",slots:"Допущено рабочих слотов",primarySlots:"Проверка доступности",qualitySlots:"Проверка качества",eta:"Оценка очереди новых (≈)",queueEmpty:"новая очередь пуста",etaUnknown:"пока недостаточно данных",
   cpu:"CPU чекера",hostCpu:"CPU устройства",goMemory:"Память Go",systemFree:"Свободно системе",storage:"Каталог на диске",qualityBudget:"Бюджет трафика качества",unlimited:"без ограничения",pressure:"Состояние нагрузки",
   sourceWarn:"ошибка источников",workerWarn:"ошибка рабочего потока",memWarn:"ограничение памяти",cpuWarn:"ограничение CPU",diskWarn:"ограничение диска или ввода-вывода",routeWarn:"пауза ради маршрутизации",adaptive:"CPU управляется адаптивно",noWarnings:"Ошибок и ограничений не обнаружено",
   lastPublish:"последняя публикация",refreshPasses:"циклов обновления",sourceStage:"Получение и обновление источников",catalogStage:"Каталог и дедупликация конфигураций",availableStage:"Проверка доступности",qualityStage:"Углублённая проверка качества",publishStage:"Публикация пригодных узлов",
@@ -332,7 +332,10 @@ function renderCatalog(){
   const card=node("div",undefined,"catalog-kpi");card.append(node("span",item[0]),node("strong",number(item[1])));kpis.append(card);
  }
  const performance=$("catalogPerformance");performance.replaceChildren();const rates=node("div",undefined,"catalog-rate-grid");
- catalogRate(rates,t.primaryRate,fmtRate(probeRate),number(probes)+" "+t.total);
+ catalogRate(rates,t.probeTotal,fmtRate(probeRate),number(probes)+" "+t.total);
+ catalogRate(rates,t.newRate,fmtRate(c.new_probe_rate),number(c.new_probes)+" "+t.checks);
+ catalogRate(rates,t.aliveRate,fmtRate(c.alive_probe_rate),number(c.alive_probes)+" "+t.checks);
+ catalogRate(rates,t.failedRate,fmtRate(c.failed_probe_rate),number(c.failed_probes)+" "+t.checks);
  catalogRate(rates,t.qualityRate,fmtRate(qRate),number(qChecks)+" "+t.total);
  performance.append(rates);
  const queueEstimate=newJobs===0?t.queueEmpty:probeRate>0.01?catalogDuration(newJobs/(probeRate*.6),ru):t.etaUnknown;

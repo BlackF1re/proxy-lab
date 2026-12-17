@@ -304,7 +304,7 @@ function renderCatalog(){
   configurations:"Configurations",indexed:"catalog records",indexedJobs:"jobs seeded",availability:"Availability checks",checks:"checks",perSecond:"/s",quality:"Quality checks",published:"Publication",publishedNodes:"nodes in latest generation",notPublished:"not published yet",
   new:"New",alive:"Alive",failedNodes:"Failed",primaryQueue:"new jobs queued",dueQuality:"awaiting checks",qualityPool:"quality-approved",
   poolConfigs:"Configurations",poolAlive:"Alive now",poolQuality:"Quality-approved",poolSources:"Sources",
-  primaryRate:"Availability",qualityRate:"Quality",total:"total",slots:"Admitted worker slots",primarySlots:"Availability",qualitySlots:"Quality",eta:"New-queue estimate (≈)",queueEmpty:"new queue is empty",etaUnknown:"not enough data yet",
+  probeTotal:"Availability",newRate:"New nodes",aliveRate:"Alive rechecks",failedRate:"Failed retries",qualityRate:"Quality",checks:"checks",total:"total",slots:"Admitted worker slots",primarySlots:"Availability",qualitySlots:"Quality",eta:"New-queue estimate (≈)",queueEmpty:"new queue is empty",etaUnknown:"not enough data yet",
   cpu:"Checker CPU",hostCpu:"Device CPU",goMemory:"Go memory",systemFree:"System available",storage:"Catalog storage",qualityBudget:"Quality traffic budget",unlimited:"unlimited",pressure:"Load state",
   sourceWarn:"source errors",workerWarn:"worker errors",memWarn:"memory pressure",cpuWarn:"CPU pressure",diskWarn:"disk or I/O pressure",routeWarn:"routing-priority pause",adaptive:"CPU is adaptively managed",noWarnings:"No errors or resource limits reported",
   lastPublish:"last publication",refreshPasses:"refresh passes",sourceStage:"Source retrieval and refresh",catalogStage:"Configuration catalog and deduplication",availableStage:"Availability checks",qualityStage:"Deep quality checks",publishStage:"Publish eligible nodes",
@@ -332,7 +332,10 @@ function renderCatalog(){
   const card=node("div",undefined,"catalog-kpi");card.append(node("span",item[0]),node("strong",number(item[1])));kpis.append(card);
  }
  const performance=$("catalogPerformance");performance.replaceChildren();const rates=node("div",undefined,"catalog-rate-grid");
- catalogRate(rates,t.primaryRate,fmtRate(probeRate),number(probes)+" "+t.total);
+ catalogRate(rates,t.probeTotal,fmtRate(probeRate),number(probes)+" "+t.total);
+ catalogRate(rates,t.newRate,fmtRate(c.new_probe_rate),number(c.new_probes)+" "+t.checks);
+ catalogRate(rates,t.aliveRate,fmtRate(c.alive_probe_rate),number(c.alive_probes)+" "+t.checks);
+ catalogRate(rates,t.failedRate,fmtRate(c.failed_probe_rate),number(c.failed_probes)+" "+t.checks);
  catalogRate(rates,t.qualityRate,fmtRate(qRate),number(qChecks)+" "+t.total);
  performance.append(rates);
  const queueEstimate=newJobs===0?t.queueEmpty:probeRate>0.01?catalogDuration(newJobs/(probeRate*.6),ru):t.etaUnknown;
