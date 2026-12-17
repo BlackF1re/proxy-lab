@@ -440,6 +440,50 @@ func (app *App) changeVPSProfile(c *gin.Context) {
 	c.JSON(200, gin.H{"updated": true})
 }
 
+// managedManifest preserves the legacy run-validation helper used by
+// non-catalog publication tests and callers. Catalog generations require the
+// App-aware path below so selected profile indexes and expiry are preserved.
+func managedManifest(run string) ([]byte, error) {
+	if !safeLabRun(run) {
+		return nil, errors.New("invalid run ID")
+	}
+	dir := filepath.Join(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), run)
+	var status struct {
+		State string `json:"state"`
+		Engine string `json:"engine"`
+		Finished time.Time `json:"finished"`
+		Sources int `json:"sources"`
+		SourceStatus map[string]int `json:"source_status"`
+	}
+	b, ok := readLabJSON(filepath.Join(dir, "status.json"))
+	if !ok || json.Unmarshal(b, &status) != nil || status.State != "complete" ||
+		time.Since(status.Finished) > 24*time.Hour || time.Until(status.Finished) > time.Minute {
+		return nil, errors.New("run is outdated or incomplete")
+	}
+	okSources := status.SourceStatus["ok"] + status.SourceStatus["cached"] + status.SourceStatus["empty"]
+	if status.Engine != "catalog" && status.Sources > 0 && okSources*100 < 80*status.Sources {
+		return nil, errors.New("less than 80% of sources were available; previous publication preserved")
+	}
+	var quality struct {
+		Complete bool `json:"complete"`
+		Exported int `json:"exported"`
+	}
+	b, ok = readLabJSON(filepath.Join(dir, "quality-status.json"))
+	if !ok || json.Unmarshal(b, &quality) != nil || !quality.Complete || (quality.Exported < 1 && status.Engine != "catalog") {
+		return nil, errors.New("quality pool is incomplete or empty")
+	}
+	f, err := os.Open(filepath.Join(dir, "quality-managed.json"))
+	if err != nil {
+		return nil, errors.New("run has no managed publication manifest")
+	}
+	defer f.Close()
+	b, err = io.ReadAll(io.LimitReader(f, (32<<20)+1))
+	if err != nil || len(b) == 0 || len(b) > 32<<20 {
+		return nil, errors.New("managed publication manifest has an invalid size")
+	}
+	return b, nil
+}
+
 func (app *App) managedManifest(run string, cfg vpsConfig, publisherCheckedAt int64) ([]byte, string, error) {
 	if !safeLabRun(run) {
 		return nil, "", errors.New("invalid run ID")
