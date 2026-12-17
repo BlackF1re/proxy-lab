@@ -61,7 +61,7 @@
     function decorateRows() {
         if (!featureEnabled) return;
         const header = root.querySelector("tr");
-        if (header && !header.querySelector("th[data-node-select-heading]")) {
+        if (header && header.querySelector("th") && !header.querySelector("th[data-node-select-heading]")) {
             const th = document.createElement("th");
             th.dataset.nodeSelectHeading = "1";
             th.textContent = local("Subscription", "Подписка");
