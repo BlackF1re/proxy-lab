@@ -92,14 +92,22 @@ func (app *App) writeSelectedNodeIDsLocked(ids []string) error {
 	return utils.WritePreference(app.selectedNodesPath(), raw)
 }
 
-func (app *App) selectedNodeDigest() string {
-	ids, err := app.readSelectedNodeIDs()
-	if err != nil || len(ids) == 0 {
+func selectedIDsDigest(ids []string) string {
+	normalized, err := normalizeSelectedIDs(ids)
+	if err != nil || len(normalized) == 0 {
 		sum := sha256.Sum256(nil)
 		return hex.EncodeToString(sum[:])
 	}
-	sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+	sum := sha256.Sum256([]byte(strings.Join(normalized, "\n")))
 	return hex.EncodeToString(sum[:])
+}
+
+func (app *App) selectedNodeDigest() string {
+	ids, err := app.readSelectedNodeIDs()
+	if err != nil {
+		return ""
+	}
+	return selectedIDsDigest(ids)
 }
 
 func (app *App) getNodeSelection(c *gin.Context) {
