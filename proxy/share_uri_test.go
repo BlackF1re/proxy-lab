@@ -33,7 +33,7 @@ func TestShareURIVMess(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(got,"vmess://"))
 	if err != nil { t.Fatal(err) }
-	var data map[string]string
+	var data map[string]any
 	if json.Unmarshal(raw,&data)!=nil || data["net"]!="ws" || data["path"]!="/vpn" || data["host"]!="cdn.example.org" || data["tls"]!="tls" {
 		t.Fatalf("bad VMess link: %s", got)
 	}
