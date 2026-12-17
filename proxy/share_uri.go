@@ -90,7 +90,7 @@ func ShareURI(node map[string]any) (string, error) {
 		if method == "" || password == "" {
 			return "", fmt.Errorf("Shadowsocks method or password is missing")
 		}
-		auth := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + password))
+		auth := base64.StdEncoding.EncodeToString([]byte(method + ":" + password))
 		return "ss://" + auth + "@" + address + "#" + tag, nil
 
 	case "trojan":
@@ -113,7 +113,7 @@ func ShareURI(node map[string]any) (string, error) {
 	case "socks5":
 		username, password := shareString(node, "username"), shareString(node, "password")
 		if username != "" || password != "" {
-			auth := base64.RawURLEncoding.EncodeToString([]byte(username + ":" + password))
+			auth := url.UserPassword(username, password).String()
 			return "socks://" + auth + "@" + address + "#" + tag, nil
 		}
 		return "socks://" + address + "#" + tag, nil
