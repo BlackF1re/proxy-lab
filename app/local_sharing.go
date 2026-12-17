@@ -121,6 +121,7 @@ func(app *App) localSharingStatus(c *check.LabControl) localShareStatus{
  for _,host:=range sorted{
   base:="http://"+net.JoinHostPort(host,strconv.Itoa(s.port))+"/"+s.token
   out.Links=append(out.Links,localShareLink{"global",base+"/all.yaml"},localShareLink{"preferred",base+"/sub/profiles/preferred.yaml"})
+		out.Links=append(out.Links,localShareLink{"selected",base+"/sub/profiles/selected.yaml"})
   if c.Quality!=nil{for _,p:=range c.Quality.Profiles{out.Links=append(out.Links,localShareLink{p.Name,base+"/sub/profiles/"+p.Name+".yaml"})}}
  }
  return out
