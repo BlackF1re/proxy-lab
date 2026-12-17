@@ -48,3 +48,19 @@ func TestShareURIOtherProtocols(t *testing.T) {
 	}
 	for _,tc:=range cases { t.Run(tc.name,func(t *testing.T){got,err:=ShareURI(tc.node);if err!=nil||!strings.HasPrefix(got,tc.prefix){t.Fatalf("%s %v",got,err)}}) }
 }
+
+func TestShareURIWireGuard(t *testing.T) {
+	got, err := ShareURI(map[string]any{
+		"type":"wireguard", "server":"example.org", "port":51820,
+		"private-key":"private", "public-key":"peer", "ip":"10.0.0.2/32",
+		"mtu":1420, "reserved":[]any{1,22,33},
+	})
+	if err != nil { t.Fatal(err) }
+	u, err := url.Parse(got)
+	if err != nil { t.Fatal(err) }
+	if u.Scheme!="wireguard" || u.User.Username()!="private" ||
+		u.Query().Get("publickey")!="peer" || u.Query().Get("address")!="10.0.0.2/32" ||
+		u.Query().Get("mtu")!="1420" || u.Query().Get("reserved")!="1,22,33" {
+		t.Fatalf("unexpected WireGuard link: %s", got)
+	}
+}
