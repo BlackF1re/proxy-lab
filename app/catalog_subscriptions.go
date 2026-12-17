@@ -113,7 +113,7 @@ func readFreshCatalogProfile(base,profile string,now int64,selected ...[]string)
 		if json.Unmarshal(b,&m)!=nil||m.Version!=2||m.Engine!="catalog"||len(m.Expires)!=len(m.Proxies){return nil,io.ErrUnexpectedEOF}
 		if profile=="selected"{
 			if len(selected)==0||len(selected[0])==0{return []map[string]any{},nil}
-			if len(m.ConfigIDs)!=len(m.Proxies){return nil,io.ErrUnexpectedEOF}
+			// Older catalog generations have no stable index; keep the\n\t\t\t// selected subscription valid but empty until the next generation.\n\t\t\tif len(m.ConfigIDs)!=len(m.Proxies){return []map[string]any{},nil}
 			wanted:=make(map[string]struct{},len(selected[0]))
 			for _,id:=range selected[0]{wanted[strings.ToLower(id)]=struct{}{}}
 			nodes:=make([]map[string]any,0,min(len(wanted),len(m.Proxies)))
