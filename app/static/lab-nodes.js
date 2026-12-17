@@ -158,8 +158,11 @@
             $("nodeShareTitle").textContent = local("Import into Happ", "Импорт в Happ");
             shareMeta.textContent = [data.name || id.slice(0, 12), data.protocol || ""].filter(Boolean).join(" · ");
             uri.value = data.uri;
-            qr.src = data.qr_data_url;
+            qr.parentElement.classList.toggle("hidden", !data.qr_data_url);
+            if (data.qr_data_url) qr.src = data.qr_data_url;
+            else qr.removeAttribute("src");
             qr.alt = local("QR code for " + (data.name || "proxy"), "QR-код узла " + (data.name || ""));
+            if (data.qr_error) shareMeta.textContent += " · " + data.qr_error;
             dialog.classList.remove("hidden");
             $("copyNodeShare").focus();
         } catch (error) {
