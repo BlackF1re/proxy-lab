@@ -154,6 +154,17 @@ func (app *App) updateNodeSelection(c *gin.Context) {
 		return
 	}
 	if len(add) > 0 {
+		eligible, err := readFreshCatalogConfigIDs(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")), time.Now().Unix())
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "The current quality-approved catalog is unavailable"})
+			return
+		}
+		for _, id := range add {
+			if _, ok := eligible[id]; !ok {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Only fresh, quality-approved nodes can be added to a subscription"})
+				return
+			}
+		}
 		found, err := check.ReadCatalogNodeConfigs(os.Getenv("SUB_CHECK_AUDIT_DIR"), control, add)
 		if err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Node database is unavailable"})
