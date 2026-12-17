@@ -505,7 +505,7 @@ func (app *App) managedManifest(run string, cfg vpsConfig) ([]byte, string, erro
 	} else {
 		manifest.Profiles["selected"] = []int{}
 	}
-	selectionDigest := app.selectedNodeDigest()
+	selectionDigest := selectedIDsDigest(selectedIDs)
 	previousDigest := ""
 	if app.vpsDelivery.origin == cfg.Origin && app.vpsDelivery.upload == cfg.Upload && app.vpsDelivery.run == run {
 		previousDigest = app.vpsDelivery.selectionDigest
