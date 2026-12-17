@@ -117,7 +117,7 @@ func (app *App) getNodeSelection(c *gin.Context) {
 	}
 	ids, err := app.readSelectedNodeIDs()
 	if err != nil {
-		c.JSON(http.Status500InternalServerError, gin.H{"error": "Cannot read node selection"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Cannot read node selection"})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
