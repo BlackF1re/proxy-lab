@@ -46,7 +46,21 @@ func TestShareURIOtherProtocols(t *testing.T) {
 		{"socks",map[string]any{"type":"socks5","server":"example.org","port":1080,"username":"u","password":"p"},"socks://"},
 		{"hy2",map[string]any{"type":"hysteria2","server":"example.org","port":443,"password":"secret"},"hysteria2://"},
 	}
-	for _,tc:=range cases { t.Run(tc.name,func(t *testing.T){got,err:=ShareURI(tc.node);if err!=nil||!strings.HasPrefix(got,tc.prefix){t.Fatalf("%s %v",got,err)}}) }
+	for _,tc:=range cases {
+		t.Run(tc.name,func(t *testing.T){
+			got,err:=ShareURI(tc.node)
+			if err!=nil||!strings.HasPrefix(got,tc.prefix){t.Fatalf("%s %v",got,err)}
+			parsed,err:=url.Parse(got);if err!=nil{t.Fatal(err)}
+			switch tc.name {
+			case "ss":
+				auth,err:=base64.StdEncoding.DecodeString(parsed.User.Username())
+				if err!=nil||string(auth)!="aes-128-gcm:secret"{t.Fatalf("invalid Shadowsocks auth: %q (%v)",auth,err)}
+			case "socks":
+				user,_:=parsed.User.Username();password,_:=parsed.User.Password()
+				if user!="u"||password!="p"{t.Fatalf("invalid SOCKS credentials: %q / %q",user,password)}
+			}
+		})
+	}
 }
 
 func TestShareURIWireGuard(t *testing.T) {
