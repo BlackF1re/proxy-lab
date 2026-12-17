@@ -56,7 +56,7 @@ func TestShareURIOtherProtocols(t *testing.T) {
 				auth,err:=base64.StdEncoding.DecodeString(parsed.User.Username())
 				if err!=nil||string(auth)!="aes-128-gcm:secret"{t.Fatalf("invalid Shadowsocks auth: %q (%v)",auth,err)}
 			case "socks":
-				user,_:=parsed.User.Username();password,_:=parsed.User.Password()
+				user:=parsed.User.Username();password,_:=parsed.User.Password()
 				if user!="u"||password!="p"{t.Fatalf("invalid SOCKS credentials: %q / %q",user,password)}
 			}
 		})
