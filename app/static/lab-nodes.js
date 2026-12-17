@@ -17,6 +17,9 @@
     let additions = new Set();
     let removals = new Set();
     let busy = false;
+    let featureEnabled = false;
+    let selectionLoading = false;
+    let selectionLoaded = false;
 
     function effectiveSelection() {
         const out = new Set(saved);
@@ -56,6 +59,14 @@
         renderBar();
     }
     function decorateRows() {
+        if (!featureEnabled) return;
+        const header = root.querySelector("tr");
+        if (header && !header.querySelector("th[data-node-select-heading]")) {
+            const th = document.createElement("th");
+            th.dataset.nodeSelectHeading = "1";
+            th.textContent = local("Subscription", "Подписка");
+            header.insertBefore(th, header.firstElementChild);
+        }
         for (const row of root.querySelectorAll("tr[data-node-id]")) {
             const id = row.dataset.nodeId;
             if (!/^[a-f0-9]{64}$/i.test(id)) continue;
@@ -85,11 +96,29 @@
         renderCheckboxes();
     }
     async function loadSavedSelection() {
-        const result = await api("lab/selection");
-        saved = new Set((result.ids || []).map(x => String(x).toLowerCase()));
-        additions.clear();
-        removals.clear();
-        renderCheckboxes();
+        if (selectionLoaded || selectionLoading) return;
+        selectionLoading = true;
+        try {
+            const result = await api("lab/selection");
+            saved = new Set((result.ids || []).map(x => String(x).toLowerCase()));
+            additions.clear();
+            removals.clear();
+            featureEnabled = true;
+            selectionLoaded = true;
+            decorateRows();
+            renderCheckboxes();
+        } catch (error) {
+            if (error.status === 409) {
+                featureEnabled = false;
+                selectionLoaded = true;
+                bar.classList.add("hidden");
+                dialog.classList.add("hidden");
+            } else if (typeof say === "function") {
+                say(error.message, true);
+            }
+        } finally {
+            selectionLoading = false;
+        }
     }
     async function saveSelection() {
         if (busy || !hasChanges()) return;
@@ -177,8 +206,7 @@
 
     const observer = new MutationObserver(() => decorateRows());
     observer.observe(root, {childList:true,subtree:true});
-    decorateRows();
-    loadSavedSelection().catch(error => {
-        if (typeof say === "function") say(error.message, true);
-    });
+    const nodeTab = document.querySelector('button[data-tab="nodes"]');
+    if (nodeTab) nodeTab.addEventListener("click", loadSavedSelection);
+    if (!$("nodes").classList.contains("hidden")) loadSavedSelection();
 })();
