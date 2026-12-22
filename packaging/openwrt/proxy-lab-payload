@@ -34,14 +34,15 @@ else
  url="https://github.com/BlackF1re/proxy-lab/releases/download/v$version/proxy-lab-$version-$target-router.gz"
  # uclient-fetch is not GNU wget: it has no --tries option. Retry the
  # complete bounded transfer ourselves and never install partial output.
- for attempt in 1 2; do
-  if [ "$attempt" = 2 ] && command -v curl >/dev/null 2>&1; then
+ for attempt in 1 2 3; do
+  if [ "$attempt" = 3 ]; then
+   command -v curl >/dev/null 2>&1 || fail "binary verification failed after two downloads"
    curl -q -fsSL --proto '=https' --connect-timeout 15 --max-time 180 "$url"
   else
    uclient-fetch -T 20 -O - "$url"
   fi | head -c "$zsize" | gzip -dc | head -c "$((bsize+1))" > "$pending"
   if verified "$pending" "$bsize" "$bhash"; then break; fi
-  [ "$attempt" = 1 ] || fail "binary verification failed after two downloads"
+  [ "$attempt" != 3 ] || fail "binary verification failed after curl retry"
   sleep 1
  done
 fi
