@@ -110,13 +110,20 @@ func ShareURI(node map[string]any) (string, error) {
 		}
 		return "trojan://" + url.User(password).String() + "@" + address + "?" + q.Encode() + "#" + tag, nil
 
-	case "socks5":
+	case "http", "socks5":
+		scheme := "socks"
+		if protocol == "http" {
+			scheme = "http"
+			if shareEnabled(node["tls"]) || strings.EqualFold(shareString(node, "type"), "https") {
+				scheme = "https"
+			}
+		}
 		username, password := shareString(node, "username"), shareString(node, "password")
 		if username != "" || password != "" {
 			auth := url.UserPassword(username, password).String()
-			return "socks://" + auth + "@" + address + "#" + tag, nil
+			return scheme + "://" + auth + "@" + address + "#" + tag, nil
 		}
-		return "socks://" + address + "#" + tag, nil
+		return scheme + "://" + address + "#" + tag, nil
 
 	case "wireguard":
 		privateKey := shareString(node, "private-key")

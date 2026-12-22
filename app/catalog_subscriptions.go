@@ -36,10 +36,10 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 		nodes=selected
 		c.Header("Cache-Control","no-store")
 		if c.Request.URL.Path == "/sub/all.txt" {
-            writeShareSubscription(c.Writer, nodes)
-            return
-        }
-        c.Header("Content-Type","application/yaml; charset=utf-8")
+			writeShareSubscription(c.Writer, nodes)
+			return
+		}
+		c.Header("Content-Type","application/yaml; charset=utf-8")
 		c.JSON(200,gin.H{"proxies":nodes}) // JSON is valid YAML 1.2.
 	}
 	all:=func(c *gin.Context){serve(c,"global")}
