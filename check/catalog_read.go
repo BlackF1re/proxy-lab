@@ -9,6 +9,7 @@ import (
  "os"
  "path/filepath"
  "sort"
+ "strings"
  "time"
 )
 
@@ -47,7 +48,11 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
  now:=time.Now()
  if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
- args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now)}
+ args:=[]any{
+  now.Add(-c.probeFreshness()).Unix(),
+  now.Add(-c.qualityFreshness()).Unix(),
+  c.jobScope(),c.scope,c.sourceCutoff(now),
+ }
  if query!="" {
   condition=` AND (instr(lower(json_extract(k.config,'$.server')),lower(?))>0
    OR instr(lower(hex(k.hash)),lower(?))>0
@@ -62,7 +67,8 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
   if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}
  }
  rows,err:=c.db.QueryContext(ctx,`SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
- CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END
+ CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END,
+ j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=?
  FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
  LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
  LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
@@ -72,7 +78,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  for rows.Next(){
   var v LabNodeRow
   var raw []byte
-  if err=rows.Scan(&v.ID,&v.Server,&v.Protocol,&v.Checked,&v.Alive,&v.Reason,&v.LatencyMS,&raw);err!=nil{return nil,err}
+  if err=rows.Scan(&v.ID,&v.Server,&v.Protocol,&v.Checked,&v.Alive,&v.Reason,&v.LatencyMS,&raw,&v.Eligible);err!=nil{return nil,err}
   if json.Valid(raw){v.Quality=json.RawMessage(raw)}
   out=append(out,v)
  }
@@ -118,4 +124,65 @@ func ReadCatalogNodeHistory(base string,control *LabControl,id string)(LabNodeHi
  sort.Float64s(speeds)
  if n:=len(speeds);n>0{out.MedianMbps=(speeds[(n-1)/2]+speeds[n/2])/2}
  return out,nil
+}
+
+
+// ReadCatalogNodeConfigs retrieves stored configurations by stable catalog ID.
+// The API is read-only and resolves IDs in bounded batches to keep SQL queries
+// below SQLite's parameter limit.
+func ReadCatalogNodeConfigs(base string, control *LabControl, ids []string) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(ids))
+	if len(ids) == 0 { return out, nil }
+	if len(ids) > 5000 { return nil, fmt.Errorf("too many selected node IDs") }
+	hashes := make([][]byte, 0, len(ids))
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		raw, err := hex.DecodeString(id)
+		if err != nil || len(raw) != 32 { return nil, fmt.Errorf("invalid config ID") }
+		key := strings.ToLower(id)
+		if _, ok := wanted[key]; ok { continue }
+		wanted[key] = struct{}{}
+		hashes = append(hashes, raw)
+	}
+	c, err := readCatalog(base, control)
+	if err != nil || c == nil { return out, err }
+	defer c.db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for start := 0; start < len(hashes); start += 400 {
+		end := min(start+400, len(hashes))
+		args := []any{c.jobScope()}
+		marks := make([]string, 0, end-start)
+		for _, hash := range hashes[start:end] {
+			marks = append(marks, "?")
+			args = append(args, hash)
+		}
+		query := `SELECT lower(hex(k.hash)),k.config
+			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			WHERE j.scope=? AND k.hash IN (` + strings.Join(marks, ",") + `)`
+		rows, err := c.db.QueryContext(ctx, query, args...)
+		if err != nil { return nil, err }
+		for rows.Next() {
+			var id string
+			var raw []byte
+			if err = rows.Scan(&id, &raw); err != nil { rows.Close(); return nil, err }
+			if !json.Valid(raw) { rows.Close(); return nil, fmt.Errorf("invalid stored configuration") }
+			out[id] = append(json.RawMessage(nil), raw...)
+		}
+		if err = rows.Err(); err != nil { rows.Close(); return nil, err }
+		rows.Close()
+	}
+	return out, nil
+}
+
+func ReadCatalogNodeConfig(base string, control *LabControl, id string) (map[string]any, error) {
+	configs, err := ReadCatalogNodeConfigs(base, control, []string{id})
+	if err != nil { return nil, err }
+	raw, ok := configs[strings.ToLower(id)]
+	if !ok { return nil, sql.ErrNoRows }
+	var node map[string]any
+	if err = json.Unmarshal(raw, &node); err != nil || node == nil {
+		return nil, fmt.Errorf("invalid stored configuration")
+	}
+	return node, nil
 }

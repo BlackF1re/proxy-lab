@@ -3,6 +3,7 @@ module github.com/BlackF1re/proxy-lab
 go 1.25.0
 
 require (
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/biter777/countries v1.7.5
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gin-gonic/gin v1.12.0

@@ -42,6 +42,9 @@ table inet proxylab_guard {
 		meta skuid 998 jump restricted_output
 	}
 	chain restricted_output {
+		# Allow replies to inbound local subscriptions, never new outbound probes.
+		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.1 } meta l4proto tcp ct direction reply ct state established accept
+		ip6 daddr { fc00::/7, ::1 } meta l4proto tcp ct direction reply ct state established accept
 		oifname "lo" ip daddr 127.0.0.1 tcp sport 18299 ct direction reply ct state established accept
 		oifname "lo" ip daddr 127.0.0.1 udp dport 53 accept
 		oifname "lo" ip daddr 127.0.0.1 tcp dport 53 accept
