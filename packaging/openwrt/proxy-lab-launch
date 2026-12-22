@@ -68,7 +68,8 @@ if awk -v p="$runtime" '$2==p&&$1=="proxy-lab-runtime"&&$3=="tmpfs"{ok=1} END{ex
  occupied="$(df -Pk "$runtime" | awk 'END{printf "%d",$3/1024}')"
  available=$((available+occupied))
 fi
-runtime_cap=$((available-ramreserve-64))
+# Use the same device-specific floor as proxy-lab-resources.
+runtime_cap=$((available-ramreserve-min_mem))
 if [ "$mode" != volatile ] && [ "$runtime_cap" -gt 32 ]; then runtime_cap=32; fi
 [ "$runtime_cap" -le 512 ] || runtime_cap=512
 [ "$runtime_cap" -ge 12 ] || fail "insufficient RAM for bounded runtime storage"
