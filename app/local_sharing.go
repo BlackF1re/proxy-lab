@@ -60,7 +60,7 @@ func localShareHandler(token string, next http.Handler) http.Handler {
      (r.Method!=http.MethodGet && r.Method!=http.MethodHead) || r.URL.RawPath!="" {
    http.NotFound(w,r);return
   }
-  if rest!="all.yaml" && !(strings.HasPrefix(rest,"sub/profiles/") && strings.HasSuffix(rest,".yaml") && !strings.Contains(strings.TrimPrefix(rest,"sub/profiles/"),"/")){
+  if rest!="sub/all.txt" && rest!="all.yaml" && !(strings.HasPrefix(rest,"sub/profiles/") && strings.HasSuffix(rest,".yaml") && !strings.Contains(strings.TrimPrefix(rest,"sub/profiles/"),"/")){
    http.NotFound(w,r);return
   }
   select{case slots<-struct{}{}:defer func(){<-slots}();default:w.Header().Set("Retry-After","3");http.Error(w,"Busy",http.StatusServiceUnavailable);return}
@@ -120,7 +120,7 @@ func(app *App) localSharingStatus(c *check.LabControl) localShareStatus{
  sort.Strings(sorted)
  for _,host:=range sorted{
   base:="http://"+net.JoinHostPort(host,strconv.Itoa(s.port))+"/"+s.token
-  out.Links=append(out.Links,localShareLink{"global",base+"/all.yaml"},localShareLink{"preferred",base+"/sub/profiles/preferred.yaml"})
+  out.Links=append(out.Links,localShareLink{"Happ / HomeProxy",base+"/sub/all.txt"},localShareLink{"global",base+"/all.yaml"},localShareLink{"preferred",base+"/sub/profiles/preferred.yaml"})
 		out.Links=append(out.Links,localShareLink{"selected",base+"/sub/profiles/selected.yaml"})
   if c.Quality!=nil{for _,p:=range c.Quality.Profiles{out.Links=append(out.Links,localShareLink{p.Name,base+"/sub/profiles/"+p.Name+".yaml"})}}
  }
