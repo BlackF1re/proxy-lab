@@ -44,6 +44,20 @@ func readEgressURL(ctx context.Context,c *http.Client,provider,endpoint string)e
  }
  return normalizeEgress(v)
 }
+// Bound the total cost of geolocation for a successful availability probe.
+func observeProbeEgress(ctx context.Context, c *http.Client) egressObservation {
+ if ctx == nil {ctx = context.Background()}
+ ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+ defer cancel()
+ first, stop := context.WithTimeout(ctx, 2*time.Second)
+ primary := readEgress(first, c, "cloudflare")
+ stop()
+ if primary.Country != "" || ctx.Err() != nil {return primary}
+ fallback := readEgress(ctx, c, "ip.sb")
+ if fallback.Country != "" || primary.IP == "" {return fallback}
+ return primary
+}
+
 // Prefer a complete observation from a fixed provider order. Merge metadata
 // only for identical observed IPs. A missing observation is not a mismatch.
 func combineEgress(obs []egressObservation)(primary egressObservation,otherIP,state string){

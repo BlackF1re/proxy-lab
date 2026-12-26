@@ -784,7 +784,7 @@ func (pc *ProxyChecker) checkAliveWithHint(proxy map[string]any,preferred string
 	pc.stats.recordProbe(proxy, "", latency)
 	result := &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL, qualityProbeTimeout: timeout}
 	if observeEgress {
-		result.egress = readEgress(probeCtx, httpClient.Client, "cloudflare")
+		result.egress = observeProbeEgress(probeCtx, httpClient.Client)
 	}
 	return result
 }
