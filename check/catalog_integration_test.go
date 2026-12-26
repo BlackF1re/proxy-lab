@@ -51,6 +51,12 @@ func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  if ok,err:=c.completeQuality(ctx,q,result,qualityOutcome{stage:"passed",large:20},now);err!=nil||!ok{t.Fatal(ok,err)}
  rows,err:=ReadCatalogNodes(base,control,"quality","example.org",0)
  if err!=nil||len(rows)!=1||!rows[0].Alive{t.Fatal(rows,err)}
+ for _,direction:=range []string{"asc","desc"}{
+  alive,err:=ReadCatalogNodes(base,control,"alive","",0,"latency",direction)
+  if err!=nil||len(alive)!=1||alive[0].ID!=rows[0].ID||len(alive[0].Quality)==0{t.Fatal(direction,alive,err)}
+  next,err:=ReadCatalogNodes(base,control,"alive","",100,"latency",direction)
+  if err!=nil||len(next)!=0{t.Fatal(direction,next,err)}
+ }
  history,err:=ReadCatalogNodeHistory(base,control,rows[0].ID)
  if err!=nil||history.PrimaryPassed!=1||history.QualityPassed!=1||history.MedianMbps!=20{t.Fatal(history,err)}
  r:=&catalogRuntime{catalog:c,base:base}

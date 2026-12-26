@@ -48,31 +48,46 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  if offset<0||offset>10000000{return nil,fmt.Errorf("invalid offset")}
  now:=time.Now()
  if interval,err:=catalogQualityInterval();err==nil{c.qualityInterval=interval}
- args:=[]any{
-  now.Add(-c.probeFreshness()).Unix(),
-  now.Add(-c.qualityFreshness()).Unix(),
-  c.jobScope(),c.scope,c.sourceCutoff(now),
- }
+ args:=[]any{c.jobScope(),c.scope,c.sourceCutoff(now)}
  if query!="" {
   condition=` AND (instr(lower(json_extract(k.config,'$.server')),lower(?))>0
    OR instr(lower(hex(k.hash)),lower(?))>0
    OR instr(lower(json_extract(k.config,'$.type')),lower(?))>0)`+condition
   args=append(args,query,query,query)
  }
- if filter=="quality"{args=append(args,now.Add(-c.probeFreshness()).Unix(),now.Add(-c.qualityFreshness()).Unix())}
- args=append(args,offset)
- orderBy:="j.probe_checked DESC"
+ probeCutoff:=now.Add(-c.probeFreshness()).Unix()
+ qualityCutoff:=now.Add(-c.qualityFreshness()).Unix()
+ if filter=="quality"{args=append(args,probeCutoff,qualityCutoff)}
+ args=append(args,offset,probeCutoff,qualityCutoff,c.jobScope())
+ sortKey,direction:="j.probe_checked"," DESC"
+ qualityJoin:=` LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)`
+ sortJoin:=""
+ jobs:="catalog_jobs j"
+ tieDirection:=" ASC"
  if len(order)>0{
   allowed:=map[string]string{"server":"json_extract(k.config,'$.server')","protocol":"json_extract(k.config,'$.type')","checked":"j.probe_checked","state":"j.class","speed":"CAST(json_extract(o.quality,'$.large_mbps') AS REAL)","latency":"j.latency_ms","country":"json_extract(o.quality,'$.country')"}
-  if col,ok:=allowed[order[0]];ok{dir:=" ASC";if len(order)>1&&order[1]=="desc"{dir=" DESC"};orderBy=col+dir}
+  if col,ok:=allowed[order[0]];ok{
+   sortKey,direction=col," ASC"
+   if len(order)>1&&order[1]=="desc"{direction=" DESC"}
+   if order[0]=="speed"||order[0]=="country"{sortJoin=qualityJoin}
+   if order[0]=="latency"&&filter=="alive"{
+    jobs+=" INDEXED BY catalog_alive_latency"
+    tieDirection=direction
+   }
+  }
  }
- rows,err:=c.db.QueryContext(ctx,`SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
+ rows,err:=c.db.QueryContext(ctx,`WITH page AS MATERIALIZED (
+ SELECT j.config_id,`+sortKey+` AS sort_value FROM `+jobs+` JOIN catalog_configs k ON k.id=j.config_id`+sortJoin+`
+ WHERE j.scope=? AND `+catalogActive+condition+`
+ ORDER BY sort_value`+direction+`,j.config_id`+tieDirection+` LIMIT 100 OFFSET ?
+ )
+ SELECT lower(hex(k.hash)),coalesce(json_extract(k.config,'$.server'),''),coalesce(json_extract(k.config,'$.type'),''),j.probe_checked,j.class=1 AND j.probe_checked>0,
  CASE WHEN j.probe_checked=0 THEN 'pending' WHEN j.class=1 THEN 'ok' ELSE coalesce(p.reason,'failed') END,j.latency_ms,CASE WHEN j.class=1 THEN o.quality ELSE NULL END,
  j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=?
- FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
- LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)
- LEFT JOIN catalog_observations p ON p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
- WHERE j.scope=? AND `+catalogActive+condition+" ORDER BY "+orderBy+",j.config_id LIMIT 100 OFFSET ?",args...)
+ FROM page CROSS JOIN catalog_jobs j ON j.config_id=page.config_id
+ JOIN catalog_configs k ON k.id=j.config_id`+qualityJoin+`
+ LEFT JOIN catalog_observations p ON j.class=2 AND p.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=0 ORDER BY checked DESC,id DESC LIMIT 1)
+ WHERE j.scope=? ORDER BY page.sort_value`+direction+`,page.config_id`+tieDirection,args...)
  if err!=nil{return nil,err}
  defer rows.Close()
  for rows.Next(){

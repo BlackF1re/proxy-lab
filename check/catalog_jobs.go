@@ -53,6 +53,7 @@ func initCatalogJobs(tx *sql.Tx) error {
 		"CREATE TABLE IF NOT EXISTS catalog_jobs(scope TEXT NOT NULL,config_id INTEGER NOT NULL,class INTEGER NOT NULL DEFAULT 0,next_probe INTEGER NOT NULL DEFAULT 0,probe_lease TEXT NOT NULL DEFAULT '',probe_until INTEGER NOT NULL DEFAULT 0,probe_checked INTEGER NOT NULL DEFAULT 0,latency_ms INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,next_quality INTEGER NOT NULL DEFAULT 0,quality_lease TEXT NOT NULL DEFAULT '',quality_until INTEGER NOT NULL DEFAULT 0,quality_checked INTEGER NOT NULL DEFAULT 0,quality_failures INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,result BLOB,samples BLOB,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_job_config ON catalog_jobs(config_id,scope)",
 		"CREATE INDEX IF NOT EXISTS catalog_job_checked ON catalog_jobs(scope,probe_checked DESC,config_id)",
+		"CREATE INDEX IF NOT EXISTS catalog_alive_latency ON catalog_jobs(scope,latency_ms,config_id) WHERE class=1 AND probe_checked>0",
 		"CREATE TABLE IF NOT EXISTS catalog_probe_hints(scope TEXT NOT NULL,config_id INTEGER NOT NULL,preferred TEXT NOT NULL,timeout_ms INTEGER NOT NULL,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
 		"CREATE INDEX IF NOT EXISTS catalog_hint_config ON catalog_probe_hints(config_id)",
 		"CREATE TABLE IF NOT EXISTS catalog_suspicions(scope TEXT NOT NULL,config_id INTEGER NOT NULL,checked INTEGER NOT NULL,PRIMARY KEY(scope,config_id)) WITHOUT ROWID",
