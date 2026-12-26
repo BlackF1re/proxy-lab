@@ -22,15 +22,21 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 		var raw []byte
 		var name string
 		var ms, hintMS int64
-		classes := []int{preferred, catalogNew, catalogAlive, catalogFailed}
+		classes := []int{preferred}
 		if quality {
-			classes = []int{preferred, 1 - preferred}
+			classes = append(classes, 1-preferred)
+		} else {
+			for _, class := range [...]int{catalogNew, catalogAlive, catalogFailed} {
+				if class != preferred {
+					classes = append(classes, class)
+				}
+			}
 		}
 		due, until, lease := "next_probe", "probe_until", "probe_lease"
 		extra := ""
 		if quality {
 			due, until, lease = "next_quality", "quality_until", "quality_lease"
-			extra = " AND j.probe_checked>=? AND j.eligible=?"
+			extra = " AND j.probe_checked>=? AND j.eligible=? AND susp.config_id IS NULL"
 		}
 		found := false
 		for _, class := range classes {

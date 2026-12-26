@@ -109,7 +109,7 @@ func (c *labCatalog) completeQuality(ctx context.Context, j *catalogJob, r Resul
 		if err != nil {
 			return false, err
 		}
-		diagnostic, err := json.Marshal(map[string]any{"policy": labQualityPolicy(c.control), "stage": o.stage, "large_mbps": o.large, "country": o.country, "egress_state": o.egressState, "content_passes": o.content})
+		diagnostic, err := json.Marshal(map[string]any{"policy": labQualityPolicy(c.control), "stage": o.stage, "large_mbps": o.large, "country": o.country, "egress_ip": o.egressIP, "egress_state": o.egressState, "content_passes": o.content})
 		if err != nil {
 			return false, err
 		}

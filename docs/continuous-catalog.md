@@ -26,7 +26,7 @@ flowchart LR
 - Availability: HTTPS probes, remembered successful endpoint, longer retry timeout, confirmation of failures for established nodes.
 - Quality: content, stability, latency and throughput under the configured rules. Negative observations require a healthy control path and an unpressured checker. Inconclusive checks are retried without renewing previous evidence.
 - Persistent leases, recovery after interruption, source/network/policy-scoped observations.
-- Independent expiry of source, availability and quality evidence. Publication every minute, with per-node expiry on local and managed VPS endpoints.
+- Independent expiry of source, availability and quality evidence. Global publishes configurations with fresh successful HTTPS probes and active sources, independently of optional speed tests. Preferred also requires a measured public egress IP and a matching country. Custom quality profiles continue to require the quality policy. Per-node expiry is enforced on local and managed VPS endpoints.
 - Incremental retention: observations and stale snapshots 30 days, orphan quarantine 7 days, three publication generations.
 
 ## Resources
@@ -46,7 +46,7 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 
 Primary work reserves 30% for working nodes, 60% for discovery and 10% for retries, borrowing unused shares. Speed checks use an exclusive slot. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
 
-Low-memory mode uses one in-flight source, a disk spool for common YAML and URI lists, and streaming content verification. The complete eligible catalog remains on disk; each published generation is capped at 512 nodes on routers or 4096 on desktops, with a serialized size limit.
+Low-memory mode uses one in-flight source, a disk spool for common YAML and URI lists, and streaming content verification. Publications have byte budgets. If the fresh pool exceeds its byte budget, the previous generation retains its original expiry.
 
 > [!NOTE]
 > Router source responses are capped at 4 MiB; complex YAML requiring full-document decoding is capped at 1 MiB. Split larger complex sources or import them on a desktop. The traffic budget is estimated; CPU enforcement is adaptive on platforms without a usable quota.

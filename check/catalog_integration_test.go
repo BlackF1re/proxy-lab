@@ -40,6 +40,10 @@ func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  if err!=nil||job==nil{t.Fatal("recovery",job,err)}
  if ok,err:=c.completeProbe(ctx,old,true,time.Millisecond,now);err!=nil||ok{t.Fatal("old lease accepted",ok,err)}
  if ok,err:=c.completeProbe(ctx,job,true,time.Millisecond,now);err!=nil||!ok{t.Fatal(ok,err)}
+ pool,err:=c.publicationPool(ctx,now)
+ if err!=nil||len(pool)!=1||pool[0].Result.QualityPassed{t.Fatal("availability-only publication",pool,err)}
+ m,_:=buildCatalogManifest(control.Quality,pool,now)
+ if len(m.Profiles["global"])!=1||len(m.Profiles["preferred"])!=0{t.Fatal(m)}
  q,err:=c.claimJob(ctx,true,0,now)
  if err!=nil||q==nil{t.Fatal(q,err)}
  result:=Result{Proxy:q.node,QualityPassed:true,Latency:q.latency}

@@ -29,15 +29,25 @@ type catalogManifest struct{
 func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.Time)(catalogManifest,[]Result){
 	m:=catalogManifest{Version:2,CheckedAt:now.Unix(),Engine:"catalog",Proxies:make([]map[string]any,0,len(pool)),Profiles:map[string][]int{"global":{},"preferred":{}},ExpiresAt:make([]int64,0,len(pool))}
 	results:=make([]Result,0,len(pool))
-	// Stable order reduces name and profile churn between generations.
-	sort.Slice(pool,func(i,j int)bool{return proxyutils.ConfigID(pool[i].Result.Proxy)<proxyutils.ConfigID(pool[j].Result.Proxy)})
+	// Compute IDs once before sorting, since the ID hashes the configuration.
+	type namedResult struct {
+		id string
+		item catalogPoolResult
+	}
+	ordered:=make([]namedResult,0,len(pool))
+	for _,item:=range pool{
+		if item.Expires>now.Unix(){
+			ordered=append(ordered,namedResult{id:proxyutils.ConfigID(item.Result.Proxy),item:item})
+		}
+	}
+	sort.Slice(ordered,func(i,j int)bool{return ordered[i].id<ordered[j].id})
 	counts:=map[string]int{}
 	used:=map[string]bool{}
 	scores:=make([]rollingScore,0,len(pool))
-	for _,item:=range pool{
-		if item.Expires<=now.Unix()||!item.Result.QualityPassed{continue}
+	for _,entry:=range ordered{
+		item:=entry.item
 		r:=item.Result
-		id:=proxyutils.ConfigID(r.Proxy)
+		id:=entry.id
 		p:=make(map[string]any,len(r.Proxy))
 		for k,v:=range r.Proxy{if k!="sub_url"&&k!="sub_tag"{p[k]=v}}
 		name:=renderLabName(q.NameTemplate,r,id,float64(r.Speed)*8*1024/1e6,counts,used)
@@ -57,7 +67,7 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 	}
 	for _,profile:=range q.Profiles{
 		indexes:=make([]int,0)
-		for i,r:=range results{if profile.matches(r,scores[i].Median){indexes=append(indexes,i)}}
+		for i,r:=range results{if r.QualityPassed&&profile.matches(r,scores[i].Median){indexes=append(indexes,i)}}
 		if profile.Top>0{
 			sort.SliceStable(indexes,func(i,j int)bool{
 				a,b:=indexes[i],indexes[j]
@@ -77,12 +87,7 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	now:=time.Now().UTC()
 	base:=CatalogPublicationBase(r.base)
 	if err:=os.MkdirAll(base,0700);err!=nil{return previous,0,err}
-	limit:=4096
-	if lowMemoryProfile(){limit=512}
-	if os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1"{
-		limit=min(limit,max(16,int(r.storageLimit/(256<<10))))
-	}
-	pool,err:=r.catalog.pool(ctx,now,limit)
+	pool,err:=r.catalog.publicationPool(ctx,now)
 	if err!=nil{return previous,0,err}
 	m,results:=buildCatalogManifest(r.catalog.control.Quality,pool,now)
 	// Never wipe the previous installation solely because the new catalog
@@ -114,7 +119,9 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	if err=write("quality.yaml",all);err!=nil{return previous,0,err}
 	if err=write("quality-publication.yaml",pub);err!=nil{return previous,0,err}
 	if err=write("quality-managed.json",raw);err!=nil{return previous,0,err}
-	qstatus,err:=json.Marshal(map[string]any{"complete":true,"exported":len(results),"quality_passed":len(results),"engine":"catalog"})
+	qualityPassed:=0
+	for _,result:=range results{if result.QualityPassed{qualityPassed++}}
+	qstatus,err:=json.Marshal(map[string]any{"complete":true,"exported":len(results),"quality_passed":qualityPassed,"engine":"catalog"})
 	if err!=nil{return previous,0,err}
 	if err=write("quality-status.json",qstatus);err!=nil{return previous,0,err}
 	for name,indexes:=range m.Profiles{

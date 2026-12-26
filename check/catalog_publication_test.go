@@ -14,3 +14,14 @@ func TestCatalogManifestProfilesAndExpiry(t *testing.T){
 	if m.Proxies[m.Profiles["fast"][0]]["server"]!="b.example"{t.Fatal("ranking",m)}
 	for _,node:=range m.Proxies{if node["sub_url"]!=nil{t.Fatal("source credential leaked")}}
 }
+
+func TestCatalogProfilesSeparateEgressFromSpeed(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	q := &qualitySettings{PreferredCountries: []string{"FI"}, Profiles: []labProfile{{Name: "fast", MinMbps: 20}}}
+	item := catalogPoolResult{Result: Result{Proxy: map[string]any{"server": "test.example", "type": "ss", "port": 443}, Country: "FI", IP: "8.8.8.8"}, Expires: now.Unix() + 60}
+	manifest, results := buildCatalogManifest(q, []catalogPoolResult{item}, now)
+	if len(manifest.Profiles["global"]) != 1 || len(manifest.Profiles["preferred"]) != 1 ||
+		len(manifest.Profiles["fast"]) != 0 || !results[0].ExportEligible || results[0].QualityPassed {
+		t.Fatal(manifest, results)
+	}
+}

@@ -1,0 +1,73 @@
+package check
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+)
+
+func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]catalogPoolResult, error) {
+	probeWindow := c.probeFreshness()
+	qualityCutoff := now.Add(-c.qualityFreshness()).Unix()
+	sourceCutoff := c.sourceCutoff(now)
+	rows, err := c.db.QueryContext(ctx, `SELECT k.config,j.probe_checked,j.latency_ms,
+		(SELECT max(max(coalesce(s.last_success,0),coalesce(seen.seen,0))) FROM catalog_memberships m
+		 JOIN catalog_sources s ON s.id=m.source_id
+		 LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id
+		 WHERE m.config_id=j.config_id AND s.scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)),
+		CASE WHEN j.eligible=1 AND j.quality_checked>=? THEN j.result END,
+		(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
+		 AND o.kind=1 AND o.checked>=? ORDER BY o.checked DESC,o.id DESC LIMIT 1)
+		FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+		WHERE j.scope=? AND j.class=1 AND j.probe_checked>=? AND `+catalogNoSuspicion+` AND `+catalogActive+
+		" ORDER BY j.probe_checked DESC,j.config_id",
+		c.scope, qualityCutoff, qualityCutoff, c.jobScope(), now.Add(-probeWindow).Unix(), c.scope, sourceCutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	policy := proxyutils.WithProtocolPolicy(ctx, c.control.Protocols)
+	out := make([]catalogPoolResult, 0)
+	sizeLimit := catalogPoolByteLimit()
+	bytesUsed := 0
+	for rows.Next() {
+		var raw, quality, diagnostic []byte
+		var checked, latency, source int64
+		if err := rows.Scan(&raw, &checked, &latency, &source, &quality, &diagnostic); err != nil {
+			return nil, err
+		}
+		var node map[string]any
+		if err := decodeCatalogConfig(raw, &node); err != nil {
+			return nil, err
+		}
+		if !proxyutils.ProtocolAllowed(policy, node) {
+			continue
+		}
+		bytesUsed += len(raw) + len(quality) + len(diagnostic)
+		if bytesUsed > sizeLimit {
+			return nil, fmt.Errorf("fresh catalog exceeds publication byte budget")
+		}
+		var item catalogPoolResult
+		if len(quality) > 0 {
+			if err := json.Unmarshal(quality, &item); err != nil {
+				return nil, err
+			}
+		}
+		var egress struct {
+			IP      string `json:"egress_ip"`
+			Country string `json:"country"`
+		}
+		if len(diagnostic) > 0 && json.Unmarshal(diagnostic, &egress) == nil && publicEgress(egress.IP) {
+			item.Result.IP, item.Result.Country = egress.IP, egress.Country
+		}
+		item.Result.Proxy = node
+		item.Result.Latency = time.Duration(latency) * time.Millisecond
+		item.Expires = min(checked+int64(probeWindow/time.Second), source+now.Unix()-sourceCutoff)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}

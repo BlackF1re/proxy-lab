@@ -11,10 +11,12 @@ import (
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
+const catalogNoSuspicion = `NOT EXISTS (SELECT 1 FROM catalog_suspicions susp WHERE susp.scope=j.scope AND susp.config_id=j.config_id)`
+
 func (c *labCatalog) pool(ctx context.Context, now time.Time, limit int) ([]catalogPoolResult, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT j.result,j.probe_checked,j.quality_checked,
 		(SELECT max(max(coalesce(s.last_success,0),coalesce(seen.seen,0))) FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.config_id=j.config_id AND s.scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)) FROM catalog_jobs j
-		WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.quality_checked>=? AND j.probe_checked>=? AND `+catalogActive+
+		WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.quality_checked>=? AND j.probe_checked>=? AND `+catalogNoSuspicion+` AND `+catalogActive+
 		" ORDER BY j.quality_checked DESC,j.config_id LIMIT ?",
 		c.scope, c.jobScope(), now.Add(-c.qualityFreshness()).Unix(), now.Add(-c.probeFreshness()).Unix(), c.scope, c.sourceCutoff(now), limit)
 	if err != nil {
