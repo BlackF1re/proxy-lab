@@ -71,6 +71,8 @@ Managed source windows persist a per-source ordinal cursor and wrap after the ta
 
 ## Publication
 
+Catalog availability workers attempt a short HTTPS exit lookup through each passing proxy. Names use the measured exit country and IP. When no country is known, the label shows `🌐Unknown`, and a stable short configuration ID is used when the exit IP is unavailable. The default name format is `🇺🇸USA | 203.0.113.42 | vless+reality`.
+
 Local network sharing is optional in **Subscriptions and publishing**. It opens a separate subscription-only listener (default TCP 18300). The admin panel remains on loopback. It accepts actual socket peers in RFC1918, IPv6 ULA, loopback and 100.64.0.0/10, and requires a randomly generated independent URL token. Copy the Global, Preferred or custom profile URL displayed for the reachable LAN or private VPN address. Routed downstream networks work when routing and firewall policy allow it. No WAN port forwarding is needed or configured. HTTP is unencrypted; use a trusted LAN or encrypted private VPN. Disabling and re-enabling sharing revokes old URLs.
 
 Managed VPS deployment and attachment enable automatic publication. Freshness is based on the original observations, not download time. A subscription is a snapshot; clients must refresh it to receive changes.

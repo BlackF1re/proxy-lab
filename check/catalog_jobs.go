@@ -31,6 +31,7 @@ type catalogJob struct {
 	suspected bool
 	preferred string
 	timeout   time.Duration
+	egress    egressObservation
 }
 
 type catalogSample struct {

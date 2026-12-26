@@ -54,7 +54,14 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 		} else if len(reasons) > 0 && reasons[0] != "" {
 			reason = reasons[0]
 		}
-		if err := writeCatalogObservation(ctx, tx, scope, j.id, now.Unix(), 0, alive, reason, latency.Milliseconds(), nil); err != nil {
+		var geography []byte
+		if alive && j.egress.IP != "" && j.egress.Country != "" {
+			geography, err = json.Marshal(catalogGeography{IP: j.egress.IP, Country: j.egress.Country})
+			if err != nil {
+				return false, err
+			}
+		}
+		if err := writeCatalogObservation(ctx, tx, scope, j.id, now.Unix(), 0, alive, reason, latency.Milliseconds(), geography); err != nil {
 			return false, err
 		}
 		return true, nil

@@ -159,8 +159,11 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		epoch:=r.pressureEpoch.Load()
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
-		result:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
-		if result!=nil{j.preferred,j.timeout=result.qualityProbeURL,result.qualityProbeTimeout}
+		result:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout(),true)
+		if result!=nil{
+			j.preferred,j.timeout=result.qualityProbeURL,result.qualityProbeTimeout
+			j.egress = result.egress
+		}
 		if taskCtx.Err()!=nil{
 			r.uncertain.Add(1)
 			cancel()
@@ -232,7 +235,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		epoch:=r.pressureEpoch.Load()
 		// Refresh latency through the actual availability test before applying
 		// the quality policy. An unavailable sample is not a quality failure.
-		alive:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
+		alive:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout(),false)
 		if alive==nil || taskCtx.Err()!=nil{
 			r.qualityBudget.refundSpeed()
 			r.uncertain.Add(1);cancel();r.release(j,true);continue

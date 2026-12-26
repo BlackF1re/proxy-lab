@@ -14,7 +14,7 @@ import (
 func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  ctx:=context.Background()
  base:=t.TempDir()
- control:=&LabControl{NetworkID:"lifecycle",IntervalMinutes:5,FailureRetryMinutes:5,FailureMaxMinutes:60,SourceRefreshMinutes:180,Quality:&qualitySettings{QualityWindow:1,QualityMinPasses:1,NameTemplate:"{id}"}}
+ control:=&LabControl{NetworkID:"lifecycle",IntervalMinutes:5,FailureRetryMinutes:5,FailureMaxMinutes:60,SourceRefreshMinutes:180,Quality:&qualitySettings{QualityWindow:1,QualityMinPasses:1,PreferredCountries:[]string{"FI"},NameTemplate:legacyLabNameTemplate}}
  store,err:=openLabStore(base,control,"test")
  if err!=nil{t.Fatal(err)}
  c,err:=openLabCatalog(store,control)
@@ -39,11 +39,12 @@ func TestCatalogRestartPublicationLifecycle(t *testing.T) {
  job,err:=c.claimJob(ctx,false,catalogNew,now)
  if err!=nil||job==nil{t.Fatal("recovery",job,err)}
  if ok,err:=c.completeProbe(ctx,old,true,time.Millisecond,now);err!=nil||ok{t.Fatal("old lease accepted",ok,err)}
+ job.egress=egressObservation{IP:"8.8.8.8",Country:"FI"}
  if ok,err:=c.completeProbe(ctx,job,true,time.Millisecond,now);err!=nil||!ok{t.Fatal(ok,err)}
  pool,err:=c.publicationPool(ctx,now)
  if err!=nil||len(pool)!=1||pool[0].Result.QualityPassed{t.Fatal("availability-only publication",pool,err)}
  m,_:=buildCatalogManifest(control.Quality,pool,now)
- if len(m.Profiles["global"])!=1||len(m.Profiles["preferred"])!=0{t.Fatal(m)}
+ if len(m.Profiles["global"])!=1||len(m.Profiles["preferred"])!=1||m.Proxies[0]["name"]!="🇫🇮Finland | 8.8.8.8 | ss"{t.Fatal(m)}
  q,err:=c.claimJob(ctx,true,0,now)
  if err!=nil||q==nil{t.Fatal(q,err)}
  result:=Result{Proxy:q.node,QualityPassed:true,Latency:q.latency}

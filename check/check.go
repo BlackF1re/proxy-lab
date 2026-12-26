@@ -64,6 +64,7 @@ type aliveResult struct {
 	Latency time.Duration
 	qualityProbeURL string
 	qualityProbeTimeout time.Duration
+	egress egressObservation
 }
 
 // ProxyChecker 处理代理检测的主要结构体
@@ -728,10 +729,10 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 
 // checkAlive 检测单个代理是否存活
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
-	return pc.checkAliveWithHint(proxy,"",0)
+	return pc.checkAliveWithHint(proxy,"",0,false)
 }
 
-func (pc *ProxyChecker) checkAliveWithHint(proxy map[string]any,preferred string,timeout time.Duration) *aliveResult {
+func (pc *ProxyChecker) checkAliveWithHint(proxy map[string]any,preferred string,timeout time.Duration, observeEgress bool) *aliveResult {
 	if !isRemoteLabProxy(proxy) {
 		pc.stats.recordProbe(proxy, "non_proxy_type")
 		return nil
@@ -781,7 +782,11 @@ func (pc *ProxyChecker) checkAliveWithHint(proxy map[string]any,preferred string
 	}
 
 	pc.stats.recordProbe(proxy, "", latency)
-	return &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL,qualityProbeTimeout:timeout}
+	result := &aliveResult{Proxy: proxy, Latency: latency, qualityProbeURL: qualityProbeURL, qualityProbeTimeout: timeout}
+	if observeEgress {
+		result.egress = readEgress(probeCtx, httpClient.Client, "cloudflare")
+	}
+	return result
 }
 
 // checkSpeed attaches a measurement when the speed test succeeds.

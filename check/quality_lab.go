@@ -114,8 +114,8 @@ func validateQuality(q *qualitySettings) (*qualitySettings, error) {
 	if q.RepeatCount == 0 {
 		q.RepeatCount = 2
 	}
-	if q.NameTemplate == "" {
-		q.NameTemplate = "{flag}{country}_{index}"
+	if q.NameTemplate == "" || q.NameTemplate == legacyLabNameTemplate {
+		q.NameTemplate = defaultLabNameTemplate
 	}
 	if q.PreferredCountries == nil {
 		q.PreferredCountries = []string{"EE", "FI", "LV", "LT", "SE", "NL", "CZ", "BE"}

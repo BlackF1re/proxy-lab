@@ -9,8 +9,14 @@ import (
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 )
 
+type catalogGeography struct {
+	IP      string `json:"egress_ip"`
+	Country string `json:"country"`
+}
+
 func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]catalogPoolResult, error) {
 	probeWindow := c.probeFreshness()
+	probeCutoff := now.Add(-probeWindow).Unix()
 	qualityCutoff := now.Add(-c.qualityFreshness()).Unix()
 	sourceCutoff := c.sourceCutoff(now)
 	rows, err := c.db.QueryContext(ctx, `SELECT k.config,j.probe_checked,j.latency_ms,
@@ -19,12 +25,16 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 		 LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id
 		 WHERE m.config_id=j.config_id AND s.scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)),
 		CASE WHEN j.eligible=1 AND j.quality_checked>=? THEN j.result END,
-		(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
-		 AND o.kind=1 AND o.checked>=? ORDER BY o.checked DESC,o.id DESC LIMIT 1)
+		coalesce(
+			(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
+			 AND o.kind=0 AND o.checked>=? AND o.quality IS NOT NULL ORDER BY o.checked DESC,o.id DESC LIMIT 1),
+			(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
+			 AND o.kind=1 AND o.checked>=? ORDER BY o.checked DESC,o.id DESC LIMIT 1)
+		)
 		FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
 		WHERE j.scope=? AND j.class=1 AND j.probe_checked>=? AND `+catalogNoSuspicion+` AND `+catalogActive+
 		" ORDER BY j.probe_checked DESC,j.config_id",
-		c.scope, qualityCutoff, qualityCutoff, c.jobScope(), now.Add(-probeWindow).Unix(), c.scope, sourceCutoff)
+		c.scope, qualityCutoff, probeCutoff, qualityCutoff, c.jobScope(), probeCutoff, c.scope, sourceCutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -57,10 +67,7 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 				return nil, err
 			}
 		}
-		var egress struct {
-			IP      string `json:"egress_ip"`
-			Country string `json:"country"`
-		}
+		var egress catalogGeography
 		if len(diagnostic) > 0 && json.Unmarshal(diagnostic, &egress) == nil && publicEgress(egress.IP) {
 			item.Result.IP, item.Result.Country = egress.IP, egress.Country
 		}

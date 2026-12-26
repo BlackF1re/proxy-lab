@@ -243,7 +243,7 @@ func TestRouterFixturePreflight(t *testing.T){
   poor:=strings.HasPrefix(user,"poor-")
   audit:=catalogAudit(locked,c,j.node)
   pc:=&ProxyChecker{stats:&RoundStats{audit:audit}}
-  alive:=pc.checkAliveWithHint(j.node,"",8*time.Second)
+  alive:=pc.checkAliveWithHint(j.node,"",8*time.Second,false)
   if (alive==nil)!=dead{t.Fatalf("fixture availability %s: got alive=%t",user,alive!=nil)}
   if ok,err:=catalog.completeProbe(locked,j,alive!=nil,0,time.Now());err!=nil||!ok{t.Fatal("probe commit",ok,err)}
   if dead{continue}

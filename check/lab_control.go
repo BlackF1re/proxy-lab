@@ -17,6 +17,7 @@ import (
 
 	"github.com/BlackF1re/proxy-lab/config"
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
+	"github.com/biter777/countries"
 )
 
 type LabControl struct {
@@ -95,21 +96,32 @@ func (p labProfile) matches(r Result, speed float64) bool {
 		(p.MaxLatencyMS == 0 || r.Latency.Milliseconds() <= p.MaxLatencyMS)
 }
 
+const (
+	legacyLabNameTemplate = "{flag}{country}_{index}"
+	defaultLabNameTemplate = "{flag}{country_name} | {node_id} | {protocol_detail}"
+)
+
 var nameToken = regexp.MustCompile(`\{[a-z_]+\}`)
 
 func validNameTemplate(s string) bool {
 	for _, m := range nameToken.FindAllString(s, -1) {
-		if !containsString([]string{"{flag}", "{country}", "{index}", "{protocol}", "{speed}", "{latency}", "{id}"}, m) {
+		if !containsString([]string{"{flag}", "{country}", "{index}", "{protocol}", "{speed}", "{latency}", "{id}", "{country_name}", "{node_id}", "{protocol_detail}"}, m) {
 			return false
 		}
 	}
 	return !strings.ContainsAny(nameToken.ReplaceAllString(s, ""), "{}\r\n\x00")
 }
 func renderLabName(t string, r Result, id string, speed float64, counts map[string]int, used map[string]bool) string {
-	country := strings.ToUpper(r.Country)
-	flag := "❓"
-	if validCountries([]string{country}) {
-		flag = string([]rune{rune(country[0]) - 'A' + 0x1f1e6, rune(country[1]) - 'A' + 0x1f1e6})
+	if t == "" || t == legacyLabNameTemplate {
+		t = defaultLabNameTemplate
+	}
+	country := strings.ToUpper(strings.TrimSpace(r.Country))
+	flag, countryName := "🌐", "Unknown"
+	if code := countries.ByName(country); code != countries.Unknown && code.Alpha2() == country {
+		flag, countryName = code.Emoji(), code.String()
+		if country == "US" {
+			countryName = "USA"
+		}
 	} else {
 		country = "Other"
 	}
@@ -118,8 +130,25 @@ func renderLabName(t string, r Result, id string, speed float64, counts map[stri
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	name := strings.NewReplacer("{flag}", flag, "{country}", country, "{index}", strconv.Itoa(counts[country]), "{protocol}", auditField(r.Proxy["type"]), "{speed}", strconv.FormatFloat(speed, 'f', 1, 64), "{latency}", strconv.FormatInt(r.Latency.Milliseconds(), 10), "{id}", short).Replace(t)
-	name = strings.TrimSpace(name)
+	nodeID := short
+	if observed := normalizeEgress(egressObservation{IP: r.IP}); observed.IP != "" {
+		nodeID = observed.IP
+	}
+	protocol := auditField(r.Proxy["type"])
+	detail := labProtocolDetail(r.Proxy, protocol)
+	render := func(identifier string) string {
+		return strings.TrimSpace(strings.NewReplacer(
+			"{flag}", flag, "{country}", country, "{country_name}", countryName,
+			"{index}", strconv.Itoa(counts[country]), "{id}", short, "{node_id}", identifier,
+			"{protocol}", protocol, "{protocol_detail}", detail,
+			"{speed}", strconv.FormatFloat(speed, 'f', 1, 64),
+			"{latency}", strconv.FormatInt(r.Latency.Milliseconds(), 10),
+		).Replace(t))
+	}
+	name := render(nodeID)
+	if used[name] && nodeID != short && short != "" && strings.Contains(t, "{node_id}") {
+		name = render(nodeID + " #" + short)
+	}
 	if name == "" {
 		name = "node"
 	}
@@ -130,6 +159,20 @@ func renderLabName(t string, r Result, id string, speed float64, counts map[stri
 	used[name] = true
 	return name
 }
+func labProtocolDetail(node map[string]any, protocol string) string {
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if opts, ok := node["reality-opts"].(map[string]any); ok && auditField(opts["public-key"]) != "" {
+		return protocol + "+reality"
+	}
+	if tls, _ := strconv.ParseBool(auditField(node["tls"])); tls {
+		if protocol == "http" || protocol == "https" {
+			return "https"
+		}
+		return protocol + "+tls"
+	}
+	return protocol
+}
+
 func validLabSource(raw string) bool {return validSubscriptionSource(raw,false)}
 func validSubscriptionSource(raw string,allowHTTP bool) bool {
 	u, e := url.Parse(raw)
