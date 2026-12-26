@@ -6,7 +6,7 @@ import (
  "time"
 )
 
-func TestCatalogSuspectDoesNotRenewOrDiscard(t *testing.T){
+func TestCatalogSuspectPausesPublication(t *testing.T){
  ctx:=context.Background()
  control:=&LabControl{NetworkID:"suspect",IntervalMinutes:5,FailureRetryMinutes:5,FailureMaxMinutes:60,SourceRefreshMinutes:180,Quality:&qualitySettings{QualityWindow:1,QualityMinPasses:1}}
  store,err:=openLabStore(t.TempDir(),control,"test")
@@ -34,7 +34,7 @@ func TestCatalogSuspectDoesNotRenewOrDiscard(t *testing.T){
  if err!=nil||j==nil{t.Fatal(j,err)}
  if deferred,err:=c.confirmProbeFailure(ctx,j,now,"timeout");err!=nil||!deferred{t.Fatal(deferred,err)}
  pool,err:=c.pool(ctx,now,10)
- if err!=nil||len(pool)!=1||pool[0].Expires!=first[0].Expires{t.Fatal(pool,err)}
+ if err!=nil||len(pool)!=0{t.Fatal(pool,err)}
  now=now.Add(time.Minute)
  j,err=c.claimJob(ctx,false,catalogAlive,now)
  if err!=nil||j==nil{t.Fatal(j,err)}
