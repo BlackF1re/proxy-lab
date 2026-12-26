@@ -38,5 +38,7 @@ func TestCatalogQualityBudget(t *testing.T){
 	if !b.reserve(now)||b.reserve(now){t.Fatal("admission not bounded")}
 	b.refund()
 	if !b.reserve(now){t.Fatal("refund lost")}
+	b.refundSpeed()
+	if b.tokens!=b.speedCost||b.reserve(now){t.Fatal("unused speed allowance was not refunded independently")}
 	if !b.reserve(now.Add(time.Hour)){t.Fatal("budget did not refill")}
 }

@@ -98,6 +98,7 @@ type catalogQualityBudget struct{
 	mu sync.Mutex
 	limitMiB int64
 	cost float64
+	speedCost float64
 	tokens float64
 	last time.Time
 }
@@ -109,10 +110,11 @@ func newCatalogQualityBudget(q *qualitySettings)(*catalogQualityBudget,error){
 		if err!=nil||n<0||n>1048576{return nil,fmt.Errorf("invalid PROXY_LAB_QUALITY_MIB_PER_HOUR")}
 		limit=n
 	}
-	cost:=q.SmallMiB+q.LargeMiB+q.ConfirmMiB+2*len(q.Targets)+2
-	if q.SecondaryURL!=""{cost+=q.LargeMiB}
+	speedCost:=q.SmallMiB+q.LargeMiB+q.ConfirmMiB
+	if q.SecondaryURL!=""{speedCost+=q.LargeMiB}
+	cost:=speedCost+2*len(q.Targets)+2
 	if limit>0&&int64(cost)>limit{return nil,fmt.Errorf("quality traffic budget must cover one quality check")}
-	return &catalogQualityBudget{limitMiB:limit,cost:float64(cost),tokens:float64(cost),last:time.Now()},nil
+	return &catalogQualityBudget{limitMiB:limit,cost:float64(cost),speedCost:float64(speedCost),tokens:float64(cost),last:time.Now()},nil
 }
 func(b *catalogQualityBudget)reserve(now time.Time)bool{
 	if b.limitMiB==0{return true}
@@ -126,10 +128,16 @@ func(b *catalogQualityBudget)reserve(now time.Time)bool{
 	return true
 }
 func(b *catalogQualityBudget)refund(){
+	b.refundCost(b.cost)
+}
+func(b *catalogQualityBudget)refundSpeed(){
+	b.refundCost(b.speedCost)
+}
+func(b *catalogQualityBudget)refundCost(amount float64){
 	if b.limitMiB==0{return}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.tokens=min(float64(b.limitMiB),b.tokens+b.cost)
+	b.tokens=min(float64(b.limitMiB),b.tokens+amount)
 }
 
 

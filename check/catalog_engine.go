@@ -234,6 +234,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		// the quality policy. An unavailable sample is not a quality failure.
 		alive:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout())
 		if alive==nil || taskCtx.Err()!=nil{
+			r.qualityBudget.refundSpeed()
 			r.uncertain.Add(1);cancel();r.release(j,true);continue
 		}
 		result:=pc.checkMedia(*alive)
@@ -241,10 +242,12 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		if ready{
 			select{
 			case r.speedGate<-struct{}{}:
-			case <-taskCtx.Done():cancel();r.release(j,true);continue
+			case <-taskCtx.Done():r.qualityBudget.refundSpeed();cancel();r.release(j,true);continue
 			}
 			r.speedActive.Store(true)
 			a.checkQuality(result)
+		}else{
+			r.qualityBudget.refundSpeed()
 		}
 		o:=a.qualityResults[proxyutils.ConfigID(j.node)]
 		inconclusive:=result==nil||taskCtx.Err()!=nil

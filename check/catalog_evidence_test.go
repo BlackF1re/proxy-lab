@@ -19,7 +19,7 @@ func TestCatalogSuspectPausesPublication(t *testing.T){
  j,err:=c.claimJob(ctx,false,catalogNew,now)
  if err!=nil||j==nil{t.Fatal(j,err)}
  if deferred,err:=c.confirmProbeFailure(ctx,j,now,"timeout");err!=nil||!deferred{t.Fatal(deferred,err)}
- now=now.Add(time.Minute)
+ now=now.Add(c.probeFreshness()+time.Minute)
  j,err=c.claimJob(ctx,false,catalogNew,now)
  if err!=nil||j==nil||!j.suspected{t.Fatal(j,err)}
  if deferred,err:=c.confirmProbeFailure(ctx,j,now,"timeout");err!=nil||deferred{t.Fatal(deferred,err)}

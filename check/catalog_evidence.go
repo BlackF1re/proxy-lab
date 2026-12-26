@@ -165,7 +165,9 @@ func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now ti
  var checked int64
  err=tx.QueryRowContext(ctx,"SELECT checked FROM catalog_suspicions WHERE scope=? AND config_id=?",scope,j.id).Scan(&checked)
  if err!=nil&&err!=sql.ErrNoRows{return false,err}
- if err==nil&&now.Unix()-checked<=int64(c.probeFreshness()/time.Second){return false,nil}
+ // A large new-node queue can delay the second check beyond the live-node
+ // freshness window. The first failure still counts for a never-live node.
+ if err==nil&&(j.class==catalogNew||now.Unix()-checked<=int64(c.probeFreshness()/time.Second)){return false,nil}
  result,err:=tx.ExecContext(ctx,"UPDATE catalog_jobs SET next_probe=?,probe_lease='',probe_until=0 WHERE scope=? AND config_id=? AND probe_lease=? AND probe_until>?",now.Add(time.Minute).Unix(),scope,j.id,j.token,now.Unix())
  if err!=nil{return false,err}
  n,err:=result.RowsAffected()
