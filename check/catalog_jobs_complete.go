@@ -55,8 +55,8 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 			reason = reasons[0]
 		}
 		var geography []byte
-		if alive && j.egress.IP != "" {
-			geography, err = json.Marshal(catalogGeography{IP: j.egress.IP, Country: j.egress.Country})
+		if alive {
+			geography, err = json.Marshal(catalogGeography{IP: j.egress.IP, Country: j.egress.Country,ShareFailed:j.shareFailed})
 			if err != nil {
 				return false, err
 			}
@@ -69,6 +69,7 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 }
 
 type catalogPoolResult struct {
+ ShareFailed bool `json:"-"`
  Checked int64 `json:"-"`
 	Result  Result       `json:"result"`
 	Score   rollingScore `json:"score"`

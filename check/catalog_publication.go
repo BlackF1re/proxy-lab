@@ -42,6 +42,8 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 	}
 	sort.Slice(ordered,func(i,j int)bool{return ordered[i].id<ordered[j].id})
 	counts:=map[string]int{}
+    share:=make([]int,0,len(pool))
+    filtered:=false
 	used:=map[string]bool{}
 	scores:=make([]rollingScore,0,len(pool))
 	for _,entry:=range ordered{
@@ -61,6 +63,7 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 		m.ExpiresAt=append(m.ExpiresAt,item.Expires)
 		m.ConfigIDs=append(m.ConfigIDs,fmt.Sprintf("%x",configHash[:]))
 		m.Profiles["global"]=append(m.Profiles["global"],i)
+        if item.ShareFailed{filtered=true}else{share=append(share,i)}
 		if containsString(q.PreferredCountries,strings.ToUpper(r.Country))&&publicEgress(r.IP){m.Profiles["preferred"]=append(m.Profiles["preferred"],i)}
 		scores=append(scores,item.Score)
 		results=append(results,r)
@@ -80,7 +83,8 @@ func buildCatalogManifest(q *qualitySettings,pool []catalogPoolResult,now time.T
 		}
 		m.Profiles[profile.Name]=indexes
 	}
-	return m,results
+	if filtered{m.Profiles["_share_verified"]=share}
+    return m,results
 }
 
 func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[]Result)(int,error),previous string)(string,int,error){

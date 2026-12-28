@@ -46,16 +46,16 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 | `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
 | `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
 
-Probe leases are issued in batches of 8–128, with approximate shares of 50% discovery, 30% live, 15% confirmation and 5% failed. Unused live slots go to confirmations first. Discovery uses a bounded FIFO window ranked by recent source and transport yield. Speed checks share one separate slot.
+Probe leases are issued in batches of 8–128, with approximate shares of 50% discovery, 30% live, 15% confirmation and 5% failed. When confirmations lag by a minute, discovery yields part of its allocation and keeps one third of the batch. Unused live slots go to confirmations first. Discovery uses a bounded FIFO window ranked by recent source and transport yield. Speed checks share one separate slot.
 
-New nodes get a 3 s budget. After the first success the other two targets race. A failed new or live probe gets an independent confirmation after one minute when control sites are healthy. Longer attempts start two requests together under a shared 6–8 s deadline. Control, fallback geography and speed run separately. Managed routers schedule live checks at most 15 minutes apart, subject to capacity. Changed publications are evaluated every 16 s under normal load, with a minute reconciliation.
+A reachable direct HTTPS target allows negative observations during regional filtering. All controls failing defers negative decisions. A new endpoint has 3 seconds for the initial screen. A confirmation starts two requests and races alternatives halfway through its 6-8 second budget. Two HTTPS responses including a known page are required on each of two fresh connections. For VLESS, VMess, Trojan, plain SS and Hysteria2 the second pass uses the exported URI parsed by Mihomo. A working original with a failed export remains eligible for YAML only. This approximates Happ compatibility. Exit country lookup uses additional providers in the background. Managed routers schedule live checks within 5 minutes subject to capacity and expire results after 12 minutes. Existing live records require revalidation on migration. Publications are evaluated every 16 seconds under normal load.
 
-Small router worker ceilings are 32 at 64–95 MiB and 64 at 96 MiB and above. Administrative CPU ceilings still apply. Compare new_probe_rate, new_web_passes, oldest_probe_at, queue_wait_ms, web_probe_ms and write_ms with traffic, pressure, OOM counters and forwarding latency on the actual device. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
+Small routers with at least 64 MiB in their memory envelope admit up to 128 probe workers. Growth above 32 requires memory usage below 65%. Administrative CPU ceilings still apply. Compare new_probe_rate, new_web_passes, oldest_probe_at, queue_wait_ms, web_probe_ms and write_ms with traffic, pressure, OOM counters and forwarding latency on the actual device. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
 
 Low-memory mode uses one in-flight source, a disk spool for common YAML and URI lists, and streaming content verification. Publications have byte budgets. If the fresh pool exceeds its byte budget, the previous generation retains its original expiry.
 
 > [!NOTE]
-> Router source responses are capped at 4 MiB; complex YAML requiring full-document decoding is capped at 1 MiB. Split larger complex sources or import them on a desktop. The traffic budget is estimated; CPU enforcement is adaptive on platforms without a usable quota.
+> The router catalog streams common URI lists, Base64 and block-style Clash proxies up to 32 MiB through a rotating disk window. Streamed imports are partial and cannot retire unseen entries. Complex full-document decoding remains bounded. Split unsupported large documents at the source.
 
 ## Verification
 

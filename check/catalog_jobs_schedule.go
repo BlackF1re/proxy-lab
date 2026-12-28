@@ -10,6 +10,9 @@ import (
 )
 
 func (c *labCatalog) probeFreshness() time.Duration {
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED") == "1" {
+		return 12 * time.Minute
+	}
 	return max(30*time.Minute, 3*c.workingInterval())
 }
 func (c *labCatalog) qualityFreshness() time.Duration {
@@ -35,7 +38,7 @@ func (c *labCatalog) failureDelay(failures int) time.Duration {
 func (c *labCatalog) workingInterval() time.Duration {
 	d := time.Duration(c.control.IntervalMinutes) * time.Minute
 	if os.Getenv("PROXY_LAB_STORAGE_MANAGED") == "1" {
-		return min(d, 15*time.Minute)
+		return min(d, 5*time.Minute)
 	}
 	return d
 }

@@ -15,6 +15,8 @@ func TestCatalogWebGate(t *testing.T) {
 		switch r.URL.Path {
 		case "/204":
 			w.WriteHeader(204)
+		case "/apple":
+			fmt.Fprint(w, "<HTML><HEAD><TITLE>Success</TITLE></HEAD></HTML>")
 		case "/page":
 			fmt.Fprint(w, strings.Repeat("Example Domain ", 10))
 		case "/stall":
@@ -26,6 +28,10 @@ func TestCatalogWebGate(t *testing.T) {
 	defer s.Close()
 	c := s.Client()
 	c.Timeout = 2 * time.Second
+	stalled := webTarget{s.URL + "/stall", "204"}
+	if _, ok := verifyWeb(context.Background(), c, []webTarget{stalled, stalled, {s.URL + "/apple", "apple"}, {s.URL + "/204", "204"}}, true, time.Second); !ok {
+		t.Fatal("blocked first pair prevented fallback")
+	}
 	for _, tc := range []struct {
 		path, kind string
 		pass       bool
@@ -39,6 +45,15 @@ func TestCatalogWebGate(t *testing.T) {
 		}
 	}
 }
+func TestShareFailureOnlyFiltersURI(t *testing.T) {
+	now := time.Now()
+	pool := []catalogPoolResult{{Result: Result{Proxy: map[string]any{"type": "ss", "server": "node.example.org", "port": 443}}, Expires: now.Unix() + 60, ShareFailed: true}}
+	m, _ := buildCatalogManifest(&qualitySettings{}, pool, now)
+	if len(m.Profiles["global"]) != 1 || m.Profiles["_share_verified"] == nil || len(m.Profiles["_share_verified"]) != 0 {
+		t.Fatal(m.Profiles)
+	}
+}
+
 func TestCatalogDispatchFairness(t *testing.T) {
 	ctx := context.Background()
 	control := &LabControl{NetworkID: "dispatch", IntervalMinutes: 15, FailureRetryMinutes: 5, FailureMaxMinutes: 60, SourceRefreshMinutes: 180, Quality: &qualitySettings{QualityWindow: 1, QualityMinPasses: 1}}

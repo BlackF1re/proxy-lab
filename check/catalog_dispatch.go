@@ -78,8 +78,17 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 		}
 		lanes := make([][]probeCandidate, len(probeLanes))
 		remaining := n
+		// At high failure rates an initial attempt generates nearly one
+		// confirmation. Borrow discovery slots while confirmations lag.
+		var late bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_jobs INDEXED BY catalog_probe_due WHERE scope=? AND class=0 AND next_probe>0 AND next_probe<=? AND probe_until<=? LIMIT 1)", scope, now.Add(-time.Minute).Unix(), now.Unix()).Scan(&late); err != nil {
+			return nil, err
+		}
 		for i, lane := range probeLanes {
 			limit := min(remaining, max(1, n*lane.weight/20))
+			if i == 0 && late {
+				limit = max(1, n/3)
+			}
 			if lane.retry {
 				// Idle live slots go to confirmations before first attempts.
 				limit = min(remaining, max(limit, remaining-max(1, n/20)))

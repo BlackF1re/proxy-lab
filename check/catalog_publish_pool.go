@@ -10,6 +10,7 @@ import (
 )
 
 type catalogGeography struct {
+ ShareFailed bool `json:"share_failed,omitempty"`
 	IP      string `json:"egress_ip"`
 	Country string `json:"country"`
 }
@@ -27,7 +28,7 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 		CASE WHEN j.eligible=1 AND j.quality_checked>=? THEN j.result END,
 		coalesce(
 			(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
-			 AND o.kind=0 AND o.checked>=? AND o.quality IS NOT NULL ORDER BY o.checked DESC,o.id DESC LIMIT 1),
+			 AND o.kind=0 AND o.checked=j.probe_checked AND o.checked>=? AND o.quality IS NOT NULL ORDER BY o.checked DESC,o.id DESC LIMIT 1),
 			(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
 			 AND o.kind=1 AND o.checked>=? ORDER BY o.checked DESC,o.id DESC LIMIT 1)
 		)
@@ -74,7 +75,8 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
    }
    item.Result.IP, item.Result.Country = egress.IP, egress.Country
 		}
-		item.Result.Proxy = node
+		item.ShareFailed=egress.ShareFailed
+        item.Result.Proxy = node
 		item.Result.Latency = time.Duration(latency) * time.Millisecond
 		item.Checked=checked
         item.Expires = min(checked+int64(probeWindow/time.Second), source+now.Unix()-sourceCutoff)

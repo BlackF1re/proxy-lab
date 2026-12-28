@@ -95,6 +95,9 @@ func (r *catalogRuntime) catalogTargets() []webTarget {
 	} else {
 		targets = append(targets, webTarget{qualityAvailabilityFallback, "204"})
 	}
+	if host != "apple.com" && !strings.HasSuffix(host, ".apple.com") {
+		targets = append(targets, webTarget{"https://www.apple.com/library/test/success.html", "apple"})
+	}
 	return targets
 }
 
@@ -106,6 +109,8 @@ func (t webTarget) check(ctx context.Context, c *http.Client) (egressObservation
 	case "trace":
 		v := readEgressURL(ctx, c, "cloudflare", t.address)
 		return v, v.IP != ""
+	case "apple":
+		return egressObservation{}, qualityContent(c, qualityTarget{URL: t.address, Marker: "<TITLE>Success</TITLE>", MinBytes: 32}, c.Timeout, ctx) == nil
 	case "page":
 		return egressObservation{}, qualityContent(c, qualityTarget{URL: t.address, Marker: "Example Domain", MinBytes: 64}, c.Timeout, ctx) == nil
 	default:
@@ -143,18 +148,30 @@ func verifyWeb(parent context.Context, c *http.Client, targets []webTarget, retr
 	}
 	var geo egressObservation
 	passed, content := 0, false
-	for done := 1; done <= len(targets); done++ {
+	var hedge <-chan time.Time
+	if retry && len(targets) > 2 {
+		timer := time.NewTimer(timeout / 2)
+		defer timer.Stop()
+		hedge = timer.C
+	}
+	for done := 0; done < len(targets); {
 		select {
 		case <-ctx.Done():
 			return geo, false
+		case <-hedge:
+			hedge = nil
+			for launched < len(targets) && ctx.Err() == nil {
+				launch()
+			}
 		case result := <-results:
+			done++
 			if !retry && !result.ok && done == 1 {
 				// Leave alternate routes to the confirmation queue.
 				return geo, false
 			}
 			if result.ok {
 				passed++
-				if targets[result.index].kind != "204" {
+				if k := targets[result.index].kind; k == "page" || k == "apple" {
 					content = true
 				}
 				if result.geo.IP != "" {
@@ -167,7 +184,7 @@ func verifyWeb(parent context.Context, c *http.Client, targets []webTarget, retr
 			if passed+len(targets)-done < 2 {
 				return geo, false
 			}
-			for launched < len(targets) {
+			for launched < len(targets) && (passed > 0 || launched-done < 2) {
 				launch()
 			}
 		}
@@ -190,19 +207,57 @@ func (r *catalogRuntime) fastProbe(ctx context.Context, j *catalogJob) (*aliveRe
 	if client == nil {
 		return nil, "invalid_config"
 	}
-	defer client.Close()
+
 	targets := r.catalogTargets()
-	if idx := int(r.primaryIndex.Load()); !retry && idx > 0 && idx < len(targets) {
+	if idx := int(r.primaryIndex.Load()); idx > 0 && idx < len(targets) {
 		targets[0], targets[idx] = targets[idx], targets[0]
 	}
-	if retry && len(targets) == 3 {
-		targets[0], targets[2] = targets[2], targets[0]
+	if retry && len(targets) >= 3 {
+		targets[1], targets[len(targets)-1] = targets[len(targets)-1], targets[1]
 	}
 	geo, ok := verifyWeb(ctx, client.Client, targets, retry, timeout)
+	client.Close()
 	if !ok {
 		return nil, "web_unconfirmed"
 	}
-	return &aliveResult{Proxy: j.node, Latency: time.Since(start), qualityProbeTimeout: timeout, qualityProbeURL: config.GlobalConfig.AliveTestUrl, egress: geo}, ""
+	latency := time.Since(start)
+	if len(targets) > 1 {
+		// Repeat on a separate transport with a fresh connection.
+		// Keep YAML eligibility separate if an exported URI loses parameters.
+		mapped, supported := proxyutils.ReimportShare(j.node)
+		if supported && mapped == nil {
+			j.shareFailed = true
+		}
+		if mapped == nil {
+			mapped = j.node
+		}
+		repeat := func(node map[string]any) bool {
+			fresh := createClientWithTimeout(node, true, 5*time.Second)
+			if fresh == nil {
+				return false
+			}
+			defer fresh.Close()
+			targets := r.catalogTargets()
+			if len(targets) > 2 {
+				targets[0], targets[2] = targets[2], targets[0]
+			}
+			v, pass := verifyWeb(ctx, fresh.Client, targets, true, 5*time.Second)
+			if pass && geo.IP == "" {
+				geo = v
+			}
+			return pass
+		}
+		if !repeat(mapped) {
+			if !supported || j.shareFailed || ctx.Err() != nil || !repeat(j.node) {
+				return nil, "web_unconfirmed"
+			}
+			j.shareFailed = true
+		}
+		if j.shareFailed {
+			r.shareFailures.Add(1)
+		}
+	}
+	return &aliveResult{Proxy: j.node, Latency: latency, qualityProbeTimeout: timeout, qualityProbeURL: config.GlobalConfig.AliveTestUrl, egress: geo}, ""
 }
 
 // A transient control outage must not tie up all probe workers or produce
@@ -210,34 +265,38 @@ func (r *catalogRuntime) fastProbe(ctx context.Context, j *catalogJob) (*aliveRe
 func (r *catalogRuntime) controlLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		if !r.routingPause.Load() && !r.memoryPressure.Load() && !r.diskPressure.Load() {
-			healthy := 0
 			targets := r.catalogTargets()
-			content := len(targets) == 1
+			// Direct reachability is only a WAN sentinel. Regional filtering
+			// of individual sites must not veto an unrelated proxy success.
+			sample, cancel := context.WithTimeout(ctx, 5*time.Second)
+			replies := make(chan int, len(targets))
 			for i, target := range targets {
-				if ctx.Err() != nil || r.routingPause.Load() {
-					break
-				}
-				sample, cancel := context.WithTimeout(ctx, 5*time.Second)
-				ok := r.health.check(sample, "web:"+target.address, 10*time.Second, "", func(c *http.Client) bool {
-					_, ok := target.check(sample, c)
-					return ok
-				})
-				cancel()
-				if ok {
-					if healthy == 0 {
-						r.primaryIndex.Store(int32(i))
+				go func() {
+					ok := r.health.check(sample, "web:"+target.address, 10*time.Second, "", func(c *http.Client) bool {
+						_, ok := target.check(sample, c)
+						return ok
+					})
+					if !ok {
+						i = -1
 					}
-					healthy++
-					content = content || target.kind != "204"
+					replies <- i
+				}()
+			}
+			best := len(targets)
+			for range targets {
+				if i := <-replies; i >= 0 && i < best {
+					best = i
 				}
 			}
-			if content && healthy >= min(2, len(targets)) {
-				r.healthyUntil.Store(time.Now().Add(45 * time.Second).Unix())
+			cancel()
+			if best < len(targets) && !r.routingPause.Load() {
+				r.primaryIndex.Store(int32(best))
+				r.healthyUntil.Store(time.Now().Add(35 * time.Second).Unix())
 			} else {
 				r.healthyUntil.Store(0)
 			}
 		}
-		if !catalogWait(ctx, 20*time.Second) {
+		if !catalogWait(ctx, 12*time.Second) {
 			return
 		}
 	}
@@ -254,8 +313,10 @@ func (r *catalogRuntime) geoLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case task := <-r.geoQueue:
-			if r.routingPause.Load() || r.memoryPressure.Load() || r.ioPressure.Load() || r.qualityLimit.Load() == 0 {
-				continue
+			for r.routingPause.Load() || r.memoryPressure.Load() || r.ioPressure.Load() || r.qualityLimit.Load() == 0 {
+				if !catalogWait(ctx, time.Second) {
+					return
+				}
 			}
 			j := task.job
 			client := createClientWithTimeout(j.node, true, 4*time.Second)
@@ -266,6 +327,21 @@ func (r *catalogRuntime) geoLoop(ctx context.Context) {
 			lookup, cancel := context.WithCancel(ctx)
 			r.trackQuality(-1, cancel)
 			v := observeProbeEgress(lookup, client.Client)
+			if lookup.Err() == nil && (v.Country == "" || (j.egress.IP != "" && v.IP != j.egress.IP)) {
+				ip := j.egress.IP
+				if ip == "" {
+					ip = v.IP
+				}
+				if publicEgress(ip) {
+					x := readEgressURL(lookup, client.Client, "ip.sb", "https://api.ip.sb/geoip/"+ip)
+					if x.IP == ip && x.Country != "" {
+						v = x
+					}
+				}
+				if v.Country == "" && lookup.Err() == nil {
+					v, _, _ = resolveEgress(lookup, client.Client)
+				}
+			}
 			cancel()
 			r.trackQuality(-1, nil)
 			client.Close()
@@ -273,7 +349,7 @@ func (r *catalogRuntime) geoLoop(ctx context.Context) {
 			if v.Country == "" || j.egress.IP != "" && j.egress.IP != v.IP {
 				continue
 			}
-			data, err := json.Marshal(catalogGeography{IP: v.IP, Country: v.Country})
+			data, err := json.Marshal(catalogGeography{IP: v.IP, Country: v.Country, ShareFailed: j.shareFailed})
 			if err != nil {
 				continue
 			}
@@ -303,11 +379,11 @@ func (c *labCatalog) startWebPolicy(ctx context.Context) error {
 		if err := c.checkLock(ctx, tx); err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS catalog_web_policy_v2(scope TEXT PRIMARY KEY)"); err != nil {
+		if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS catalog_web_policy_v3(scope TEXT PRIMARY KEY)"); err != nil {
 			return false, err
 		}
 		scope := c.jobScope()
-		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_web_policy_v2 VALUES(?)", scope)
+		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_web_policy_v3 VALUES(?)", scope)
 		if err != nil {
 			return false, err
 		}

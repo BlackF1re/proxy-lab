@@ -25,7 +25,8 @@ func (app *App) installCatalogSubscriptions(router *gin.Engine){
 			selectedIDs,selectionErr=app.readSelectedNodeIDs()
 			if selectionErr!=nil{c.JSON(503,gin.H{"error":"Selected node list is unavailable"});return}
 		}
-		nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix(),selectedIDs)
+		if c.Request.URL.Path=="/sub/all.txt"{profile="_share_verified"}
+        nodes,err:=readFreshCatalogProfile(check.CatalogPublicationBase(os.Getenv("SUB_CHECK_AUDIT_DIR")),profile,time.Now().Unix(),selectedIDs)
 		if err!=nil{c.JSON(503,gin.H{"error":"No valid catalog generation"});return}
 		if nodes==nil{c.Status(404);return}
 		control,err:=check.ReadLabControl()
@@ -127,6 +128,7 @@ func readFreshCatalogProfile(base,profile string,now int64,selected ...[]string)
 			return nodes,nil
 		}
 		indexes,ok:=m.Profiles[profile]
+        if !ok&&profile=="_share_verified"{indexes,ok=m.Profiles["global"]}
 		if !ok{return nil,nil}
 		nodes:=make([]map[string]any,0,len(indexes))
 		for _,i:=range indexes{

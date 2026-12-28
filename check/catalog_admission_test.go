@@ -35,7 +35,7 @@ func TestCatalogCPUSettings(t *testing.T){
  t.Setenv("PROXY_LAB_MEMORY_CAP_MIB","72")
  c:=&LabControl{CPUPercent:25,AliveWorkers:1000}
  if err:=ValidateLabControl(c);err!=nil{t.Fatal(err)}
- if c.AliveWorkers!=32||c.FetchWorkers!=1||c.ContentWorkers!=2||c.SpeedWorkers!=1{t.Fatal(c)}
+ if c.AliveWorkers!=128||c.FetchWorkers!=1||c.ContentWorkers!=2||c.SpeedWorkers!=1{t.Fatal(c)}
  c.CPUPercent=61
  if err:=ValidateLabControl(c);err!=nil||catalogCPUUpperBound(c)!=60{t.Fatal("manual cap must be clamped",err)}
  c.CPUPercent=0
