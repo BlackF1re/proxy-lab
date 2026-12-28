@@ -15,15 +15,17 @@
 flowchart LR
   A[Sources] --> B[SQLite catalog]
   B --> C[Availability]
+  C --> E[Fresh HTTPS pool]
   C --> D[Quality rules]
-  D --> E[Fresh eligible pool]
+  D --> G[Custom profiles]
+  G --> F
   E --> F[Local / VPS]
   C -->|Retry| B
   D -->|Retry| B
 ```
 
 - Conditional source refresh, deduplication, partial-snapshot recovery and adaptive backoff.
-- Availability: HTTPS probes, remembered successful endpoint, longer retry timeout, confirmation of failures for established nodes.
+- Availability requires two independent HTTPS successes, including a validated public IP or a page marker. An isolated router performance fixture uses its local endpoint only. On first upgrade, previously live rows require revalidation before inclusion and the subscription may temporarily shrink to zero.
 - Quality: content, stability, latency and throughput under the configured rules. Negative observations require a healthy control path and an unpressured checker. Inconclusive checks are retried without renewing previous evidence.
 - Persistent leases, recovery after interruption, source/network/policy-scoped observations.
 - Independent expiry of source, availability and quality evidence. Global publishes configurations with fresh successful HTTPS probes and active sources, independently of optional speed tests. Preferred also requires a measured public egress IP and a matching country. Custom quality profiles continue to require the quality policy. Per-node expiry is enforced on local and managed VPS endpoints.
@@ -44,7 +46,11 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 | `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
 | `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
 
-Primary work reserves 30% for working nodes, 60% for discovery and 10% for retries, borrowing unused shares. Speed checks use an exclusive slot. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
+Probe leases are issued in batches of 8–128, with approximate shares of 50% discovery, 30% live, 15% confirmation and 5% failed. Unused live slots go to confirmations first. Discovery uses a bounded FIFO window ranked by recent source and transport yield. Speed checks share one separate slot.
+
+New nodes get a 3 s budget. After the first success the other two targets race. A failed new or live probe gets an independent confirmation after one minute when control sites are healthy. Longer attempts start two requests together under a shared 6–8 s deadline. Control, fallback geography and speed run separately. Managed routers schedule live checks at most 15 minutes apart, subject to capacity. Changed publications are evaluated every 16 s under normal load, with a minute reconciliation.
+
+Small router worker ceilings are 32 at 64–95 MiB and 64 at 96 MiB and above. Administrative CPU ceilings still apply. Compare new_probe_rate, new_web_passes, oldest_probe_at, queue_wait_ms, web_probe_ms and write_ms with traffic, pressure, OOM counters and forwarding latency on the actual device. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
 
 Low-memory mode uses one in-flight source, a disk spool for common YAML and URI lists, and streaming content verification. Publications have byte budgets. If the fresh pool exceeds its byte budget, the previous generation retains its original expiry.
 

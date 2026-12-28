@@ -356,9 +356,17 @@ function renderCatalog(){
  catalogRate(rates,t.failedRate,fmtRate(c.failed_probe_rate),number(c.failed_probes)+" "+t.checks);
  catalogRate(rates,t.qualityRate,fmtRate(qRate),number(qChecks)+" "+t.total);
  performance.append(rates);
- const queueEstimate=newJobs===0?t.queueEmpty:probeRate>0.01?catalogDuration(newJobs/(probeRate*.6),ru):t.etaUnknown;
+ const queueEstimate=newJobs===0?t.queueEmpty:n("new_probe_rate")>0?catalogDuration(newJobs/n("new_probe_rate"),ru):t.etaUnknown;
  const data=node("div",undefined,"catalog-data-list");
  for(const item of [[t.primarySlots,number(probeWorkers)],[t.qualitySlots,number(qualityWorkers)],[t.eta,queueEstimate]]){const row=node("div",undefined,"catalog-data-row");row.append(node("span",item[0]),node("strong",item[1]));data.append(row)}
+ const timings=keys=>keys.map(k=>number(Math.round(n(k)))).join(" / ");
+ for(const item of [
+ [ru?"Пополнения пула за сеанс":"Pool additions this session",number(n("new_web_passes"))],
+ [ru?"Самая старая проверка в выдаче":"Oldest published check",n("oldest_probe_at")?catalogDuration(Math.max(0,Date.now()/1000-n("oldest_probe_at")),ru):"—"],
+ [ru?"Среднее, мс · выборка / очередь / HTTPS":"Mean ms · batch / queue / HTTPS",timings(["claim_batch_ms","queue_wait_ms","web_probe_ms"])],
+ [ru?"Среднее, мс · запись / гео / публикация":"Mean ms · write / geo / publish",timings(["write_ms","geo_ms","publish_ms"])],
+ [ru?"Контрольные сайты":"Control sites",c.control_healthy?(ru?"Доступны":"Online"):(ru?"Нет подтверждения":"Unconfirmed")]
+ ]){const row=node("div",undefined,"catalog-data-row");row.append(node("span",item[0]),node("strong",item[1]));data.append(row)}
  performance.append(data);
  const resources=$("catalogResources");resources.replaceChildren();
  const cpu=Number(c.cpu_percent),cpuTarget=Number(c.cpu_target),hostCpu=Number(c.host_cpu_percent);
