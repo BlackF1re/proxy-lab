@@ -31,11 +31,15 @@ func readCatalog(base string,control *LabControl)(*labCatalog,error){
 }
 
 func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset int,order ...string)([]LabNodeRow,error){
+ return readCatalogNodes(context.Background(),base,control,filter,query,offset,order...)
+}
+
+func readCatalogNodes(parent context.Context,base string,control *LabControl,filter,query string,offset int,order ...string)([]LabNodeRow,error){
  out:=make([]LabNodeRow,0,100)
  c,err:=readCatalog(base,control)
  if err!=nil||c==nil{return out,err}
  defer c.db.Close()
- ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+ ctx,cancel:=context.WithTimeout(parent,10*time.Second)
  defer cancel()
  condition:=""
  switch filter{
@@ -62,6 +66,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
  sortKey,direction:="j.probe_checked"," DESC"
  qualityJoin:=` LEFT JOIN catalog_observations o ON o.id=(SELECT id FROM catalog_observations WHERE scope=j.scope AND config_id=j.config_id AND kind=1 ORDER BY checked DESC,id DESC LIMIT 1)`
  sortJoin:=""
+ needsSortConfig:=query!=""
  jobs:="catalog_jobs j"
  tieDirection:=" ASC"
  if len(order)>0{
@@ -69,6 +74,7 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
   if col,ok:=allowed[order[0]];ok{
    sortKey,direction=col," ASC"
    if len(order)>1&&order[1]=="desc"{direction=" DESC"}
+   needsSortConfig=needsSortConfig||order[0]=="server"||order[0]=="protocol"
    if order[0]=="speed"||order[0]=="country"{sortJoin=qualityJoin}
    if order[0]=="latency"&&filter=="alive"{
     jobs+=" INDEXED BY catalog_alive_latency"
@@ -76,8 +82,9 @@ func ReadCatalogNodes(base string,control *LabControl,filter,query string,offset
    }
   }
  }
+ if needsSortConfig{sortJoin=" JOIN catalog_configs k ON k.id=j.config_id"+sortJoin}
  rows,err:=c.db.QueryContext(ctx,`WITH page AS MATERIALIZED (
- SELECT j.config_id,`+sortKey+` AS sort_value FROM `+jobs+` JOIN catalog_configs k ON k.id=j.config_id`+sortJoin+`
+ SELECT j.config_id,`+sortKey+` AS sort_value FROM `+jobs+sortJoin+`
  WHERE j.scope=? AND `+catalogActive+condition+`
  ORDER BY sort_value`+direction+`,j.config_id`+tieDirection+` LIMIT 100 OFFSET ?
  )

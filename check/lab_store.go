@@ -314,8 +314,8 @@ type LabNodeRow struct {
 	Eligible  bool            `json:"eligible"`
 }
 
-func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, order ...string) ([]LabNodeRow, error) {
-	if CatalogEngineEnabled(){return ReadCatalogNodes(base,c,filter,query,offset,order...)}
+func ReadLabNodes(parent context.Context, base string, c *LabControl, filter, query string, offset int, order ...string) ([]LabNodeRow, error) {
+	if CatalogEngineEnabled(){return readCatalogNodes(parent,base,c,filter,query,offset,order...)}
 	out := make([]LabNodeRow, 0, 100)
 	path := filepath.Join(base, "lab.sqlite")
 	if _, e := os.Stat(path); os.IsNotExist(e) {
@@ -329,9 +329,9 @@ func ReadLabNodes(base string, c *LabControl, filter, query string, offset int, 
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	ctx,cancel:=context.WithTimeout(parent,5*time.Second);defer cancel()
 	if _,e=db.ExecContext(ctx,"PRAGMA query_only=ON");e!=nil{return nil,e}
-	if _, e = db.Exec("PRAGMA busy_timeout=2000"); e != nil {
+	if _, e = db.ExecContext(ctx,"PRAGMA busy_timeout=2000"); e != nil {
 		return nil, e
 	}
 	condition := ""

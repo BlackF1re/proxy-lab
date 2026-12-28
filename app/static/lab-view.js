@@ -1,3 +1,4 @@
+let nodeAbortController;
 "use strict";
 
 let nodeRequest = 0;

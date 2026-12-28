@@ -41,7 +41,7 @@ type catalogRuntime struct{
 	qualities atomic.Uint64
 	sourcePasses atomic.Uint64
 	sourceError atomic.Bool
-	workerError atomic.Bool
+	lastWorkerError atomic.Int64
 	memoryPressure atomic.Bool
 	diskPressure atomic.Bool
 	catalogFull atomic.Bool
@@ -95,17 +95,17 @@ func catalogWait(ctx context.Context,d time.Duration)bool{
 	select{case <-ctx.Done():return false;case <-t.C:return true}
 }
 
-func (r *catalogRuntime) workerFailed(err error){
-	r.workerError.Store(true)
+func (r *catalogRuntime) workerFailed(operation string, err error){
+	r.lastWorkerError.Store(time.Now().Unix())
 	// SQL and transport errors may contain raw source credentials. Keep
 	// diagnostics generic on the public console.
-	slog.Warn("Catalog worker operation failed","kind",fmt.Sprintf("%T",err))
+	slog.Warn("Catalog worker operation failed","operation",operation,"kind",fmt.Sprintf("%T",err))
 }
 
 func (r *catalogRuntime) release(job *catalogJob,quality bool){
 	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
 	defer cancel()
-	if err:=r.catalog.releaseJob(ctx,job,quality,time.Now());err!=nil{r.workerFailed(err)}
+	if err:=r.catalog.releaseJob(ctx,job,quality,time.Now());err!=nil{r.workerFailed("release",err)}
 }
 
 func catalogAudit(ctx context.Context,c *LabControl,node map[string]any)*sourceAudit{
@@ -157,7 +157,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 		}
 		started=time.Now()
 		j,err:=r.catalog.claimJob(ctx,false,order[turn%len(order)],time.Now())
-		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
+		if err!=nil{if ctx.Err()==nil{r.workerFailed("claim_probe",err)};if !catalogWait(ctx,2*time.Second){return};continue}
 		if j==nil{if !catalogWait(ctx,time.Second){return};continue}
 		turn++
 		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
@@ -188,12 +188,12 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 				r.uncertain.Add(1);cancel();r.release(j,false);continue
 			}
 			deferred,err:=r.catalog.confirmProbeFailure(taskCtx,j,time.Now(),reason)
-			if err!=nil{cancel();r.workerFailed(err);r.release(j,false);continue}
+			if err!=nil{cancel();r.workerFailed("confirm_probe",err);r.release(j,false);continue}
 			if deferred{r.suspect.Add(1);cancel();continue}
 		}
 		ok,err:=r.catalog.completeProbe(taskCtx,j,result!=nil,latency,time.Now(),reason)
 		cancel()
-		if err!=nil{r.workerFailed(err);r.release(j,false)}else if ok{
+		if err!=nil{r.workerFailed("complete_probe",err);r.release(j,false)}else if ok{
 			r.probes.Add(1)
 			switch j.class{
 			case catalogNew:r.newProbes.Add(1)
@@ -231,7 +231,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 			if !catalogWait(ctx,5*time.Second){return};continue
 		}
 		j,err:=r.catalog.claimJob(ctx,true,turn%2,time.Now())
-		if err!=nil{r.qualityBudget.refund();if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
+		if err!=nil{r.qualityBudget.refund();if ctx.Err()==nil{r.workerFailed("claim_quality",err)};if !catalogWait(ctx,2*time.Second){return};continue}
 		if j==nil{r.qualityBudget.refund();if !catalogWait(ctx,time.Second){return};continue}
 		turn++
 		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
@@ -271,7 +271,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		}
 		ok,err:=r.catalog.completeQuality(taskCtx,j,*result,o,time.Now())
 		cancel()
-		if err!=nil{r.workerFailed(err);r.release(j,true)}else if ok{r.qualities.Add(1)}
+		if err!=nil{r.workerFailed("complete_quality",err);r.release(j,true)}else if ok{r.qualities.Add(1)}
 	}
 }
 
@@ -315,7 +315,7 @@ func(r *catalogRuntime) seedLoop(ctx context.Context){
 	for ctx.Err()==nil{
 		if r.routingPause.Load()||r.diskPressure.Load()||r.catalogFull.Load()||r.memoryPressure.Load()||r.cpuPressure.Load()||r.ioPressure.Load(){if !catalogWait(ctx,10*time.Second){return};continue}
 		n,err:=r.catalog.seedJobs(ctx,min(4096,catalogSeedBatchLimit()))
-		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}
+		if err!=nil{if ctx.Err()==nil{r.workerFailed("seed",err)}}
 		delay:=time.Second
 		if n==0||err!=nil{delay=10*time.Second}
 		if !catalogWait(ctx,delay){return}
@@ -449,7 +449,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	r.lastStatusTime,r.lastProbeCount,r.lastNewProbeCount,r.lastAliveProbeCount,r.lastFailedProbeCount,r.lastQualityCount=time.Now(),current,newCurrent,aliveCurrent,failedCurrent,qualityCurrent
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	body,err:=json.Marshal(map[string]any{"updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"new_probes":newCurrent,"alive_probes":aliveCurrent,"failed_probes":failedCurrent,"new_probe_rate":newRate,"alive_probe_rate":aliveRate,"failed_probe_rate":failedRate,"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.workerError.Load(),"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
+	body,err:=json.Marshal(map[string]any{"updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"new_probes":newCurrent,"alive_probes":aliveCurrent,"failed_probes":failedCurrent,"new_probe_rate":newRate,"alive_probe_rate":aliveRate,"failed_probe_rate":failedRate,"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.lastWorkerError.Load()>now-300,"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}
 }
 
@@ -569,13 +569,13 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 				raw:=catalogRuntimeSettings(latest)
 				if !bytes.Equal(settingsJSON,raw){return errCatalogReload}
 			}
-			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed(err)}
+			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed("maintenance",err)}
 			r.measureStorage(ctx)
 		}
 		if now.Sub(lastPublish)>=time.Minute&&!r.routingPause.Load()&&!r.diskPressure.Load()&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastPublish=now
 			next,count,err:=r.publish(ctx,saveGeneration,signature)
-			if err!=nil{if ctx.Err()==nil{r.workerFailed(err)}}else if next!=signature{
+			if err!=nil{if ctx.Err()==nil{r.workerFailed("publication",err)}}else if next!=signature{
 				signature=next
 				r.lastPublication.Store(now.Unix())
 				r.published.Store(int64(count))

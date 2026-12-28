@@ -541,7 +541,7 @@ func (app *App) getLabNodes(c *gin.Context) {
 		return
 	}
 	offset, _ := strconv.Atoi(c.Query("offset"))
-	rows, e := check.ReadLabNodes(os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset, c.Query("sort"),c.Query("dir"))
+	rows, e := check.ReadLabNodes(c.Request.Context(), os.Getenv("SUB_CHECK_AUDIT_DIR"), s, c.Query("filter"), c.Query("q"), offset, c.Query("sort"),c.Query("dir"))
 	if e != nil {
 		c.JSON(503, gin.H{"error": uiMessage(c,"Could not read node database","Не удалось прочитать базу узлов")})
 		return
