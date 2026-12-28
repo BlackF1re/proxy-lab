@@ -25,7 +25,11 @@ func(r *catalogResource)sample()(cpu,host,memory float64){
 	// not fed back as a new capacity. A foreign/container quota is different:
 	// it defines the actual CPU capacity available to the process.
 	limitingGroup:=""
-	if os.Getenv("PROXY_LAB_CPU_MANAGED")!="1"{
+	// Even without a delegated child, OpenWrt sets a fixed ceiling in
+ // the parent. Counting that quota as device capacity applies it twice.
+ routerGroup:=os.Getenv("PROXY_LAB_STORAGE_MANAGED")=="1" && len(dirs)>0 &&
+  (dirs[0]=="/sys/fs/cgroup/proxy-lab" || dirs[0]=="/sys/fs/cgroup/proxy-lab/workload")
+ if !routerGroup && os.Getenv("PROXY_LAB_CPU_MANAGED")!="1"{
 		for _,dir:=range dirs{
 			if raw,e:=os.ReadFile(filepath.Join(dir,"cpu.max"));e==nil{
 				if n:=parseCatalogCPUCapacity(string(raw));n>0&&n<=r.capacity{

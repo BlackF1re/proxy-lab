@@ -30,6 +30,7 @@ type catalogRuntime struct{
  geoQueue chan geoTask
  healthyUntil atomic.Int64
  primaryIndex atomic.Int32
+ quotaThrottled atomic.Int32
  attempts atomic.Uint64
  confirmations atomic.Uint64
  shareFailures atomic.Uint64
@@ -367,6 +368,7 @@ func(r *catalogRuntime) adapt(){
  pressure:=float64(0)
  if limit>0&&limit!=math.MaxInt64{pressure=float64(m.Sys-m.HeapReleased)/float64(limit)}
  cpu,host,cgroupMemory:=r.resource.sample()
+ r.quotaThrottled.Store(int32(r.resource.throttling*100))
  // The cgroup working set is the stronger measure of actual memory use.
  if cgroupMemory>=0{pressure=cgroupMemory}
  if cpu>=0{r.cpuPercent.Store(int32(cpu*100))}
@@ -406,7 +408,7 @@ func(r *catalogRuntime) adapt(){
  if d.cpuPressure||d.ioPressure{effectiveHost=max(effectiveHost,.95)}
  if d.memoryPressure{effectiveMemory=max(effectiveMemory,.85)}
  if d.critical{effectiveMemory=max(effectiveMemory,.96)}
- if r.hardCPUQuota.Load()&&effectiveCPU>=target+.025{effectiveCPU=target}
+ if r.hardCPUQuota.Load()&&effectiveCPU>=target{effectiveCPU=target}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  probeLimit:=r.admission.probe
  if pause||d.critical{probeLimit=0}
@@ -480,7 +482,7 @@ func(r *catalogRuntime) status(ctx context.Context){
         "claim_batch_ms":r.stages.claim.meanMS(),"queue_wait_ms":r.stages.wait.meanMS(),
         "web_probe_ms":r.stages.probe.meanMS(),"write_ms":r.stages.write.meanMS(),
         "geo_ms":r.stages.geo.meanMS(),"publish_ms":r.stages.publish.meanMS(),
-        "attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
+        "gc_cpu_fraction":m.GCCPUFraction,"quota_throttled_percent":r.quotaThrottled.Load(),"attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
         "oldest_probe_at":r.oldestCheck.Load(),"control_healthy":r.healthyUntil.Load()>now,
         "updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"new_probes":newCurrent,"alive_probes":aliveCurrent,"failed_probes":failedCurrent,"new_probe_rate":newRate,"alive_probe_rate":aliveRate,"failed_probe_rate":failedRate,"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.lastWorkerError.Load()>now-300,"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}

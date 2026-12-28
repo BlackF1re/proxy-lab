@@ -68,12 +68,13 @@ func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,h
  low:=memory<.73&&(host<0||host<.83)&&(cpu<0||cpu<target*.85)
  if high{
   current.pressured=true
-  current.probe=current.probe/2
+  previous:=current.probe
+  current.probe=previous/2
   current.quality=0
-  // Keep one paced probe for checker-only CPU pressure. Host and memory
-  // pressure still take precedence over progress.
+  // Reduce proportionally on checker-only overshoot. The fallback
+  // cooldown also paces starts. Router pressure still takes priority.
   if memory<.85&&(host<0||host<.92)&&cpu>=target+.025{
-   current.probe=min(1,probeMax)
+   current.probe=min(probeMax,max(1,previous/2,int(float64(previous)*target/cpu)))
   }else if memory<.94&&host<.97&&cpu<target+.025{
    current.probe=max(1,current.probe)
   }
@@ -83,6 +84,10 @@ func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,h
    current.probe=min(probeMax,current.probe+min(4,max(1,current.probe/8)))
   }
   current.quality=min(qualityMax,current.quality+1)
+ }else if current.probe<min(8,probeMax) && memory<.73 && host>=0 && host<.75 && cpu>=0 && cpu<=target{
+  // CPU-bound imports can keep a mostly idle network pool stuck at
+  // one worker throughout the entire hysteresis band.
+  current.probe++
  }else if current.probe==0 && memory<.80 && (host<0||host<.88) && cpu<target+.025{
   // Recover one slot in the hysteresis band even when the host never
   // reaches the low threshold. Routing pauses still override admission.

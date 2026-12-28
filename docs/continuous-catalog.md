@@ -33,6 +33,8 @@ flowchart LR
 
 ## Resources
 
+The OpenWrt launcher grants the service group traversal of its own cgroup directories. The parent CPU ceiling remains root-owned. The service can change the child quota within that ceiling. If delegation fails, the software controller scales concurrency proportionally on CPU overshoot. Network congestion, competing traffic and critical memory pressure retain priority. Check cpu_hard_limit for successful child quota control, quota_throttled_percent for the fraction of throttled periods in the last sample, and gc_cpu_fraction for the Go runtime GC share since startup.
+
 The CPU slider is an optional ceiling (0 = automatic). The governor normally starts at 20%, samples Linux every two seconds, decreases quickly under pressure and recovers slowly. It reserves 20% CPU capacity and at least 32 MiB (or 12.5%) system memory when possible. It uses MemAvailable, PSI, softirq, softnet and forwarding counters. Heavy transfers pause during sustained transit traffic; critical pressure cancels running work without failed observations. On OpenWrt the launcher sizes a hard memory cap from installed and available RAM at startup; runtime adjusts the CPU quota, Go memory target and worker admission. Nice +10 and low cgroup scheduler weight give foreground work priority. A numeric setting is an optional administrative bound, not a benchmark-derived optimum.
 
 | Setting | Environment | Default |

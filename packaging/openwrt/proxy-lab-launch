@@ -222,6 +222,10 @@ if grep -qw cpu /sys/fs/cgroup/cgroup.controllers; then
 fi
 cg=/sys/fs/cgroup/proxy-lab
 mkdir -p "$cg"
+# umask 077 also applies to cgroup directories. Permit traversal only
+# for the service group, keeping all parent controls root-owned.
+chown 0:998 "$cg"
+chmod 0710 "$cg"
 echo $((mem*1048576)) > "$cg/memory.max"
 echo 0 > "$cg/memory.swap.max"
 # Soft reclaim boundary and low scheduler weight protect the router.
@@ -231,11 +235,12 @@ quota=$((1000*cpus*cpu_ceiling))
 cpu_managed=0
 process_group="$cg"
 if [ -f "$cg/cpu.max" ]; then
- if printf '%s 100000\n' "$quota" > "$cg/cpu.max" && test "$(cat "$cg/cpu.max")" = "$quota 100000"; then
+ if echo "$quota 100000" > "$cg/cpu.max" && read -r actual period < "$cg/cpu.max" && [ "$actual" = "$quota" ] && [ "$period" = 100000 ]; then
   # The child may lower its own budget, never exceed the root-owned parent.
   if mkdir -p "$cg/workload" && (grep -qw cpu "$cg/cgroup.subtree_control" || (echo +cpu > "$cg/cgroup.subtree_control")); then
    process_group="$cg/workload"
-   if printf '%s 100000\n' "$quota" > "$process_group/cpu.max" && chown 998:998 "$process_group/cpu.max"; then
+   if chown 0:998 "$process_group" && chmod 0710 "$process_group" &&
+      echo "$quota 100000" > "$process_group/cpu.max" && chown 998:998 "$process_group/cpu.max"; then
     cpu_managed=1
    fi
   fi

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -119,11 +120,13 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 			lanes[i] = more
 			remaining -= len(more) - before
 		}
-		stmt, err := tx.PrepareContext(ctx, "UPDATE catalog_jobs SET probe_lease=?,probe_until=? WHERE scope=? AND config_id=?")
+		// Completion and release always match scope, config ID and lease.
+		// Reserve the entire batch in one statement under the same write lock.
+		token, err := catalogToken()
 		if err != nil {
 			return nil, err
 		}
-		defer stmt.Close()
+		args := []any{token, now.Add(probeLease).Unix(), scope}
 		for i, lane := range lanes {
 			for k := range lane {
 				candidate := &lane[k]
@@ -138,15 +141,9 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 				j.node["name"] = fmt.Sprintf("catalog-%d", j.id)
 				j.source = candidate.source
 				j.transport = auditField(j.node["type"]) + "/" + auditField(j.node["network"])
-				token, err := catalogToken()
-				if err != nil {
-					return nil, err
-				}
 				j.token = token
 				j.claimed = now
-				if _, err = stmt.ExecContext(ctx, token, now.Add(probeLease).Unix(), scope, j.id); err != nil {
-					return nil, err
-				}
+				args = append(args, j.id)
 				if i == 0 {
 					candidate.score = r.ranking.score(j, candidate.refreshed, now)
 				}
@@ -154,6 +151,16 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 			// Only reorder a bounded FIFO window, so even rare transports get served.
 			if i == 0 {
 				sort.SliceStable(lane, func(a, b int) bool { return lane[a].score > lane[b].score })
+			}
+		}
+		if count := len(args) - 3; count > 0 {
+			marks := strings.Repeat("?,", count-1) + "?"
+			res, err := tx.ExecContext(ctx, "UPDATE catalog_jobs SET probe_lease=?,probe_until=? WHERE scope=? AND config_id IN ("+marks+")", args...)
+			if err != nil {
+				return nil, err
+			}
+			if changed, err := res.RowsAffected(); err != nil || changed != int64(count) {
+				return nil, fmt.Errorf("incomplete probe batch lease: %d of %d", changed, count)
 			}
 		}
 		jobs := make([]*catalogJob, 0, n)
