@@ -69,12 +69,38 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 		}
 		var egress catalogGeography
 		if len(diagnostic) > 0 && json.Unmarshal(diagnostic, &egress) == nil && publicEgress(egress.IP) {
-			item.Result.IP, item.Result.Country = egress.IP, egress.Country
+			if egress.Country == "" && item.Result.IP == egress.IP {
+    egress.Country = item.Result.Country
+   }
+   item.Result.IP, item.Result.Country = egress.IP, egress.Country
 		}
 		item.Result.Proxy = node
 		item.Result.Latency = time.Duration(latency) * time.Millisecond
 		item.Expires = min(checked+int64(probeWindow/time.Second), source+now.Unix()-sourceCutoff)
 		out = append(out, item)
 	}
-	return out, rows.Err()
+ if err := rows.Err(); err != nil {
+  return nil, err
+ }
+ // Country is a property of the observed exit, not the server address.
+ // Reuse it for an IP-only observation only when current evidence agrees.
+ countries := make(map[string]string)
+ for _, item := range out {
+  ip, country := item.Result.IP, item.Result.Country
+  if ip == "" || country == "" {
+   continue
+  }
+  if known, exists := countries[ip]; !exists {
+   countries[ip] = country
+  } else if known != country {
+   countries[ip] = ""
+  }
+ }
+ for i := range out {
+  result := &out[i].Result
+  if result.Country == "" {
+   result.Country = countries[result.IP]
+  }
+ }
+ return out, nil
 }

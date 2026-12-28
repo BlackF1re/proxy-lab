@@ -55,7 +55,7 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 			reason = reasons[0]
 		}
 		var geography []byte
-		if alive && j.egress.IP != "" && j.egress.Country != "" {
+		if alive && j.egress.IP != "" {
 			geography, err = json.Marshal(catalogGeography{IP: j.egress.IP, Country: j.egress.Country})
 			if err != nil {
 				return false, err

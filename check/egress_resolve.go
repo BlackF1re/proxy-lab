@@ -44,17 +44,32 @@ func readEgressURL(ctx context.Context,c *http.Client,provider,endpoint string)e
  }
  return normalizeEgress(v)
 }
-// Bound the total cost of geolocation for a successful availability probe.
+// A fast trace covers the common case. Run independent fallback requests
+// through the same proxy, with one shared deadline for the entire lookup.
 func observeProbeEgress(ctx context.Context, c *http.Client) egressObservation {
  if ctx == nil {ctx = context.Background()}
- ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+ ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
  defer cancel()
- first, stop := context.WithTimeout(ctx, 2*time.Second)
+
+ first, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
  primary := readEgress(first, c, "cloudflare")
  stop()
  if primary.Country != "" || ctx.Err() != nil {return primary}
- fallback := readEgress(ctx, c, "ip.sb")
- if fallback.Country != "" || primary.IP == "" {return fallback}
+
+ providers := []string{"ip.sb", "ifconfig.co", "ipify"}
+ observations := make(chan egressObservation, len(providers))
+ for _, provider := range providers {
+  go func(provider string) {observations <- readEgress(ctx, c, provider)}(provider)
+ }
+ for range providers {
+  select {
+  case observed := <-observations:
+   if observed.Country != "" {return observed}
+   if primary.IP == "" && observed.IP != "" {primary = observed}
+  case <-ctx.Done():
+   return primary
+  }
+ }
  return primary
 }
 
