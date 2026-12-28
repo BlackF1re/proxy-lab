@@ -26,6 +26,9 @@ var errCatalogSpoolLimit=errors.New("catalog spool exceeds size limit")
 func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*LabSourceWindow)(path string,count int,partial,handled bool,err error){
  var window *LabSourceWindow
  if len(windows)>0{window=windows[0]}
+ return spoolNodes(ctx,dir,data,nil,window)
+}
+func spoolNodes(ctx context.Context,dir string,data []byte,stream io.Reader,window *LabSourceWindow)(path string,count int,partial,handled bool,err error){
  ordinal:=0
  if window!=nil{window.NextOffset=0;partial=window.Offset>0}
  file,e:=os.CreateTemp(dir,"nodes-")
@@ -49,7 +52,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*L
   NormalizeProtocol(node)
   if server,ok:=node["server"].(string);!ok||strings.TrimSpace(server)==""{partial=true;return nil}
   if uri{normalizeConvertedURI(node)}
-  if !uri&&config.GlobalConfig.SubUrlsGetUA==config.DefaultSubscriptionUserAgent&&needsRealitySubscriptionVariant([]any{node}){return errComplexCatalog}
+  if stream==nil&&!uri&&config.GlobalConfig.SubUrlsGetUA==config.DefaultSubscriptionUserAgent&&needsRealitySubscriptionVariant([]any{node}){return errComplexCatalog}
   enableEncryptedReality(node)
   if t,ok:=node["type"].(string);ok{
    if t=="hysteria2"||t=="hy2"{if v,ok:=node["obfs_password"];ok{node["obfs-password"]=v;delete(node,"obfs_password")}}
@@ -71,6 +74,12 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*L
   count++
   return nil
  }
+ if stream!=nil{
+  e:=walkCatalogStream(ctx,stream,writeNode)
+  if errors.Is(e,errCatalogSpoolLimit){partial=true}else if e!=nil{return "",0,false,false,e}
+  if count==0 && (window==nil||window.Offset==0) {return "",0,false,false,errComplexCatalog}
+  handled=true
+ }else{
  decoded:=bytes.TrimPrefix(convert.DecodeBase64(data),[]byte{0xef,0xbb,0xbf})
  first:=[]byte(nil)
  for rest:=decoded;len(rest)>0;{
@@ -102,6 +111,7 @@ func spoolCatalogSource(ctx context.Context,dir string,data []byte,windows ...*L
   if errors.Is(e,errComplexCatalog){return "",0,false,false,nil}
   if errors.Is(e,errCatalogSpoolLimit){partial=true}else if e!=nil{return "",0,false,false,e}
   handled=true
+ }
  }
  if e:=writer.Flush();e!=nil{return "",0,false,false,e}
  if e:=file.Close();e!=nil{return "",0,false,false,e}

@@ -343,7 +343,11 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _,err:=tx.ExecContext(ctx,"DELETE FROM catalog_source_activity WHERE source_id=?",sid);err!=nil{return err}
 	next := now.Add(time.Duration(c.control.SourceRefreshMinutes)*time.Minute).Unix()
 	if partial{
-		if maxRows>0{next=now.Add(min(15*time.Minute,time.Duration(c.control.SourceRefreshMinutes)*time.Minute)).Unix()}
+		if maxRows>0{
+            gap:=15*time.Minute
+            if nextOffset>v.Offset { gap=3*time.Minute }
+            next=now.Add(min(gap,time.Duration(c.control.SourceRefreshMinutes)*time.Minute)).Unix()
+        }
 		if _,err=tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),next,sid);err!=nil{return err}
 		return tx.Commit()
 	}

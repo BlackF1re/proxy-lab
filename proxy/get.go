@@ -162,8 +162,17 @@ func GetProxies(ctx context.Context, consume func([]map[string]any) error, audit
 				var previous LabSourceVersion
 				previous,err=lookup(url)
 				if err!=nil{cacheErr=err;return}
-				data,err=downloadSubscriptionVersion(ctx,client,url,config.GlobalConfig.SubUrlsGetUA,max(1,config.GlobalConfig.SubUrlsReTry),previous,&version)
-				if errors.Is(err,errSubscriptionNotModified){
+				downloadCtx:=ctx
+                if lookup,ok:=ctx.Value(labSourceWindowKey{}).(func(string)(LabSourceWindow,error));ok&&spoolDir!=""&&catalogSnapshot&&cache==nil{
+                    w,e:=lookup(url);if e!=nil{cacheErr=e;return}
+                    downloadCtx=context.WithValue(ctx,streamKey{},&streamInput{dir:spoolDir,window:w})
+                }
+                data,err=downloadSubscriptionVersion(downloadCtx,client,url,config.GlobalConfig.SubUrlsGetUA,max(1,config.GlobalConfig.SubUrlsReTry),previous,&version)
+				if err==nil && version.Spool!=""{
+                    parsed[i]=true;partial=true;rawCount=version.Count
+                    return
+                }
+                if errors.Is(err,errSubscriptionNotModified){
 					unchanged=true
 					parsed[i]=true
 					return
@@ -648,7 +657,12 @@ func downloadSubscriptionVersion(ctx context.Context, client *http.Client, subUr
 			continue
 		}
 
-		if resp.ContentLength > int64(limit) {
+		if input,ok:=ctx.Value(streamKey{}).(*streamInput);ok && version!=nil && (resp.ContentLength<0 || resp.ContentLength>1<<20){
+            body,e:=input.read(ctx,resp.Body,version)
+            resp.Body.Close()
+            return body,e
+        }
+        if resp.ContentLength > int64(limit) {
 			resp.Body.Close()
 			return nil, errSubscriptionTooLarge
 		}
