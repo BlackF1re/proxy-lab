@@ -250,7 +250,7 @@ func ValidateLabControl(c *LabControl) error {
 	if c.AliveWorkers < 1 || c.AliveWorkers > 128 || c.FetchWorkers < 1 || c.FetchWorkers > 16 || c.ContentWorkers < 1 || c.ContentWorkers > 32 || c.SpeedWorkers < 1 || c.SpeedWorkers > 8 {
 		return fmt.Errorf("invalid worker limits")
 	}
-	if lowMemoryProfile() && (c.AliveWorkers>16||c.FetchWorkers>2||c.ContentWorkers>4||c.SpeedWorkers>1){return fmt.Errorf("low-memory profile: maximum workers 16/2/4/1 (availability/fetch/content/speed)")}
+	if !CatalogEngineEnabled() && lowMemoryProfile() && (c.AliveWorkers>16||c.FetchWorkers>2||c.ContentWorkers>4||c.SpeedWorkers>1){return fmt.Errorf("low-memory profile: maximum workers 16/2/4/1 (availability/fetch/content/speed)")}
 	if c.Protocols!=nil{
 		seen:=map[string]bool{}
 		out:=make([]string,0,len(*c.Protocols))

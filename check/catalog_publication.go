@@ -89,7 +89,14 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	if err:=os.MkdirAll(base,0700);err!=nil{return previous,0,err}
 	pool,err:=r.catalog.publicationPool(ctx,now)
 	if err!=nil{return previous,0,err}
-	m,results:=buildCatalogManifest(r.catalog.control.Quality,pool,now)
+	oldest,expiry:=int64(0),now.Add(time.Minute).Unix()
+    for _,item:=range pool{
+        if oldest==0||item.Checked<oldest{oldest=item.Checked}
+        expiry=min(expiry,item.Expires)
+    }
+    r.oldestCheck.Store(oldest)
+    r.nextExpiry.Store(expiry)
+    m,results:=buildCatalogManifest(r.catalog.control.Quality,pool,now)
 	// Never wipe the previous installation solely because the new catalog
 	// has not found its first passing node. After a catalog generation exists,
 	// an empty pool is authoritative and must remove expired configurations.

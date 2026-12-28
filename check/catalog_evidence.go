@@ -156,7 +156,7 @@ func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum f
 // or change publication eligibility. Retry transient first-contact failures
 // with the longer suspicion timeout before applying cold-node backoff.
 func(c *labCatalog) confirmProbeFailure(ctx context.Context,j *catalogJob,now time.Time,reason string)(bool,error){
- transient:=reason=="timeout"||reason=="connection_reset"||reason=="eof"||reason=="dns"
+ transient:=reason=="web_unconfirmed"||reason=="timeout"||reason=="connection_reset"||reason=="eof"||reason=="dns"
  if j.class!=catalogAlive && !(j.class==catalogNew && transient){return false,nil}
  return storageWrite(c.batch,c.db,ctx,func(tx *sql.Tx)(bool,error){
  var err error

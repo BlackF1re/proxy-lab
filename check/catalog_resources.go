@@ -81,6 +81,10 @@ func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,h
   current.pressured=false
   current.probe=min(probeMax,current.probe+max(1,current.probe/8))
   current.quality=min(qualityMax,current.quality+1)
+ }else if current.probe==0 && memory<.80 && (host<0||host<.88) && cpu<target+.025{
+  // Recover one slot in the hysteresis band even when the host never
+  // reaches the low threshold. Routing pauses still override admission.
+  current.probe=min(1,probeMax)
  }else if !current.pressured{
   current.probe=max(1,current.probe)
   current.quality=max(1,current.quality)
@@ -166,7 +170,11 @@ func catalogMemoryEnvelope()int64{
 }
 
 func catalogWorkerCeilings(memory int64)(int,int,int,int){
- if os.Getenv("PROXY_LAB_LOW_MEMORY")=="1" || (memory>0&&memory<=192<<20){return 16,1,2,1}
+ if os.Getenv("PROXY_LAB_LOW_MEMORY")=="1" || (memory>0&&memory<=192<<20){
+  if memory>=96<<20{return 64,1,2,1}
+  if memory>=64<<20{return 32,1,2,1}
+  return 16,1,1,1
+ }
  if memory<=0{return 32,1,2,1}
  // Upper bounds are not scheduled concurrency; the governor starts small.
  // A streaming download can occupy tens of MiB on a complex subscription.

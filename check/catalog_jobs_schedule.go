@@ -4,12 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"sort"
 	"time"
 )
 
 func (c *labCatalog) probeFreshness() time.Duration {
-	return max(30*time.Minute, 3*time.Duration(c.control.IntervalMinutes)*time.Minute)
+	return max(30*time.Minute, 3*c.workingInterval())
 }
 func (c *labCatalog) qualityFreshness() time.Duration {
 	return max(time.Hour, 3*c.qualityRefresh())
@@ -32,7 +33,11 @@ func (c *labCatalog) failureDelay(failures int) time.Duration {
 	return max(d, cold, time.Duration(c.coldRetry.Load()))
 }
 func (c *labCatalog) workingInterval() time.Duration {
-	return time.Duration(c.control.IntervalMinutes) * time.Minute
+	d := time.Duration(c.control.IntervalMinutes) * time.Minute
+	if os.Getenv("PROXY_LAB_STORAGE_MANAGED") == "1" {
+		return min(d, 15*time.Minute)
+	}
+	return d
 }
 func (c *labCatalog) releaseJob(ctx context.Context, j *catalogJob, quality bool, now time.Time) error {
 	due, lease, until := "next_probe", "probe_lease", "probe_until"

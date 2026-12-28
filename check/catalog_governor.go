@@ -35,6 +35,7 @@ func routerSafetyCeiling(ceiling,cores int,managed,small bool)int{
  if managed&&small{
   if cores<=1{return min(ceiling,50)}
   if cores==2{return min(ceiling,60)}
+  return min(ceiling,65)
  }
  return ceiling
 }

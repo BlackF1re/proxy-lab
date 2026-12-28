@@ -69,6 +69,7 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 }
 
 type catalogPoolResult struct {
+ Checked int64 `json:"-"`
 	Result  Result       `json:"result"`
 	Score   rollingScore `json:"score"`
 	Expires int64        `json:"expires"`

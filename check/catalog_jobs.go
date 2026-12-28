@@ -22,6 +22,9 @@ const (
 )
 
 type catalogJob struct {
+ source int64
+ transport string
+ claimed time.Time
 	id        int64
 	token     string
 	node      map[string]any

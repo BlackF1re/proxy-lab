@@ -76,7 +76,8 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 		}
 		item.Result.Proxy = node
 		item.Result.Latency = time.Duration(latency) * time.Millisecond
-		item.Expires = min(checked+int64(probeWindow/time.Second), source+now.Unix()-sourceCutoff)
+		item.Checked=checked
+        item.Expires = min(checked+int64(probeWindow/time.Second), source+now.Unix()-sourceCutoff)
 		out = append(out, item)
 	}
  if err := rows.Err(); err != nil {

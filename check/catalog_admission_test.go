@@ -6,6 +6,7 @@ import (
 )
 
 func TestCatalogCPUAdmission(t *testing.T){
+ if a:=nextCatalogAdmission(catalogAdmission{pressured:true},32,2,.34,.85,.76,.35);a.probe!=1||a.quality!=0{t.Fatal("stalled recovery",a)}
  a:=catalogAdmission{probe:16,quality:2}
  a=nextCatalogAdmission(a,16,2,.50,.6,.5,.35)
  if a.probe!=1||a.quality!=0||!a.pressured{t.Fatal(a)}
@@ -31,9 +32,10 @@ func TestCatalogCPUSettings(t *testing.T){
  t.Setenv("PROXY_LAB_ENGINE","catalog")
  t.Setenv("PROXY_LAB_CPU_CEILING","60")
  t.Setenv("PROXY_LAB_LOW_MEMORY","1")
+ t.Setenv("PROXY_LAB_MEMORY_CAP_MIB","72")
  c:=&LabControl{CPUPercent:25,AliveWorkers:1000}
  if err:=ValidateLabControl(c);err!=nil{t.Fatal(err)}
- if c.AliveWorkers!=16||c.FetchWorkers!=1||c.ContentWorkers!=2||c.SpeedWorkers!=1{t.Fatal(c)}
+ if c.AliveWorkers!=32||c.FetchWorkers!=1||c.ContentWorkers!=2||c.SpeedWorkers!=1{t.Fatal(c)}
  c.CPUPercent=61
  if err:=ValidateLabControl(c);err!=nil||catalogCPUUpperBound(c)!=60{t.Fatal("manual cap must be clamped",err)}
  c.CPUPercent=0
