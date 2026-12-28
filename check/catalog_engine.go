@@ -572,7 +572,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 			if err:=c.maintain(ctx,now,r.catalogFull.Load());err!=nil&&ctx.Err()==nil{r.workerFailed("maintenance",err)}
 			r.measureStorage(ctx)
 		}
-		if now.Sub(lastPublish)>=time.Minute&&!r.routingPause.Load()&&!r.diskPressure.Load()&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
+		if now.Sub(lastPublish)>=30*time.Second&&!r.routingPause.Load()&&!r.diskPressure.Load()&&!r.criticalPressure.Load()&&!r.memoryPressure.Load()&&!r.ioPressure.Load(){
 			lastPublish=now
 			next,count,err:=r.publish(ctx,saveGeneration,signature)
 			if err!=nil{if ctx.Err()==nil{r.workerFailed("publication",err)}}else if next!=signature{
