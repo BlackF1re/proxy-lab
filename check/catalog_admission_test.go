@@ -1,19 +1,30 @@
 package check
 
-import "testing"
+import (
+ "testing"
+ "time"
+)
 
 func TestCatalogCPUAdmission(t *testing.T){
  a:=catalogAdmission{probe:16,quality:2}
  a=nextCatalogAdmission(a,16,2,.50,.6,.5,.35)
- if a.probe!=8||a.quality!=0||!a.pressured{t.Fatal(a)}
+ if a.probe!=1||a.quality!=0||!a.pressured{t.Fatal(a)}
  for i:=0;i<5;i++{a=nextCatalogAdmission(a,16,2,.50,.6,.5,.35)}
- if a.probe!=0{t.Fatal("minimum concurrency can exceed the budget",a)}
+ if a.probe!=1||a.quality!=0{t.Fatal("checker CPU pressure stopped primary work",a)}
+ a=nextCatalogAdmission(a,16,2,.50,.96,.5,.35)
+ if a.probe!=0{t.Fatal("must yield to router CPU pressure",a)}
  a=nextCatalogAdmission(a,16,2,.1,.3,.5,.35)
  if a.probe!=1||a.quality!=1||a.pressured{t.Fatal(a)}
  a=nextCatalogAdmission(a,16,2,.1,.3,.96,.35)
  if a.probe!=0||a.quality!=0{t.Fatal("critical memory",a)}
  for i:=0;i<50;i++{a=nextCatalogAdmission(a,16,2,.1,.3,.5,.35)}
  if a.probe!=16||a.quality!=2{t.Fatal("did not recover",a)}
+}
+
+func TestCatalogProbeCooldown(t *testing.T){
+ if got:=catalogProbeCooldown(8*time.Second,.30,.15);got!=8*time.Second{t.Fatal(got)}
+ if got:=catalogProbeCooldown(8*time.Second,.15,.15);got!=0{t.Fatal(got)}
+ if got:=catalogProbeCooldown(time.Minute,.30,.05);got!=30*time.Second{t.Fatal(got)}
 }
 
 func TestCatalogCPUSettings(t *testing.T){

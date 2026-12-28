@@ -142,13 +142,20 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 	// Stagger workers over a fixed fair cycle: working 30%, new 60%,
 	// retry 10%. Unused shares can be borrowed by any due class.
 	order:=[]int{catalogAlive,catalogNew,catalogNew,catalogFailed,catalogNew,catalogAlive,catalogNew,catalogNew,catalogAlive,catalogNew}
-	turn:=index
-	defer r.trackProbe(index,nil)
-	for ctx.Err()==nil{
-		r.trackProbe(index,nil)
+ turn:=index
+ var started time.Time
+ defer r.trackProbe(index,nil)
+ for ctx.Err()==nil{
+  r.trackProbe(index,nil)
+  if !started.IsZero()&&!r.hardCPUQuota.Load(){
+   delay:=catalogProbeCooldown(time.Since(started),float64(r.cpuPercent.Load())/100,float64(r.targetCPU.Load())/100)
+   if delay>0&&!catalogWait(ctx,delay){return}
+  }
+  started=time.Time{}
 		if r.routingPause.Load()||r.diskPressure.Load()||index>=int(r.probeLimit.Load())||(lowMemoryProfile()&&r.speedActive.Load()&&index>=1){
 			if !catalogWait(ctx,time.Second){return};continue
 		}
+		started=time.Now()
 		j,err:=r.catalog.claimJob(ctx,false,order[turn%len(order)],time.Now())
 		if err!=nil{if ctx.Err()==nil{r.workerFailed(err)};if !catalogWait(ctx,2*time.Second){return};continue}
 		if j==nil{if !catalogWait(ctx,time.Second){return};continue}
@@ -349,10 +356,10 @@ func(r *catalogRuntime) adapt(){
  s.transitBusy=busy
  ceiling:=routerSafetyCeiling(catalogCPUUpperBound(c),catalogCPUCores(),managed,small)
  d:=r.governor.step(ceiling,cpu,host,pressure,r.resource.throttling,s)
- // Keep all network-producing work out of a congestion recovery window.
- // On small managed routers, also yield fully during transit bursts or
- // memory/I/O contention. The lock heartbeat and HTTP listener remain live.
- pause:=r.routingGate.step(s.networkCongested||(managed&&small&&(busy||d.memoryPressure||d.cpuPressure||d.ioPressure||d.critical)))
+ // Let bounded work finish during moderate cgroup memory pressure.
+ // Pause the router workload when system memory or transit is at risk.
+ hostMemoryPressure:=s.available>=0&&s.available<routerMemoryReserve(s)
+ pause:=r.routingGate.step(s.networkCongested||(managed&&small&&(busy||hostMemoryPressure||d.cpuPressure||d.ioPressure||d.critical)))
  r.routingPause.Store(pause)
  old:=r.targetCPU.Swap(int32(d.cpuTarget))
  if (old!=int32(d.cpuTarget)||!r.hardCPUQuota.Load())&&os.Getenv("PROXY_LAB_CPU_MANAGED")=="1"{
@@ -365,12 +372,9 @@ func(r *catalogRuntime) adapt(){
  r.cpuPressure.Store(d.cpuPressure)
  r.ioPressure.Store(d.ioPressure)
  target:=float64(d.cpuTarget)/100
- // Deliberate CFS quota saturation is expected. Only overshooting a
- // software-only CPU ceiling is a resource fault; host pressure remains
- // separately evaluated. Otherwise every failed check during CPU-limited
- // parsing would remain inconclusive forever.
- localOverload:=!r.hardCPUQuota.Load()&&cpu>=target+.025
- if pause||d.memoryPressure||d.cpuPressure||d.ioPressure||d.critical||localOverload{r.pressureEpoch.Add(1)}
+ // Self-imposed CPU pacing is independent of whether the network is
+ // healthy enough to record a negative observation.
+ if pause||d.memoryPressure||d.cpuPressure||d.ioPressure||d.critical{r.pressureEpoch.Add(1)}
  effectiveCPU,effectiveHost,effectiveMemory:=cpu,host,pressure
  if d.cpuPressure||d.ioPressure{effectiveHost=max(effectiveHost,.95)}
  if d.memoryPressure{effectiveMemory=max(effectiveMemory,.85)}
@@ -378,7 +382,7 @@ func(r *catalogRuntime) adapt(){
  if r.hardCPUQuota.Load()&&effectiveCPU>=target+.025{effectiveCPU=target}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  probeLimit:=r.admission.probe
- if pause{probeLimit=0}
+ if pause||d.critical{probeLimit=0}
  r.probeLimit.Store(int32(probeLimit))
  qualityLimit:=r.admission.quality
  if pause||busy || r.governor.memoryRecovery>0 {qualityLimit=0}

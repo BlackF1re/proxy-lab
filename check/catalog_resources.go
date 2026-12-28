@@ -70,9 +70,13 @@ func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,h
   current.pressured=true
   current.probe=current.probe/2
   current.quality=0
-  // Even if memory accounting remains elevated, allow a single small probe
-  // below the critical watermark; stop all admission at critical pressure.
-  if memory<.94&&host<.97&&cpu<target+.025{current.probe=max(1,current.probe)}
+  // Keep one paced probe for checker-only CPU pressure. Host and memory
+  // pressure still take precedence over progress.
+  if memory<.85&&(host<0||host<.92)&&cpu>=target+.025{
+   current.probe=min(1,probeMax)
+  }else if memory<.94&&host<.97&&cpu<target+.025{
+   current.probe=max(1,current.probe)
+  }
  }else if low{
   current.pressured=false
   current.probe=min(probeMax,current.probe+max(1,current.probe/8))
@@ -82,6 +86,11 @@ func nextCatalogAdmission(current catalogAdmission,probeMax,qualityMax int,cpu,h
   current.quality=max(1,current.quality)
  }
  return current
+}
+
+func catalogProbeCooldown(elapsed time.Duration,cpu,target float64)time.Duration{
+ if target<=0||cpu<target+.025{return 0}
+ return max(time.Second,min(30*time.Second,time.Duration(float64(elapsed)*(cpu/target-1))))
 }
 
 func catalogQualityInterval()(time.Duration,error){
