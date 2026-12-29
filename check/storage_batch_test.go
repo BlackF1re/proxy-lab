@@ -115,3 +115,25 @@ func TestStorageBatchSQLiteFull(t *testing.T){
  var integrity string
  if err=db.QueryRow("PRAGMA integrity_check").Scan(&integrity);err!=nil||integrity!="ok"{t.Fatal(integrity,err)}
 }
+
+func TestOverdueWritesDrainTogether(t *testing.T) {
+ db,err:=sql.Open(labSQLiteDriver,filepath.Join(t.TempDir(),"backlog.sqlite"))
+ if err!=nil{t.Fatal(err)}
+ defer db.Close()
+ b:=&storageBatch{db:db,delay:time.Minute,queue:make(chan storageBatchRequest,8),done:make(chan struct{})}
+ results:=make(chan storageBatchResult,8)
+ for range 8{
+  b.queue<-storageBatchRequest{queued:time.Now().Add(-2*time.Minute),ctx:context.Background(),done:results,run:func(tx *sql.Tx)(any,error){
+   _,e:=tx.Exec("CREATE TABLE IF NOT EXISTS backlog(id INTEGER PRIMARY KEY)")
+   return true,e
+  }}
+ }
+ go b.loop()
+ defer b.close()
+ select{
+ case result:=<-results:
+  if result.err!=nil{t.Fatal(result.err)}
+ case <-time.After(3*time.Second):t.Fatal("overdue writes waited a second batch interval")
+ }
+ if b.operations.Load()!=8||b.commits.Load()!=1{t.Fatal("backlog split across commits")}
+}

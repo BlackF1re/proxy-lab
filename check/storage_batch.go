@@ -15,6 +15,7 @@ import (
 // only after their containing transaction commits. No SQL transaction is held
 // open while collecting the batch. Each operation has an isolated savepoint.
 type storageBatchRequest struct {
+ queued time.Time
  ctx context.Context
  run func(*sql.Tx)(any,error)
  done chan storageBatchResult
@@ -61,17 +62,32 @@ func(b *storageBatch)loop(){
  defer close(b.done)
  for first:=range b.queue{
   group:=[]storageBatchRequest{first}
-  timer:=time.NewTimer(b.delay)
- collect:
-  for b.delay>0&&len(group)<32{
-   select{
-   case req,ok:=<-b.queue:
-    if !ok{break collect}
-    group=append(group,req)
-   case <-timer.C:break collect
+  // Time spent behind the previous transaction counts toward the delay.
+  // Drain the backlog even when the oldest request is already overdue.
+  if b.delay>0 {
+   deadline:=first.queued.Add(b.delay)
+   var timer *time.Timer
+  collect:
+   for len(group)<32{
+    select{
+    case req,ok:=<-b.queue:
+     if !ok{break collect}
+     group=append(group,req)
+     continue
+    default:
+    }
+    remaining:=time.Until(deadline)
+    if remaining<=0{break}
+    if timer==nil{timer=time.NewTimer(remaining)}
+    select{
+    case req,ok:=<-b.queue:
+     if !ok{break collect}
+     group=append(group,req)
+    case <-timer.C:break collect
+    }
    }
+   if timer!=nil{timer.Stop()}
   }
-  timer.Stop()
   b.execute(group)
  }
 }
@@ -120,7 +136,7 @@ func storageWrite[T any](b *storageBatch,db *sql.DB,ctx context.Context,fn func(
   return v,nil
  }
  start:=time.Now()
- q:=storageBatchRequest{ctx:ctx,done:make(chan storageBatchResult,1),run:func(tx *sql.Tx)(any,error){return fn(tx)}}
+ q:=storageBatchRequest{queued:start,ctx:ctx,done:make(chan storageBatchResult,1),run:func(tx *sql.Tx)(any,error){return fn(tx)}}
  b.mu.RLock()
  if b.closed{b.mu.RUnlock();return zero,sql.ErrConnDone}
  select{

@@ -305,17 +305,25 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_configs(hash,config) SELECT hash,config FROM catalog_stage WHERE true ON CONFLICT(hash) DO NOTHING"); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s CROSS JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
+	// Resolve each staged hash once while holding the SQLite writer.
+	for _, query := range []string{
+		"CREATE TEMP TABLE IF NOT EXISTS catalog_stage_ids(id INTEGER PRIMARY KEY,hash BLOB NOT NULL,name TEXT NOT NULL)",
+		"DELETE FROM catalog_stage_ids",
+		"INSERT INTO catalog_stage_ids SELECT k.id,s.hash,s.name FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash",
+	} {
+		if _, err = tx.ExecContext(ctx, query); err != nil { return err }
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,id,name FROM catalog_stage_ids WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
 		return err
 	}
 	if partial{
-		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_partial_seen SELECT ?,k.id,? FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash WHERE true
+		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_partial_seen SELECT ?,id,? FROM catalog_stage_ids WHERE true
 			ON CONFLICT(source_id,config_id) DO UPDATE SET seen=excluded.seen`,sid,now.Unix());err!=nil{return err}
 	}else{
 	if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_orphans(config_id,since)
-		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT k.id FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash)
+		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT id FROM catalog_stage_ids)
 		AND NOT EXISTS(SELECT 1 FROM catalog_memberships other WHERE other.config_id=m.config_id AND other.source_id<>?)`,now.Unix(),sid,sid);err!=nil{return err}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s CROSS JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT id FROM catalog_stage_ids)",sid); err != nil {
 		return err
 	}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_partial_seen WHERE source_id=?",sid);err!=nil{return err}
@@ -327,10 +335,11 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
   scope:=c.jobScope()
   if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_jobs(scope,config_id,class,next_probe,failures)
   SELECT ?,k.id,CASE WHEN t.hash IS NOT NULL THEN 2 WHEN n.alive=1 THEN 1 ELSE 0 END,coalesce(t.next_probe,0),coalesce(t.failures,0)
-  FROM catalog_stage a CROSS JOIN catalog_configs k ON k.hash=a.hash
+  FROM catalog_stage_ids k
   LEFT JOIN catalog_tombstones t ON t.scope=? AND t.hash=k.hash AND t.expires>?
   LEFT JOIN nodes n ON n.scope=? AND n.id=lower(hex(k.hash))`,scope,scope,now.Unix(),labScope(c.control));err!=nil{return err}
  }else if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage_ids"); err != nil { return err }
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
 		return err
 	}
