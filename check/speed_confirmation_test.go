@@ -28,11 +28,11 @@ func TestCatalogSpeedRangeFallback(t *testing.T) {
 					status, n = 200, 1024
 				}
 			} else {
-				if r.URL.Host != "fsn1-speed.hetzner.com" || r.Header.Get("Range") != "bytes=0-1023" {
+				if r.URL.Host != "cachefly.cachefly.net" || r.Header.Get("Range") != "bytes=0-1023" {
 					t.Fatal("bad range")
 				}
 				status, n = 206, 1024
-				h.Set("Content-Range", "bytes 0-1023/104857600")
+				h.Set("Content-Range", "bytes 0-1023/10485760")
 				if mode == "ignored" {
 					status = 200
 				}

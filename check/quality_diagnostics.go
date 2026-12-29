@@ -130,6 +130,19 @@ func speedBodyTransfer(r *http.Response, headers time.Time, headerTime time.Dura
 	return headerTime, time.Since(headers), n, nil
 }
 
+// A stalled TLS handshake must leave time for another origin. Stop the
+// short timer at headers so a valid large download keeps its full budget.
+type speedHeaderGuard struct {
+	base  http.RoundTripper
+	timer *time.Timer
+}
+
+func (g speedHeaderGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := g.base.RoundTrip(req)
+	g.timer.Stop()
+	return resp, err
+}
+
 // Keep the same proxy, byte budget and deadline. Never retry a slow score.
 func (a *sourceAudit) measureSpeed(c *http.Client, target string, size int64, timeout time.Duration, o *qualityOutcome) (speedDetails, error) {
 	u, e := url.Parse(target)
@@ -138,14 +151,53 @@ func (a *sourceAudit) measureSpeed(c *http.Client, target string, size int64, ti
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, timeout)
 	defer cancel()
-	m, err := qualitySpeedDetailed(c, target, size, timeout, ctx)
-	if err == nil || m.Bytes != 0 || ctx.Err() != nil {
-		return m, err
+	if o.speedFallback == "" {
+		primary, stop := context.WithCancel(ctx)
+		cc := *c
+		base := cc.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		timer := time.AfterFunc(min(timeout/2, 6*time.Second), stop)
+		cc.Transport = speedHeaderGuard{base, timer}
+		m, err := qualitySpeedDetailed(&cc, target, size, timeout, primary)
+		timer.Stop()
+		interrupted := primary.Err() != nil
+		stop()
+		if err == nil || m.Bytes != 0 || ctx.Err() != nil {
+			return m, err
+		}
+		o.speedFallback = qualityError(err)
+		if interrupted {
+			o.speedFallback = "header_timeout"
+		}
 	}
-	o.speedFallback = qualityError(err)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fsn1-speed.hetzner.com/100MB.bin", nil)
+	// The range service has a 10 MiB object. Count all bytes across
+	// bounded requests, including the last partial confirmation chunk.
+	var m speedDetails
+	var elapsed time.Duration
+	start := time.Now()
+	for m.Bytes < size {
+		part := min(size-m.Bytes, int64(10<<20))
+		header, body, n, err := speedRange(ctx, c, part, timeout)
+		if m.Bytes == 0 {
+			m.HeaderMS = header.Milliseconds()
+		}
+		m.Bytes += n
+		if err != nil {
+			return m, err
+		}
+		elapsed += body
+	}
+	m.BodyMS = elapsed.Milliseconds()
+	m.BodyMbps = float64(m.Bytes) * 8 / max(elapsed.Seconds(), 0.000001) / 1e6
+	m.TotalMbps = float64(m.Bytes) * 8 / max(time.Since(start).Seconds(), 0.000001) / 1e6
+	return m, nil
+}
+func speedRange(ctx context.Context, c *http.Client, size int64, timeout time.Duration) (time.Duration, time.Duration, int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cachefly.cachefly.net/10mb.test", nil)
 	if err != nil {
-		return speedDetails{}, err
+		return 0, 0, 0, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", size-1))
 	req.Header.Set("Accept-Encoding", "identity")
@@ -156,18 +208,12 @@ func (a *sourceAudit) measureSpeed(c *http.Client, target string, size int64, ti
 	start := time.Now()
 	r, err := cc.Do(req)
 	if err != nil {
-		return speedDetails{}, err
+		return 0, 0, 0, err
 	}
 	defer r.Body.Close()
 	headers := time.Now()
-	if r.StatusCode != http.StatusPartialContent || r.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/104857600", size-1) {
-		return speedDetails{}, fmt.Errorf("unexpected speed range response")
+	if r.StatusCode != http.StatusPartialContent || r.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/10485760", size-1) {
+		return 0, 0, 0, fmt.Errorf("unexpected speed range response")
 	}
-	header, body, n, err := speedBodyTransfer(r, headers, headers.Sub(start), size)
-	m = speedDetails{HeaderMS: header.Milliseconds(), BodyMS: body.Milliseconds(), Bytes: n}
-	if err == nil {
-		m.BodyMbps = float64(n) * 8 / max(body.Seconds(), 0.000001) / 1e6
-		m.TotalMbps = float64(n) * 8 / max(time.Since(start).Seconds(), 0.000001) / 1e6
-	}
-	return m, err
+	return speedBodyTransfer(r, headers, headers.Sub(start), size)
 }
