@@ -18,7 +18,7 @@ func TestGeoQueueAndLateResult(t *testing.T){
  if err!=nil{t.Fatal(err)}
  now:=time.Now().Truncate(time.Second)
  var nodes []map[string]any
- for i:=0;i<45;i++{nodes=append(nodes,map[string]any{"type":"ss","port":443,"server":fmt.Sprintf("node%d.example.org",i)})}
+ for i:=0;i<45;i++{nodes=append(nodes,map[string]any{"type":"ss","cipher":"aes-128-gcm","password":"fixture","port":443,"server":fmt.Sprintf("node%d.example.org",i)})}
  if err=c.record(ctx,"source","ok",nodes,now);err!=nil{t.Fatal(err)}
  r:=&catalogRuntime{catalog:c}
  jobs,err:=r.claimBatch(ctx,45,now)
@@ -32,6 +32,9 @@ func TestGeoQueueAndLateResult(t *testing.T){
  tasks,total,err:=c.geoBatch(ctx,now,4)
  if err!=nil||total!=45||len(tasks)!=4{t.Fatal(total,len(tasks),err)}
  task:=tasks[0]
+ client:=task.client()
+ if client==nil{t.Fatal("Mihomo rejected stored geo task")}
+ client.Close()
  repeat:=func(v egressObservation,seconds int){
   t.Helper()
   when:=now.Add(time.Duration(seconds)*time.Second)
@@ -70,4 +73,27 @@ func TestGeoParallelFallback(t *testing.T){
   return egressObservation{}
  })
  if why!=""||v.Country!="FI"{t.Fatal(why,v)}
+}
+func TestGeoClientFromCanonicalConfig(t *testing.T) {
+ for _,node:=range []map[string]any{
+  {"type":"socks5"},
+  {"type":"trojan","password":"fixture"},
+  {"type":"vless","uuid":"9b013823-0b92-4a63-a5e9-9558b5a77c74","tls":true},
+ }{
+  node["server"]="example.org"
+  node["port"]=443
+  node["name"]="original"
+  raw,hash,err:=catalogConfig(node)
+  if err!=nil{t.Fatal(err)}
+  task:=geoTask{id:42,raw:raw}
+  client:=task.client()
+  if client==nil{t.Fatalf("cannot create %s client",node["type"])}
+  client.Close()
+  var restored map[string]any
+  if err:=decodeClientNode(raw,42,"",&restored);err!=nil||restored["name"]!="catalog-42"{t.Fatal("missing runtime name",err)}
+  if _,again,err:=catalogConfig(restored);err!=nil||again!=hash{t.Fatal("runtime name changed identity",err)}
+ }
+ for _,raw:=range []string{"null","[","{}"}{
+  if client:=(geoTask{raw:[]byte(raw)}).client();client!=nil{client.Close();t.Fatal("invalid node accepted")}
+ }
 }

@@ -133,6 +133,16 @@ func (c *labCatalog) seedJobs(ctx context.Context, limit int) (int, error) {
 	return int(n), tx.Commit()
 }
 
+// Names are deliberately excluded from the canonical hash. Restore a
+// runtime name on every path that constructs a Mihomo client.
+func decodeClientNode(raw []byte, id int64, name string, node *map[string]any) error {
+	if err := decodeCatalogConfig(raw, node); err != nil { return err }
+	if *node == nil { return fmt.Errorf("empty catalog node") }
+	if name == "" { name = fmt.Sprintf("catalog-%d", id) }
+	(*node)["name"] = name
+	return nil
+}
+
 func decodeCatalogConfig(raw []byte, node *map[string]any) error {
 	return yaml.Unmarshal(raw, node)
 }

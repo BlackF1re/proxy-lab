@@ -32,7 +32,7 @@ type probeCandidate struct {
 	score     float64
 }
 
-func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lane probeLane, now time.Time, limit int) ([]probeCandidate, error) {
+func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lane probeLane, now time.Time, limit, offset int) ([]probeCandidate, error) {
 	due := "j.next_probe<=?"
 	if lane.class == catalogNew {
 		if lane.retry {
@@ -49,8 +49,8 @@ func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lan
  LEFT JOIN catalog_suspicions susp ON susp.scope=j.scope AND susp.config_id=j.config_id
  LEFT JOIN catalog_sources s ON s.id=(SELECT min(m.source_id) FROM catalog_memberships m WHERE m.config_id=j.config_id)
  WHERE j.scope=? AND j.class=? AND ` + due + ` AND j.probe_until<=? AND ` + catalogActive +
-		" ORDER BY j.next_probe,j.config_id LIMIT ?"
-	rows, err := tx.QueryContext(ctx, query, scope, lane.class, now.Unix(), now.Unix(), c.scope, c.sourceCutoff(now), limit)
+		" ORDER BY j.next_probe,j.config_id LIMIT ? OFFSET ?"
+	rows, err := tx.QueryContext(ctx, query, scope, lane.class, now.Unix(), now.Unix(), c.scope, c.sourceCutoff(now), limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 				continue
 			}
 			var err error
-			lanes[i], err = c.readLane(ctx, tx, scope, lane, now, limit)
+			lanes[i], err = c.readLane(ctx, tx, scope, lane, now, limit, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -113,12 +113,12 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 				continue
 			}
 			before := len(lanes[i])
-			more, err := c.readLane(ctx, tx, scope, lane, now, before+remaining)
+			more, err := c.readLane(ctx, tx, scope, lane, now, remaining, before)
 			if err != nil {
 				return nil, err
 			}
-			lanes[i] = more
-			remaining -= len(more) - before
+			lanes[i] = append(lanes[i], more...)
+			remaining -= len(more)
 		}
 		// Completion and release always match scope, config ID and lease.
 		// Reserve the entire batch in one statement under the same write lock.
@@ -131,14 +131,13 @@ func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) (
 			for k := range lane {
 				candidate := &lane[k]
 				j := candidate.job
-				if err := decodeCatalogConfig(candidate.raw, &j.node); err != nil {
+				if err := decodeClientNode(candidate.raw, j.id, "", &j.node); err != nil {
 					if _, err = tx.ExecContext(ctx, "UPDATE catalog_jobs SET class=2,eligible=0,probe_lease='',probe_until=0,next_probe=?,quality_lease='',quality_until=0,result=NULL WHERE scope=? AND config_id=?", now.Add(24*time.Hour).Unix(), scope, j.id); err != nil {
 						return nil, err
 					}
 					candidate.job = nil
 					continue
 				}
-				j.node["name"] = fmt.Sprintf("catalog-%d", j.id)
 				j.source = candidate.source
 				j.transport = auditField(j.node["type"]) + "/" + auditField(j.node["network"])
 				j.token = token

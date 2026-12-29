@@ -3,7 +3,6 @@ package check
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"time"
 )
 
@@ -69,17 +68,13 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 		if !found {
 			return nil, nil
 		}
-		if err = decodeCatalogConfig(raw, &j.node); err != nil {
+		if err = decodeClientNode(raw, j.id, name, &j.node); err != nil {
 			// Undecodable rows must not be re-claimed forever (worker error flood).
 			_, _ = tx.ExecContext(ctx, `UPDATE catalog_jobs SET class=2,failures=failures+1,next_probe=?,probe_lease='',probe_until=0,
 			eligible=0,result=NULL,quality_lease='',quality_until=0,next_quality=0 WHERE scope=? AND config_id=?`,
 				now.Add(24*time.Hour).Unix(), scope, j.id)
 			return nil, nil
 		}
-		if name == "" {
-			name = fmt.Sprintf("catalog-%d", j.id)
-		}
-		j.node["name"] = name
 		j.latency = time.Duration(ms) * time.Millisecond
 		j.timeout = time.Duration(hintMS) * time.Millisecond
 		if _, err = tx.ExecContext(ctx, "UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?", token, now.Add(catalogLease).Unix(), scope, j.id); err != nil {

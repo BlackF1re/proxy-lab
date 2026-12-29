@@ -195,24 +195,29 @@ func lookupGeo(parent context.Context, c *http.Client, expected string, fetch fu
 	return egressObservation{}, reason
 }
 
+func (t geoTask) client() *ProxyClient {
+	var node map[string]any
+	if decodeClientNode(t.raw, t.id, "", &node) != nil {
+		return nil
+	}
+	return createClientWithTimeout(node, true, 4*time.Second)
+}
+
 func (r *catalogRuntime) runGeo(ctx context.Context, t geoTask, index int) {
 	r.geo.active.Add(1)
 	defer r.geo.active.Add(-1)
 	start := time.Now()
 	lookup, cancel := context.WithCancel(ctx)
 	r.trackQuality(-1-index, cancel)
-	var node map[string]any
 	var v egressObservation
 	reason := "invalid"
-	if decodeCatalogConfig(t.raw, &node) == nil {
-		if client := createClientWithTimeout(node, true, 4*time.Second); client != nil {
-			expected := ""
-			if t.old.Evidence == t.checked {
-				expected = t.old.IP
-			}
-			v, reason = lookupGeo(lookup, client.Client, expected, readEgress)
-			client.Close()
+	if client := t.client(); client != nil {
+		expected := ""
+		if t.old.Evidence == t.checked {
+			expected = t.old.IP
 		}
+		v, reason = lookupGeo(lookup, client.Client, expected, readEgress)
+		client.Close()
 	}
 	r.trackQuality(-1-index, nil)
 	interrupted := lookup.Err() != nil
