@@ -1,0 +1,3 @@
+set proxy-lab.main.cpu_ceiling='60'
+set proxy-lab.main.quality_mib_per_hour='0'
+commit proxy-lab

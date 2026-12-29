@@ -123,9 +123,14 @@ type catalogQualityBudget struct{
 	last time.Time
 }
 func newCatalogQualityBudget(q *qualitySettings)(*catalogQualityBudget,error){
+ return configuredQualityBudget(q,nil)
+}
+func configuredQualityBudget(q *qualitySettings,override *int64)(*catalogQualityBudget,error){
 	var limit int64
-	if lowMemoryProfile(){limit=2048}
-	if value:=os.Getenv("PROXY_LAB_QUALITY_MIB_PER_HOUR");value!=""{
+	if override!=nil{
+  limit=*override
+  if limit<0||limit>1048576{return nil,fmt.Errorf("quality_mib_per_hour must be 0..1048576")}
+ }else if value:=os.Getenv("PROXY_LAB_QUALITY_MIB_PER_HOUR");value!=""{
 		n,err:=strconv.ParseInt(value,10,64)
 		if err!=nil||n<0||n>1048576{return nil,fmt.Errorf("invalid PROXY_LAB_QUALITY_MIB_PER_HOUR")}
 		limit=n

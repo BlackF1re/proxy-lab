@@ -28,6 +28,7 @@ type LabControl struct {
 	Protocols           *[]string        `json:"protocols,omitempty"`
 	Sources             *[]string        `json:"sources"`
 	InputMode           string           `json:"input_mode"`
+	QualityMiBPerHour *int64 `json:"quality_mib_per_hour,omitempty"`
 	CPUPercent          int              `json:"cpu_percent"`
 	AliveWorkers        int              `json:"alive_workers"`
 	FetchWorkers        int              `json:"fetch_workers"`
@@ -282,7 +283,10 @@ func ValidateLabControl(c *LabControl) error {
 		c.Sources = &out
 	}
 	if c.Quality != nil {
-		if _, e := validateQuality(c.Quality); e != nil {
+		if c.QualityMiBPerHour!=nil{
+            if _,e:=configuredQualityBudget(c.Quality,c.QualityMiBPerHour);e!=nil{return e}
+        }
+        if _, e := validateQuality(c.Quality); e != nil {
 			return e
 		}
 	}

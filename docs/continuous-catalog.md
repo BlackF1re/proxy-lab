@@ -39,18 +39,20 @@ The CPU slider is an optional ceiling (0 = automatic). The governor normally sta
 
 | Setting | Environment | Default |
 | --- | --- | --- |
-| `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | auto (100% administrative ceiling; runtime reserves capacity) |
+| `cpu_ceiling` (OpenWrt) | `PROXY_LAB_CPU_CEILING` | 60% on new OpenWrt installs |
 | `cpu_initial` (OpenWrt) | `PROXY_LAB_INITIAL_CPU_PERCENT` | auto (20% starting target) |
 | Forwarding threshold | `PROXY_LAB_FORWARD_BUSY_PPS` | 250 packets/s per CPU (low-memory mode) |
 | `memory_mib` (OpenWrt) | Go memory limit + cgroup | auto (safe startup envelope, 64–2048 MiB) |
 | `catalog_max_mib` | `PROXY_LAB_CATALOG_MAX_MIB` | auto on managed OpenWrt; 8192 elsewhere |
 | `quality_refresh_minutes` | `PROXY_LAB_QUALITY_REFRESH_MINUTES` | 360 |
-| `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 2048 (router) |
+| `quality_mib_per_hour` | `PROXY_LAB_QUALITY_MIB_PER_HOUR` | 0 (unlimited) |
 | `health_url` | `PROXY_LAB_HEALTH_URL` | https://example.com/ |
 
-Probe leases are issued in batches of 8–128, with approximate shares of 50% discovery, 30% live, 15% confirmation and 5% failed. When confirmations lag by a minute, discovery yields part of its allocation and keeps one third of the batch. Unused live slots go to confirmations first. Discovery uses a bounded FIFO window ranked by recent source and transport yield. Speed checks share one separate slot.
+In the load panel, a blank traffic field inherits the launcher setting. Zero disables the hourly quality budget. A positive integer in MiB/h must cover at least one complete check. CPU zero removes the optional application cap while retaining adaptive routing protection and the service ceiling. Existing installations retain explicit UCI values. The hEX upgrade preset in scripts/hex-budgets.uci applies before service startup.
 
-A reachable direct HTTPS target allows negative observations during regional filtering. All controls failing defers negative decisions. A new endpoint has 3 seconds for the initial screen. A confirmation starts two requests and races alternatives halfway through its 6-8 second budget. Two HTTPS responses including a known page are required on each of two fresh connections. For VLESS, VMess, Trojan, plain SS and Hysteria2 the second pass uses the exported URI parsed by Mihomo. A working original with a failed export remains eligible for YAML only. This approximates Happ compatibility. Exit country lookup uses additional providers in the background. Managed routers schedule live checks within 5 minutes subject to capacity and expire results after 12 minutes. Existing live records require revalidation on migration. Publications are evaluated every 16 seconds under normal load.
+Probe leases are issued in batches of 8-48, with approximate shares of 50% discovery, 30% live, 15% confirmation and 5% failed. When confirmations lag by a minute, discovery yields part of its allocation and keeps one third of the batch. Unused live slots go to confirmations first. Discovery uses a bounded FIFO window ranked by recent source and transport yield. Speed checks share one separate slot.
+
+A reachable direct HTTPS target allows negative observations during regional filtering. All controls failing defers negative decisions. A new endpoint has 3 seconds for the initial screen. A confirmation starts two requests and races alternatives halfway through its 6-8 second budget. Two HTTPS responses including a known page are required first. A fresh connection must then retrieve a known page again. For VLESS, VMess, Trojan, plain SS and Hysteria2 the second pass uses the exported URI parsed by Mihomo. A working original with a failed export remains eligible for YAML only. This approximates Happ compatibility. Exit country lookup uses additional providers in the background. Managed routers schedule live checks within 5 minutes subject to capacity and expire results after 12 minutes. Existing live records require revalidation on migration. Publications are evaluated every 16 seconds under normal load.
 
 Small routers with at least 64 MiB in their memory envelope admit up to 128 probe workers. Growth above 32 requires memory usage below 65%. Administrative CPU ceilings still apply. Compare new_probe_rate, new_web_passes, oldest_probe_at, queue_wait_ms, web_probe_ms and write_ms with traffic, pressure, OOM counters and forwarding latency on the actual device. Chronic failures (6 or more) use an adaptive 7–180 day retry horizon.
 

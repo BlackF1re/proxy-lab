@@ -29,6 +29,24 @@ func TestCatalogLockExcludesSecondWriter(t *testing.T){
 	if err!=nil{t.Fatal(err)}
 	stop()
 }
+func TestQualityBudgetOverride(t *testing.T){
+ q:=&qualitySettings{SmallMiB:1,LargeMiB:5,ConfirmMiB:12}
+ t.Setenv("PROXY_LAB_QUALITY_MIB_PER_HOUR","")
+ b,err:=newCatalogQualityBudget(q)
+ if err!=nil||b.limitMiB!=0{t.Fatal("default",err)}
+ t.Setenv("PROXY_LAB_QUALITY_MIB_PER_HOUR","512")
+ for _,n:=range []int64{-1,1,1048577}{
+  if _,err:=configuredQualityBudget(q,&n);err==nil{t.Fatal(n)}
+ }
+ var zero int64
+ b,err=configuredQualityBudget(q,&zero)
+ if err!=nil||b.limitMiB!=0{t.Fatal(err)}
+ for i:=0;i<1000;i++{if !b.reserve(b.last){t.Fatal(i)}}
+ limit:=int64(100)
+ b,err=configuredQualityBudget(q,&limit)
+ if err!=nil||!b.reserve(b.last)||b.reserve(b.last){t.Fatal("override",err)}
+}
+
 func TestCatalogQualityBudget(t *testing.T){
 	t.Setenv("PROXY_LAB_QUALITY_MIB_PER_HOUR","100")
 	q:=&qualitySettings{SmallMiB:1,LargeMiB:5,ConfirmMiB:12}

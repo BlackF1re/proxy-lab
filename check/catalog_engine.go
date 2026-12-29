@@ -555,7 +555,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	qualityInterval,err:=catalogQualityInterval()
 	if err!=nil{return err}
 	c.qualityInterval=qualityInterval
-	budget,err:=newCatalogQualityBudget(control.Quality)
+	budget,err:=configuredQualityBudget(control.Quality,control.QualityMiBPerHour)
 	if err!=nil{return err}
 	if err=c.syncExplicitSources(locked);err!=nil{return err}
  reader,err:=readCatalog(base,control)
