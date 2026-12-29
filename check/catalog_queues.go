@@ -27,6 +27,35 @@ func nextDBCeiling(current, maximum int, ms int64, queued int) int {
 	return min(maximum, current)
 }
 
+// A slow commit is shared by many workers. Do not repeatedly penalize
+// that single batch. A real queue backlog still cuts admission immediately.
+func (r *catalogRuntime) dbCeiling(maximum int, ms int64, queued int) int {
+	current := int(r.dbLimit.Load())
+	if current <= 0 {
+		current = maximum
+	}
+	if queued >= 24 {
+		r.dbSlowWindows = 0
+		return nextDBCeiling(current, maximum, ms, queued)
+	}
+	if ms == 0 {
+		return min(maximum, current)
+	}
+	if ms >= 4000 && queued >= 4 {
+		r.dbSlowWindows++
+		if r.dbSlowWindows >= 2 {
+			r.dbSlowWindows = 0
+			return nextDBCeiling(current, maximum, ms, queued)
+		}
+	} else {
+		r.dbSlowWindows = 0
+		if queued < 4 {
+			return min(maximum, current+2)
+		}
+	}
+	return min(maximum, current)
+}
+
 // A single dispatcher polls SQLite, regardless of how many content workers idle.
 func (r *catalogRuntime) dispatchQuality(ctx context.Context) {
 	turn := 0

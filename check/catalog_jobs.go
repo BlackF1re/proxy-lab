@@ -2,6 +2,9 @@ package check
 
 import (
 	"context"
+ "bytes"
+ "strconv"
+ "io"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -144,7 +147,33 @@ func decodeClientNode(raw []byte, id int64, name string, node *map[string]any) e
 }
 
 func decodeCatalogConfig(raw []byte, node *map[string]any) error {
-	return yaml.Unmarshal(raw, node)
+	// catalogConfig writes JSON. Avoid building a YAML syntax tree under the writer lock.
+ if len(raw)==0 || raw[0]!='{' {return yaml.Unmarshal(raw,node)}
+ dec:=json.NewDecoder(bytes.NewReader(raw))
+ dec.UseNumber()
+ if err:=dec.Decode(node);err!=nil{return err}
+ if _,err:=dec.Token();err!=io.EOF{return fmt.Errorf("trailing catalog data")}
+ return catalogNumbers(*node)
+}
+
+func catalogNumbers(container any) error {
+ convert:=func(v any)(any,error){
+  if n,ok:=v.(json.Number);ok{
+   if i,e:=strconv.Atoi(n.String());e==nil{return i,nil}
+   if i,e:=n.Int64();e==nil{return i,nil}
+   if u,e:=strconv.ParseUint(n.String(),10,64);e==nil{return u,nil}
+   return n.Float64()
+  }
+  switch v.(type){case map[string]any,[]any:return v,catalogNumbers(v)}
+  return v,nil
+ }
+ switch obj:=container.(type){
+ case map[string]any:
+  for k,v:=range obj{x,e:=convert(v);if e!=nil{return e};obj[k]=x}
+ case []any:
+  for k,v:=range obj{x,e:=convert(v);if e!=nil{return e};obj[k]=x}
+ }
+ return nil
 }
 
 func catalogToken() (string, error) {

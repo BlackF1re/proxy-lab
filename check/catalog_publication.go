@@ -13,7 +13,7 @@ import (
 
 	proxyutils "github.com/BlackF1re/proxy-lab/proxy"
 	"github.com/BlackF1re/proxy-lab/utils"
-	"gopkg.in/yaml.v3"
+
 )
 
 type catalogManifest struct{
@@ -123,9 +123,16 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	if err!=nil{return previous,0,err}
 	defer os.RemoveAll(stage)
 	write:=func(name string,b []byte)error{return utils.WriteFileAtomic(filepath.Join(stage,name),b)}
-	all,err:=yaml.Marshal(map[string]any{"proxies":m.Proxies})
+	// JSON is valid YAML 1.2 and is already used by the subscription handler.
+	// Encode each proxy once and reuse its bytes across overlapping profiles.
+	encoded:=make([]json.RawMessage,len(m.Proxies))
+	for i,p:=range m.Proxies{
+		encoded[i],err=json.Marshal(p)
+		if err!=nil{return previous,0,err}
+	}
+	all,err:=json.Marshal(map[string]any{"proxies":encoded})
 	if err!=nil{return previous,0,err}
-	pub,err:=yaml.Marshal(map[string]any{"version":1,"checked-at":now,"proxies":m.Proxies,"preferred":m.Profiles["preferred"]})
+	pub,err:=json.Marshal(map[string]any{"version":1,"checked-at":now,"proxies":encoded,"preferred":m.Profiles["preferred"]})
 	if err!=nil{return previous,0,err}
 	if err=write("quality.yaml",all);err!=nil{return previous,0,err}
 	if err=write("quality-publication.yaml",pub);err!=nil{return previous,0,err}
@@ -136,10 +143,13 @@ func(r *catalogRuntime) publish(ctx context.Context,saveGeneration func(string,[
 	if err!=nil{return previous,0,err}
 	if err=write("quality-status.json",qstatus);err!=nil{return previous,0,err}
 	for name,indexes:=range m.Profiles{
-		nodes:=make([]map[string]any,0,len(indexes))
-		for _,i:=range indexes{nodes=append(nodes,m.Proxies[i])}
-		b,err:=yaml.Marshal(map[string]any{"proxies":nodes})
-		if err!=nil{return previous,0,err}
+		b:=all
+		if name!="global" {
+			nodes:=make([]json.RawMessage,0,len(indexes))
+			for _,i:=range indexes{nodes=append(nodes,encoded[i])}
+			b,err=json.Marshal(map[string]any{"proxies":nodes})
+			if err!=nil{return previous,0,err}
+		}
 		if err=write(filepath.Join("profiles",name+".yaml"),b);err!=nil{return previous,0,err}
 	}
 	status,err:=json.Marshal(map[string]any{"state":"complete","engine":"catalog","started":now,"finished":now,"unique":len(results),"alive":len(results),"sources":0})
