@@ -53,6 +53,7 @@ type qualitySettings struct {
 	QualityMinPasses int `json:"quality_min_passes,omitempty"`
 }
 type qualityOutcome struct {
+	speedFallback string
 	stage                        string
 	content, repeats             int
 	small, large                 float64
@@ -428,7 +429,7 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	defer func() { a.recordQuality(id, o) }()
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
 	o.stage = "speed_small_failed"
-	e := qualityWithClient(r, func(c *http.Client) error { m, e := qualitySpeedDetailed(c, q.SmallURL, int64(q.SmallMiB)<<20, timeout, a.ctx); o.small = m.BodyMbps; return e })
+	e := qualityWithClient(r, func(c *http.Client) error { m, e := a.measureSpeed(c, q.SmallURL, int64(q.SmallMiB)<<20, timeout, &o); o.small = m.BodyMbps; return e })
 	labProgress.smallDone.Add(1)
 	if e != nil {
 		o.failure = qualityError(e)
@@ -444,7 +445,7 @@ func (a *sourceAudit) checkQuality(r *Result) {
 		var result speedDetails
 		err := qualityWithClient(r, func(c *http.Client) error {
 			var err error
-			result, err = qualitySpeedDetailed(c, target, size, timeout, a.ctx)
+			result, err = a.measureSpeed(c, target, size, timeout, &o)
 			return err
 		})
 		return result, err

@@ -30,6 +30,12 @@ func qualityError(e error) string {
 	}
 	s := strings.ToLower(e.Error())
 	switch {
+	case strings.Contains(s, "unexpected speed http status: 429"):
+		return "rate_limited"
+	case strings.Contains(s, "unexpected speed http status: 403"):
+		return "forbidden"
+	case strings.Contains(s, "speed range response"):
+		return "range_rejected"
 	case strings.Contains(s, "marker"):
 		return "marker_mismatch"
 	case strings.Contains(s, "hash"):
@@ -107,6 +113,10 @@ func speedTransfer(ctx context.Context, c *http.Client, target string, size int6
 	if r.StatusCode != http.StatusOK {
 		return headerTime, 0, 0, fmt.Errorf("unexpected speed HTTP status: %d", r.StatusCode)
 	}
+	return speedBodyTransfer(r, headers, headerTime, size)
+}
+
+func speedBodyTransfer(r *http.Response, headers time.Time, headerTime time.Duration, size int64) (time.Duration, time.Duration, int64, error) {
 	if (r.ContentLength >= 0 && r.ContentLength != size) || (r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity") {
 		return headerTime, 0, 0, fmt.Errorf("unexpected speed response")
 	}
@@ -118,4 +128,46 @@ func speedTransfer(ctx context.Context, c *http.Client, target string, size int6
 		return headerTime, 0, n, fmt.Errorf("incomplete speed payload")
 	}
 	return headerTime, time.Since(headers), n, nil
+}
+
+// Keep the same proxy, byte budget and deadline. Never retry a slow score.
+func (a *sourceAudit) measureSpeed(c *http.Client, target string, size int64, timeout time.Duration, o *qualityOutcome) (speedDetails, error) {
+	u, e := url.Parse(target)
+	if !a.catalogWeb || e != nil || !isCloudflareSpeedURL(u) || size <= 0 || size > 100<<20 {
+		return qualitySpeedDetailed(c, target, size, timeout, a.ctx)
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, timeout)
+	defer cancel()
+	m, err := qualitySpeedDetailed(c, target, size, timeout, ctx)
+	if err == nil || m.Bytes != 0 || ctx.Err() != nil {
+		return m, err
+	}
+	o.speedFallback = qualityError(err)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fsn1-speed.hetzner.com/100MB.bin", nil)
+	if err != nil {
+		return speedDetails{}, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", size-1))
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Close = true
+	cc := *c
+	cc.Timeout = timeout
+	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	start := time.Now()
+	r, err := cc.Do(req)
+	if err != nil {
+		return speedDetails{}, err
+	}
+	defer r.Body.Close()
+	headers := time.Now()
+	if r.StatusCode != http.StatusPartialContent || r.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/104857600", size-1) {
+		return speedDetails{}, fmt.Errorf("unexpected speed range response")
+	}
+	header, body, n, err := speedBodyTransfer(r, headers, headers.Sub(start), size)
+	m = speedDetails{HeaderMS: header.Milliseconds(), BodyMS: body.Milliseconds(), Bytes: n}
+	if err == nil {
+		m.BodyMbps = float64(n) * 8 / max(body.Seconds(), 0.000001) / 1e6
+		m.TotalMbps = float64(n) * 8 / max(time.Since(start).Seconds(), 0.000001) / 1e6
+	}
+	return m, err
 }

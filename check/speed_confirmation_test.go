@@ -13,6 +13,54 @@ import (
 
 type speedBody struct{}
 
+func TestCatalogSpeedRangeFallback(t *testing.T) {
+	for _, mode := range []string{"ok", "ignored", "wrong", "short", "partial-primary", "success"} {
+		calls := 0
+		c := &http.Client{Transport: qualityProbeTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			status, n := 403, int64(0)
+			h := http.Header{}
+			if calls == 1 {
+				if mode == "partial-primary" {
+					status, n = 200, 500
+				}
+				if mode == "success" {
+					status, n = 200, 1024
+				}
+			} else {
+				if r.URL.Host != "fsn1-speed.hetzner.com" || r.Header.Get("Range") != "bytes=0-1023" {
+					t.Fatal("bad range")
+				}
+				status, n = 206, 1024
+				h.Set("Content-Range", "bytes 0-1023/104857600")
+				if mode == "ignored" {
+					status = 200
+				}
+				if mode == "wrong" {
+					h.Set("Content-Range", "bytes 1-1024/104857600")
+				}
+				if mode == "short" {
+					n--
+				}
+			}
+			return &http.Response{StatusCode: status, Header: h, ContentLength: -1, Body: io.NopCloser(io.LimitReader(speedBody{}, n))}, nil
+		})}
+		a := sourceAudit{ctx: t.Context(), catalogWeb: true}
+		var o qualityOutcome
+		m, e := a.measureSpeed(c, "https://speed.cloudflare.com/__down?bytes=1024", 1024, time.Second, &o)
+		if (e == nil) != (mode == "ok" || mode == "success") || e == nil && (m.Bytes != 1024 || m.BodyMbps <= 0) {
+			t.Fatal(mode, e, m)
+		}
+		if mode == "partial-primary" || mode == "success" {
+			if calls != 1 {
+				t.Fatal(mode, calls)
+			}
+		} else if calls != 2 || o.speedFallback != "forbidden" {
+			t.Fatal(mode, calls, o.speedFallback)
+		}
+	}
+}
+
 func (speedBody) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
