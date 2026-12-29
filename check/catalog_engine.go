@@ -27,7 +27,7 @@ func CatalogEngineEnabled()bool{return os.Getenv("PROXY_LAB_ENGINE")=="catalog"}
 
 type catalogRuntime struct{
  pending chan *catalogJob
- geoQueue chan geoTask
+ geo geoStats
  qualityQueue chan *catalogJob
  dbLimit atomic.Int32
  healthyUntil atomic.Int64
@@ -224,9 +224,6 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
             if result!=nil{
                 r.accepted.Add(1)
                 if j.class!=catalogAlive{r.newlyAccepted.Add(1)}
-                if j.egress.Country==""{
-                    select{case r.geoQueue<-geoTask{j,checked.Unix()}:default:}
-                }
             }
 			switch j.class{
 			case catalogNew:r.newProbes.Add(1)
@@ -486,6 +483,8 @@ func(r *catalogRuntime) status(ctx context.Context){
 	body,err:=json.Marshal(map[string]any{
         "claim_batch_ms":r.stages.claim.meanMS(),"queue_wait_ms":r.stages.wait.meanMS(),
         "web_probe_ms":r.stages.probe.meanMS(),"write_ms":r.stages.write.meanMS(),
+        "geo_pending":r.geo.pending.Load(),"geo_active":r.geo.active.Load(),"geo_resolved":r.geo.resolved.Load(),
+        "geo_timeout":r.geo.timeout.Load(),"geo_empty":r.geo.empty.Load(),"geo_mismatch":r.geo.mismatch.Load(),"geo_invalid":r.geo.invalid.Load(),"geo_stale":r.geo.stale.Load(),
         "geo_ms":r.stages.geo.meanMS(),"publish_ms":r.stages.publish.meanMS(),
         "gc_cpu_fraction":m.GCCPUFraction,"db_worker_limit":r.dbLimit.Load(),"quota_throttled_percent":r.quotaThrottled.Load(),"attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
         "oldest_probe_at":r.oldestCheck.Load(),"control_healthy":r.healthyUntil.Load()>now,
@@ -574,7 +573,6 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	r.health.catalog=c
     if err:=c.startWebPolicy(ctx);err!=nil{return err}
     r.pending=make(chan *catalogJob,128)
-    r.geoQueue=make(chan geoTask,32)
     r.qualityQueue=make(chan *catalogJob,max(1,control.ContentWorkers))
 	r.observer,_=parent.Value(catalogGovernorObserverKey{}).(func(catalogGovernorSample))
 	r.forwardThreshold=catalogForwardThreshold()

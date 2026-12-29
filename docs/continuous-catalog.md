@@ -101,3 +101,9 @@ Desktop catalog storage is also bounded by `PROXY_LAB_CATALOG_MAX_MIB` (default 
 - A separate bounded dispatcher schedules quality checks on fresh confirmed jobs. Content, stability and speed criteria remain distinct from Global. Stability and its control use the same pair of alternative HTTPS pages.
 
 Local headless tests cover stalled targets, misleading HTTP responses, concurrent WAL reads, publication quarantine, expiry cursor progression and governor recovery. Throughput and the number of recoverable nodes require a new router sample.
+
+## Egress country checks
+
+Workers select pending checks from the stored observations of active nodes. Missing and expired countries take priority over routine refreshes. Failed checks become eligible again after 45 seconds. The scheduler uses one to four workers depending on router load and staggers parallel provider requests within a seven-second deadline.
+
+Confirmed results are due for refresh after five minutes and expire after twelve minutes. A connectivity check alone cannot extend that deadline. A changed exit IP invalidates the previous country. The dashboard shows pending and active checks, successful lookups and failure categories.

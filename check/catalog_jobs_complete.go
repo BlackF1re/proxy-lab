@@ -23,6 +23,13 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 		if err != nil {
 			return false, err
 		}
+		var old catalogGeography
+		if alive && class == catalogAlive {
+			_, old, err = c.latestGeo(ctx, tx, j.id)
+			if err != nil {
+				return false, err
+			}
+		}
 		if alive {
 			_, err = tx.ExecContext(ctx, `UPDATE catalog_jobs SET class=1,failures=0,probe_checked=?,latency_ms=?,next_probe=?,probe_lease='',probe_until=0,
 			next_quality=CASE WHEN class<>1 THEN 0 ELSE next_quality END WHERE scope=? AND config_id=?`,
@@ -56,7 +63,7 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 		}
 		var geography []byte
 		if alive {
-			geography, err = json.Marshal(catalogGeography{IP: j.egress.IP, Country: j.egress.Country,ShareFailed:j.shareFailed})
+			geography, err = json.Marshal(mergeGeo(old, j.egress, j.shareFailed, now.Unix()))
 			if err != nil {
 				return false, err
 			}
@@ -69,11 +76,11 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 }
 
 type catalogPoolResult struct {
- ShareFailed bool `json:"-"`
- Checked int64 `json:"-"`
-	Result  Result       `json:"result"`
-	Score   rollingScore `json:"score"`
-	Expires int64        `json:"expires"`
+	ShareFailed bool         `json:"-"`
+	Checked     int64        `json:"-"`
+	Result      Result       `json:"result"`
+	Score       rollingScore `json:"score"`
+	Expires     int64        `json:"expires"`
 }
 
 func (c *labCatalog) completeQuality(ctx context.Context, j *catalogJob, r Result, o qualityOutcome, now time.Time) (bool, error) {

@@ -10,6 +10,9 @@ import (
 )
 
 type catalogGeography struct {
+ Confirmed int64 `json:"confirmed,omitempty"`
+ Retry int64 `json:"retry,omitempty"`
+ Evidence int64 `json:"evidence,omitempty"`
  ShareFailed bool `json:"share_failed,omitempty"`
 	IP      string `json:"egress_ip"`
 	Country string `json:"country"`
@@ -69,7 +72,11 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 			}
 		}
 		var egress catalogGeography
-		if len(diagnostic) > 0 && json.Unmarshal(diagnostic, &egress) == nil && publicEgress(egress.IP) {
+		if len(diagnostic)>0 && json.Unmarshal(diagnostic,&egress)==nil && egress.Confirmed>0 && now.Unix()-egress.Confirmed>=geoTTL {
+   egress.IP,egress.Country="",""
+   item.Result.IP,item.Result.Country="",""
+  }
+  if publicEgress(egress.IP) {
 			if egress.Country == "" && item.Result.IP == egress.IP {
     egress.Country = item.Result.Country
    }

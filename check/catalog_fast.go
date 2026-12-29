@@ -3,7 +3,6 @@ package check
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -304,78 +303,6 @@ func (r *catalogRuntime) controlLoop(ctx context.Context) {
 		}
 		if !catalogWait(ctx, 12*time.Second) {
 			return
-		}
-	}
-}
-
-type geoTask struct {
-	job     *catalogJob
-	checked int64
-}
-
-func (r *catalogRuntime) geoLoop(ctx context.Context) {
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case task := <-r.geoQueue:
-			for r.routingPause.Load() || r.memoryPressure.Load() || r.ioPressure.Load() || r.qualityLimit.Load() == 0 {
-				if !catalogWait(ctx, time.Second) {
-					return
-				}
-			}
-			j := task.job
-			client := createClientWithTimeout(j.node, true, 4*time.Second)
-			if client == nil {
-				continue
-			}
-			start := time.Now()
-			lookup, cancel := context.WithCancel(ctx)
-			r.trackQuality(-1, cancel)
-			v := observeProbeEgress(lookup, client.Client)
-			if lookup.Err() == nil && (v.Country == "" || (j.egress.IP != "" && v.IP != j.egress.IP)) {
-				ip := j.egress.IP
-				if ip == "" {
-					ip = v.IP
-				}
-				if publicEgress(ip) {
-					x := readEgressURL(lookup, client.Client, "ip.sb", "https://api.ip.sb/geoip/"+ip)
-					if x.IP == ip && x.Country != "" {
-						v = x
-					}
-				}
-				if v.Country == "" && lookup.Err() == nil {
-					v, _, _ = resolveEgress(lookup, client.Client)
-				}
-			}
-			cancel()
-			r.trackQuality(-1, nil)
-			client.Close()
-			r.stages.geo.record(start)
-			if v.Country == "" || j.egress.IP != "" && j.egress.IP != v.IP {
-				continue
-			}
-			data, err := json.Marshal(catalogGeography{IP: v.IP, Country: v.Country, ShareFailed: j.shareFailed})
-			if err != nil {
-				continue
-			}
-			c := r.catalog
-			changed, err := storageWrite(c.batch, c.db, ctx, func(tx *sql.Tx) (bool, error) {
-				if err := c.checkLock(ctx, tx); err != nil {
-					return false, err
-				}
-				res, err := tx.ExecContext(ctx, `UPDATE catalog_observations SET quality=? WHERE scope=? AND config_id=? AND kind=0 AND passed=1 AND checked=?`, data, c.jobScope(), j.id, task.checked)
-				if err != nil {
-					return false, err
-				}
-				n, err := res.RowsAffected()
-				return n > 0, err
-			})
-			if err != nil {
-				r.workerFailed("egress", err)
-			} else if changed {
-				r.dirty.Store(true)
-			}
 		}
 	}
 }
