@@ -72,17 +72,14 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 			}
 		}
 		var egress catalogGeography
-		if len(diagnostic)>0 && json.Unmarshal(diagnostic,&egress)==nil && egress.Confirmed>0 && now.Unix()-egress.Confirmed>=geoTTL {
-   egress.IP,egress.Country="",""
-   item.Result.IP,item.Result.Country="",""
-  }
-  if publicEgress(egress.IP) {
-			if egress.Country == "" && item.Result.IP == egress.IP {
-    egress.Country = item.Result.Country
-   }
-   item.Result.IP, item.Result.Country = egress.IP, egress.Country
-		}
-		item.ShareFailed=egress.ShareFailed
+		if len(diagnostic)>0 {
+            item.Result.IP,item.Result.Country="",""
+            if json.Unmarshal(diagnostic,&egress)==nil && publicEgress(egress.IP) {
+                if now.Unix()-max(egress.Confirmed,egress.Evidence)<geoTTL { item.Result.IP=egress.IP }
+                if now.Unix()-egress.Confirmed<geoTTL && egress.Confirmed>0 {item.Result.Country=egress.Country}
+            }
+        }
+        item.ShareFailed=egress.ShareFailed
         item.Result.Proxy = node
 		item.Result.Latency = time.Duration(latency) * time.Millisecond
 		item.Checked=checked

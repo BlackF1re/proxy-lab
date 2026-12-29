@@ -75,6 +75,13 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 				now.Add(24*time.Hour).Unix(), scope, j.id)
 			return nil, nil
 		}
+		if quality {
+			_,g,e:=c.latestGeo(ctx,tx,j.id)
+			if e!=nil{return nil,e}
+			if g.Confirmed>now.Unix()-geoTTL && publicEgress(g.IP) {
+				j.egress=egressObservation{IP:g.IP,Country:g.Country}
+			}
+		}
 		j.latency = time.Duration(ms) * time.Millisecond
 		j.timeout = time.Duration(hintMS) * time.Millisecond
 		if _, err = tx.ExecContext(ctx, "UPDATE catalog_jobs SET "+lease+"=?,"+until+"=? WHERE scope=? AND config_id=?", token, now.Add(catalogLease).Unix(), scope, j.id); err != nil {

@@ -30,6 +30,8 @@ type catalogRuntime struct{
  geo geoStats
  qualityQueue chan *catalogJob
  dbLimit atomic.Int32
+ dbSlowWindows int
+ speedSamples,speedFailures,speedFallbacks atomic.Uint64
  healthyUntil atomic.Int64
  primaryIndex atomic.Int32
  quotaThrottled atomic.Int32
@@ -270,6 +272,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 		epoch:=r.pressureEpoch.Load()
 		// Only fresh, confirmed probes are claimed. Reuse their measured latency.
         result:=pc.checkMedia(aliveResult{Proxy:j.node,Latency:j.latency,qualityProbeURL:j.preferred,qualityProbeTimeout:j.probeTimeout()})
+        if result!=nil && a.catalogWeb {result.Country,result.IP=j.egress.Country,j.egress.IP}
         ready:=result!=nil && a.prepareQuality(result)
 		if ready{
 			select{
@@ -278,6 +281,9 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 			}
 
 			a.checkQuality(result)
+			qo:=a.qualityResults[proxyutils.ConfigID(j.node)]
+			if qo.speedFallback!=""{r.speedFallbacks.Add(1)}
+			if result.SpeedMeasured{r.speedSamples.Add(1)}else if qo.failure!=""{r.speedFailures.Add(1)}
 		}else{
 			r.qualityBudget.refundSpeed()
 		}
@@ -408,7 +414,7 @@ func(r *catalogRuntime) adapt(){
  if r.hardCPUQuota.Load()&&effectiveCPU>=target{effectiveCPU=target}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
  if b:=r.catalog.batch;b!=nil{
-  limit:=nextDBCeiling(int(r.dbLimit.Load()),c.AliveWorkers,b.slowest.Swap(0),len(b.queue))
+  limit:=r.dbCeiling(c.AliveWorkers,b.slowest.Swap(0),len(b.queue))
   r.dbLimit.Store(int32(limit))
   r.admission.probe=min(r.admission.probe,limit)
  }
@@ -484,6 +490,8 @@ func(r *catalogRuntime) status(ctx context.Context){
         "claim_batch_ms":r.stages.claim.meanMS(),"queue_wait_ms":r.stages.wait.meanMS(),
         "web_probe_ms":r.stages.probe.meanMS(),"write_ms":r.stages.write.meanMS(),
         "geo_pending":r.geo.pending.Load(),"geo_active":r.geo.active.Load(),"geo_resolved":r.geo.resolved.Load(),
+        "speed_samples":r.speedSamples.Load(),"speed_failures":r.speedFailures.Load(),"speed_fallbacks":r.speedFallbacks.Load(),
+        "geo_request_timeout":r.geo.requestTimeout.Load(),"geo_request_io":r.geo.requestIO.Load(),"geo_request_http":r.geo.requestHTTP.Load(),"geo_request_invalid":r.geo.requestInvalid.Load(),
         "geo_timeout":r.geo.timeout.Load(),"geo_empty":r.geo.empty.Load(),"geo_mismatch":r.geo.mismatch.Load(),"geo_invalid":r.geo.invalid.Load(),"geo_stale":r.geo.stale.Load(),
         "geo_ms":r.stages.geo.meanMS(),"publish_ms":r.stages.publish.meanMS(),
         "gc_cpu_fraction":m.GCCPUFraction,"db_worker_limit":r.dbLimit.Load(),"quota_throttled_percent":r.quotaThrottled.Load(),"attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
@@ -626,6 +634,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
             r.dirty.Store(false)
 			next,count,err:=r.publish(ctx,saveGeneration,signature)
 			r.stages.publish.record(lastPublish)
+            lastPublish=time.Now()
             if err!=nil{r.dirty.Store(true);if ctx.Err()==nil{r.workerFailed("publication",err)}}else if next!=signature{
 				signature=next
 				r.lastPublication.Store(now.Unix())

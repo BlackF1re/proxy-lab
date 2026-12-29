@@ -104,6 +104,12 @@ Local headless tests cover stalled targets, misleading HTTP responses, concurren
 
 ## Egress country checks
 
-Workers select pending checks from the stored observations of active nodes. Missing and expired countries take priority over routine refreshes. Failed checks become eligible again after 45 seconds. The scheduler uses one to four workers depending on router load and staggers parallel provider requests within a seven-second deadline.
+Workers select pending checks from the stored observations of active nodes. Missing and expired countries take priority over routine refreshes. Failed checks become eligible again after 45 seconds. The scheduler uses one to four workers depending on router load and staggers parallel provider requests within a shared 12-second deadline. A worker takes the next available task as soon as its current lookup finishes. Each batch contains up to three tasks per worker. The panel separates transport failures, timeouts, HTTP errors and unusable responses.
+
+## Speed and storage
+
+Slow Cloudflare headers leave at least half the initial time budget for a CacheFly range request. The fallback validates the returned range and byte count. Larger transfers use chunks up to 10 MiB under the same deadline. A failed transfer does not remove a working node from Global.
+
+The catalog reads canonical JSON directly and retains the legacy YAML decoder. Publication files with a .yaml extension now contain JSON compatible with YAML 1.2. The database governor responds immediately to a large backlog and requires two slow windows for moderate queues. Measure throughput, write delays and fallback counts on the router after deployment.
 
 Confirmed results are due for refresh after five minutes and expire after twelve minutes. A connectivity check alone cannot extend that deadline. A changed exit IP invalidates the previous country. The dashboard shows pending and active checks, successful lookups and failure categories.

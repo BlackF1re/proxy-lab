@@ -839,11 +839,11 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 	}
 	defer httpClient.Close()
 
-	if qualityModeFor(pc) {
+	if qualityModeFor(pc) && !pc.stats.audit.catalogWeb {
 		v,other,state:=resolveEgress(pc.stats.audit.ctx,httpClient.Client)
 		res.Country,res.IP,res.EgressASN,res.EgressProvider=v.Country,v.IP,v.ASN,v.Provider
 		res.EgressOtherIP,res.EgressState=other,state
-	} else {res.Country, res.IP = proxyutils.GetProxyCountry(httpClient.Client)}
+	} else if !qualityModeFor(pc) {res.Country, res.IP = proxyutils.GetProxyCountry(httpClient.Client)}
 	if config.GlobalConfig.MediaCheck {
 		mediaTimeout := config.GlobalConfig.MediaCheckTimeout
 		if mediaTimeout <= 0 {

@@ -24,23 +24,37 @@ func normalizeEgress(v egressObservation) egressObservation {
  return v
 }
 func readEgress(ctx context.Context,c *http.Client,provider string) egressObservation {
- endpoint:=map[string]string{"ip.sb":"https://api.ip.sb/geoip","ifconfig.co":"https://ifconfig.co/json","cloudflare":"https://cp.cloudflare.com/cdn-cgi/trace","ipify":"https://api64.ipify.org?format=json"}[provider]
+ endpoint:=map[string]string{"www-trace":"https://www.cloudflare.com/cdn-cgi/trace","ipwho":"https://ipwho.is/","ipinfo":"https://ipinfo.io/json","ip.sb":"https://api.ip.sb/geoip","ifconfig.co":"https://ifconfig.co/json","cloudflare":"https://cp.cloudflare.com/cdn-cgi/trace","ipify":"https://api64.ipify.org?format=json"}[provider]
  return readEgressURL(ctx,c,provider,endpoint)
 }
-func readEgressURL(ctx context.Context,c *http.Client,provider,endpoint string)egressObservation{
- resp,e:=qualityRequest(c,endpoint,3*time.Second,ctx)
- if e!=nil{return egressObservation{}}
+func readEgressURL(ctx context.Context,c *http.Client,provider,endpoint string)(observed egressObservation){
+ stats,_:=ctx.Value(geoMetricsKey{}).(*geoStats)
+ var failure error
+ var rejected bool
+ if stats!=nil {defer func(){
+  if ctx.Err()!=nil||observed.IP!=""{return}
+  switch{
+  case rejected:stats.requestHTTP.Add(1)
+  case failure==nil:stats.requestInvalid.Add(1)
+  case qualityError(failure)=="timeout":stats.requestTimeout.Add(1)
+  default:stats.requestIO.Add(1)
+  }
+ }()}
+ timeout:=3*time.Second
+ if provider=="www-trace"||provider=="ipwho"||provider=="ipinfo"{timeout=7*time.Second}
+ resp,e:=qualityRequest(c,endpoint,timeout,ctx)
+ if e!=nil{failure=e;return egressObservation{}}
  defer resp.Body.Close()
- if resp.StatusCode!=200{return egressObservation{}}
+ if resp.StatusCode!=200{rejected=true;return egressObservation{}}
  b,e:=io.ReadAll(io.LimitReader(resp.Body,65537))
- if e!=nil||len(b)>65536{return egressObservation{}}
+ if e!=nil||len(b)>65536{failure=e;return egressObservation{}}
  v:=egressObservation{Provider:provider}
- if provider=="cloudflare" {
+ if provider=="cloudflare" || provider=="www-trace" {
   for _,line:=range strings.Split(string(b),"\n"){k,x,_:=strings.Cut(line,"=");switch k{case "ip":v.IP=x;case "loc":v.Country=x}}
  }else{
-  var x struct{IP string `json:"ip"`;Country string `json:"country_code"`;ISO string `json:"country_iso"`;ASN json.RawMessage `json:"asn"`}
-  if json.Unmarshal(b,&x)!=nil{return egressObservation{}}
-  v.IP=x.IP;v.Country=x.Country;if v.Country==""{v.Country=x.ISO};v.ASN=string(x.ASN)
+  var x struct{Success *bool `json:"success"`;Code string `json:"country"`;IP string `json:"ip"`;Country string `json:"country_code"`;ISO string `json:"country_iso"`;ASN json.RawMessage `json:"asn"`}
+  if json.Unmarshal(b,&x)!=nil||x.Success!=nil&&!*x.Success{return egressObservation{}}
+  v.IP=x.IP;v.Country=x.Country;if provider=="ipinfo"{v.Country=x.Code};if v.Country==""{v.Country=x.ISO};v.ASN=string(x.ASN)
  }
  return normalizeEgress(v)
 }

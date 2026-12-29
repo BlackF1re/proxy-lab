@@ -68,7 +68,7 @@ func TestGeoParallelFallback(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
  defer cancel()
  v,why:=lookupGeo(ctx,nil,"",func(ctx context.Context,_ *http.Client,p string)egressObservation{
-  if p=="ifconfig.co"{return egressObservation{IP:"8.8.8.8",Country:"FI"}}
+  if p=="ipwho"{return egressObservation{IP:"8.8.8.8",Country:"FI"}}
   <-ctx.Done()
   return egressObservation{}
  })

@@ -87,7 +87,7 @@ func (r *catalogRuntime) catalogTargets() []webTarget {
 	if !strings.HasSuffix(host, ".cloudflare.com") && host != "cloudflare.com" {
 		targets = append(targets, webTarget{"https://cp.cloudflare.com/cdn-cgi/trace", "trace"})
 	} else {
-		targets = append(targets, webTarget{"https://api64.ipify.org?format=json", "ipify"})
+		targets = append(targets, webTarget{"https://ipwho.is/", "ipwho"})
 	}
 	if host != "example.com" && !strings.HasSuffix(host, ".example.com") {
 		targets = append(targets, catalogPages()[0])
@@ -102,6 +102,9 @@ func (r *catalogRuntime) catalogTargets() []webTarget {
 
 func (t webTarget) check(ctx context.Context, c *http.Client) (egressObservation, bool) {
 	switch t.kind {
+	case "ipwho":
+		v:=readEgressURL(ctx,c,"ipwho",t.address)
+		return v,v.IP!=""
 	case "ipify":
 		v := readEgressURL(ctx, c, "ipify", t.address)
 		return v, v.IP != ""

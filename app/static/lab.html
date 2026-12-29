@@ -369,6 +369,8 @@ function renderCatalog(){
  [ru?"Среднее, мс · выборка / очередь / HTTPS":"Mean ms · batch / queue / HTTPS",timings(["claim_batch_ms","queue_wait_ms","web_probe_ms"])],
  [ru?"Среднее, мс · запись / гео / публикация":"Mean ms · write / geo / publish",timings(["write_ms","geo_ms","publish_ms"])],
  [ru?"GeoIP · К проверке / в работе / определено":"GeoIP · Due / active / resolved",timings(["geo_pending","geo_active","geo_resolved"])],
+ [ru?"GeoIP · Тайм-аут / сеть / HTTP / формат ответа":"GeoIP · Timeout / network / HTTP / invalid response",timings(["geo_request_timeout","geo_request_io","geo_request_http","geo_request_invalid"])],
+ [ru?"Скорость · Замеры / ошибки / резервный сервис":"Speed · Measured / failed / fallback",timings(["speed_samples","speed_failures","speed_fallbacks"])],
  [ru?"GeoIP · Тайм-аут / нет данных / разные IP":"GeoIP · Timeout / no data / IP mismatch",timings(["geo_timeout","geo_empty","geo_mismatch"])],
  [ru?"GeoIP · Ошибка клиента / устаревшие ответы":"GeoIP · Client errors / superseded",timings(["geo_invalid","geo_stale"])],
  [ru?"Контрольные сайты":"Control sites",c.control_healthy?(ru?"Доступны":"Online"):(ru?"Нет подтверждения":"Unconfirmed")]

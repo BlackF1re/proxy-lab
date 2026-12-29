@@ -14,7 +14,9 @@ import (
 const geoTTL int64 = 12 * 60
 const geoRefresh int64 = 5 * 60
 
+type geoMetricsKey struct{}
 type geoStats struct {
+	requestTimeout, requestIO, requestHTTP, requestInvalid              atomic.Int64
 	pending, active, resolved, timeout, empty, mismatch, invalid, stale atomic.Int64
 }
 type geoTask struct {
@@ -127,6 +129,9 @@ func (c *labCatalog) saveGeo(ctx context.Context, t geoTask, v egressObservation
 		if v.Country != "" && v.IP != "" {
 			g = mergeGeo(g, v, g.ShareFailed, now)
 		} else {
+			if publicEgress(v.IP) && v.IP != g.IP {
+				g = mergeGeo(g, v, g.ShareFailed, now)
+			}
 			g.Retry = now + 45
 		}
 		data, err := json.Marshal(g)
@@ -141,7 +146,7 @@ func (c *labCatalog) saveGeo(ctx context.Context, t geoTask, v egressObservation
 // Race two independent services, then hedge with the other providers.
 // A targeted lookup is allowed only for a public IP actually observed.
 func lookupGeo(parent context.Context, c *http.Client, expected string, fetch func(context.Context, *http.Client, string) egressObservation) (egressObservation, string) {
-	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
 	results := make(chan egressObservation, 4)
@@ -149,12 +154,12 @@ func lookupGeo(parent context.Context, c *http.Client, expected string, fetch fu
 		wg.Add(1)
 		go func() { defer wg.Done(); results <- normalizeEgress(fetch(ctx, c, p)) }()
 	}
-	launch("cloudflare")
-	launch("ifconfig.co")
-	timer := time.NewTimer(1200 * time.Millisecond)
+	launch("www-trace")
+	launch("ipwho")
+	timer := time.NewTimer(2500 * time.Millisecond)
 	defer timer.Stop()
 	hedge := timer.C
-	extra := func() { hedge = nil; launch("ip.sb"); launch("ipify") }
+	extra := func() { hedge = nil; launch("ipinfo"); launch("ip.sb") }
 	reason := "empty"
 	var ip string
 	for done := 0; done < 4; {
@@ -175,7 +180,7 @@ func lookupGeo(parent context.Context, c *http.Client, expected string, fetch fu
 					ip = v.IP
 				}
 			}
-			if done == 2 && hedge != nil {
+			if done == 1 && hedge != nil {
 				extra()
 			}
 		}
@@ -183,7 +188,7 @@ func lookupGeo(parent context.Context, c *http.Client, expected string, fetch fu
 	if ip == "" {
 		ip = expected
 	}
-	if publicEgress(ip) && ctx.Err() == nil {
+	if reason != "mismatch" && publicEgress(ip) && ctx.Err() == nil {
 		v := readEgressURL(ctx, c, "ip.sb", "https://api.ip.sb/geoip/"+ip)
 		if v.IP == ip && v.Country != "" {
 			return v, ""
@@ -191,6 +196,9 @@ func lookupGeo(parent context.Context, c *http.Client, expected string, fetch fu
 	}
 	if ctx.Err() != nil {
 		reason = "timeout"
+	}
+	if reason != "mismatch" && publicEgress(ip) {
+		return egressObservation{IP: ip}, reason
 	}
 	return egressObservation{}, reason
 }
@@ -200,7 +208,7 @@ func (t geoTask) client() *ProxyClient {
 	if decodeClientNode(t.raw, t.id, "", &node) != nil {
 		return nil
 	}
-	return createClientWithTimeout(node, true, 4*time.Second)
+	return createClientWithTimeout(node, true, 7*time.Second)
 }
 
 func (r *catalogRuntime) runGeo(ctx context.Context, t geoTask, index int) {
@@ -216,7 +224,7 @@ func (r *catalogRuntime) runGeo(ctx context.Context, t geoTask, index int) {
 		if t.old.Evidence == t.checked {
 			expected = t.old.IP
 		}
-		v, reason = lookupGeo(lookup, client.Client, expected, readEgress)
+		v, reason = lookupGeo(context.WithValue(lookup, geoMetricsKey{}, &r.geo), client.Client, expected, readEgress)
 		client.Close()
 	}
 	r.trackQuality(-1-index, nil)
@@ -252,19 +260,28 @@ func (r *catalogRuntime) runGeo(ctx context.Context, t geoTask, index int) {
 	if reason == "" {
 		r.geo.resolved.Add(1)
 		r.dirty.Store(true)
+	} else if v.IP != "" && v.IP != t.old.IP {
+		r.dirty.Store(true)
 	}
 }
 
+func (r *catalogRuntime) geoSlots() int {
+	n := min(4, int(r.qualityLimit.Load())*2, max(1, (int(r.probeLimit.Load())+3)/4))
+	if n < 1 || r.probeLimit.Load() == 0 || r.routingPause.Load() || r.memoryPressure.Load() || r.cpuPressure.Load() || r.ioPressure.Load() || r.diskPressure.Load() || r.trafficBusy.Load() {
+		return 0
+	}
+	return n
+}
 func (r *catalogRuntime) geoLoop(ctx context.Context) {
 	for ctx.Err() == nil {
-		n := min(4, int(r.qualityLimit.Load())*2, max(1, int(r.probeLimit.Load())/8))
-		if n < 1 || r.probeLimit.Load() == 0 || r.routingPause.Load() || r.memoryPressure.Load() || r.cpuPressure.Load() || r.ioPressure.Load() || r.diskPressure.Load() || r.trafficBusy.Load() {
+		n := r.geoSlots()
+		if n == 0 {
 			if !catalogWait(ctx, time.Second) {
 				return
 			}
 			continue
 		}
-		batch, total, err := r.catalog.geoBatch(ctx, time.Now(), n)
+		batch, total, err := r.catalog.geoBatch(ctx, time.Now(), n*3)
 		if err != nil && ctx.Err() == nil {
 			r.workerFailed("geo_queue", err)
 		}
@@ -276,9 +293,22 @@ func (r *catalogRuntime) geoLoop(ctx context.Context) {
 			continue
 		}
 		var wg sync.WaitGroup
-		for i, t := range batch {
+		queue := make(chan geoTask, len(batch))
+		for _, t := range batch {
+			queue <- t
+		}
+		close(queue)
+		for i := 0; i < min(n, len(batch)); i++ {
 			wg.Add(1)
-			go func() { defer wg.Done(); r.runGeo(ctx, t, i) }()
+			go func() {
+				defer wg.Done()
+				for task := range queue {
+					if ctx.Err() != nil || i >= r.geoSlots() {
+						return
+					}
+					r.runGeo(ctx, task, i)
+				}
+			}()
 		}
 		wg.Wait()
 	}
