@@ -123,7 +123,13 @@ func(h *catalogHealth) quality(ctx context.Context,q *qualitySettings,o qualityO
    if !found{return false}
   }
   return len(o.targets)>0
- case "stability_failed","latency_failed":
+ case "stability_failed":
+  if proxyutils.LabTrustedNetwork()&&h.catalog!=nil&&h.catalog.control.NetworkID=="isolated-router-bench"{return h.availability(ctx,exclude)}
+  return h.check(ctx,"catalog-pages",30*time.Second,exclude,func(c *http.Client)bool{
+   _,ok:=verifyWebMode(ctx,c,catalogPages(),true,min(timeout,6*time.Second),true)
+   return ok
+  })
+ case "latency_failed":
   return h.availability(ctx,exclude)
  case "speed_small_failed","slow_small":
   return h.speed(ctx,q.SmallURL,q.SmallMiB,q.SmallMinMbps,timeout,exclude)

@@ -393,7 +393,12 @@ func (a *sourceAudit) prepareQuality(r *Result) bool {
 	preferred := r.qualityProbeURL
 	for i := 0; i < q.RepeatCount; i++ {
 		err := qualityWithClient(r, func(c *http.Client) error {
-			target, _, err := qualityAvailability(a.ctx, c, config.GlobalConfig.AliveTestUrl, preferred)
+			if a.catalogWeb {
+                if _,ok:=verifyWebMode(a.ctx,c,catalogPages(),true,min(timeout,6*time.Second),true);ok{return nil}
+                if a.ctx.Err()!=nil{return a.ctx.Err()}
+                return fmt.Errorf("HTTPS page verification failed")
+            }
+            target, _, err := qualityAvailability(a.ctx, c, config.GlobalConfig.AliveTestUrl, preferred)
 			if err == nil {
 				preferred = target
 			}

@@ -91,12 +91,12 @@ func (r *catalogRuntime) catalogTargets() []webTarget {
 		targets = append(targets, webTarget{"https://api64.ipify.org?format=json", "ipify"})
 	}
 	if host != "example.com" && !strings.HasSuffix(host, ".example.com") {
-		targets = append(targets, webTarget{"https://example.com/", "page"})
+		targets = append(targets, catalogPages()[0])
 	} else {
 		targets = append(targets, webTarget{qualityAvailabilityFallback, "204"})
 	}
 	if host != "apple.com" && !strings.HasSuffix(host, ".apple.com") {
-		targets = append(targets, webTarget{"https://www.apple.com/library/test/success.html", "apple"})
+		targets = append(targets, catalogPages()[1])
 	}
 	return targets
 }
@@ -118,6 +118,10 @@ func (t webTarget) check(ctx context.Context, c *http.Client) (egressObservation
 	}
 }
 
+func catalogPages() []webTarget {
+	return []webTarget{{"https://example.com/", "page"}, {"https://www.apple.com/library/test/success.html", "apple"}}
+}
+
 type targetResult struct {
 	index int
 	geo   egressObservation
@@ -127,6 +131,15 @@ type targetResult struct {
 // One short attempt for unproven endpoints. Only open additional streams
 // after a response or on the independent, longer confirmation pass.
 func verifyWeb(parent context.Context, c *http.Client, targets []webTarget, retry bool, timeout time.Duration) (egressObservation, bool) {
+	return verifyWebMode(parent, c, targets, retry, timeout, false)
+}
+
+// The first session needs two origins. A fresh session must reproduce
+// authenticated page content even when the IP or 204 service is blocked.
+func verifyWebMode(parent context.Context, c *http.Client, targets []webTarget, retry bool, timeout time.Duration, pageOnly bool) (egressObservation, bool) {
+	if len(targets) == 0 {
+		return egressObservation{}, false
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
@@ -177,11 +190,11 @@ func verifyWeb(parent context.Context, c *http.Client, targets []webTarget, retr
 				if result.geo.IP != "" {
 					geo = result.geo
 				}
-				if len(targets) == 1 || passed >= 2 && content {
+				if (!pageOnly && len(targets) == 1) || content && (pageOnly || passed >= 2) {
 					return geo, true
 				}
 			}
-			if passed+len(targets)-done < 2 {
+			if !pageOnly && passed+len(targets)-done < 2 {
 				return geo, false
 			}
 			for launched < len(targets) && (passed > 0 || launched-done < 2) {
@@ -237,14 +250,7 @@ func (r *catalogRuntime) fastProbe(ctx context.Context, j *catalogJob) (*aliveRe
 				return false
 			}
 			defer fresh.Close()
-			targets := r.catalogTargets()
-			if len(targets) > 2 {
-				targets[0], targets[2] = targets[2], targets[0]
-			}
-			v, pass := verifyWeb(ctx, fresh.Client, targets, true, 5*time.Second)
-			if pass && geo.IP == "" {
-				geo = v
-			}
+			_, pass := verifyWebMode(ctx, fresh.Client, catalogPages(), true, 5*time.Second, true)
 			return pass
 		}
 		if !repeat(mapped) {

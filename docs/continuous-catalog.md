@@ -88,3 +88,14 @@ Managed VPS deployment and attachment enable automatic publication. Freshness is
 The catalog retains bounded publication generations and per-node evidence in SQLite. Large diagnostic round CSVs (nodes, memberships and detailed quality) are disabled by default; select the explicit diagnostics checkbox only when using experimental round mode. Aggregate source and quality reports remain available in round mode.
 
 Desktop catalog storage is also bounded by `PROXY_LAB_CATALOG_MAX_MIB` (default 8192 MiB); the main-file ceiling is 75% and the used-page discovery watermark is 55%. At saturation, aged failures and retired acquisition scopes are reclaimed incrementally. Desktop source commits have larger rotating windows than routers. Publication staging directories abandoned by a crashed process are removed under the engine lock. Successful VPS delivery progress is a volatile hint; retrying an identical manifest after a restart is idempotent. Publisher credentials and preferences remain persistent, not a constantly rewritten delivery cursor.
+
+## Router throughput and web evidence
+
+- Publication, control samples, source lookups and status use a separate query-only SQLite connection. Live and quality selections use the due and priority indexes. Readers see committed results only.
+- Network work has 45 seconds. Completion has its own 75-second budget under the engine context. Claims are limited to 48 per batch with a four-minute lease. A lease is released early if insufficient time remains.
+- Managed imports stage at most 384 rows per window and seed partial jobs from that window. Expiry examines 512 memberships per maintenance transaction. Neither limit caps Global.
+- The governor reports db_worker_limit. A queued backlog of 24 writes or a four-second write reduces the ceiling by a quarter. Fast writes restore four slots per sample. Host safety limits take precedence.
+- First acceptance requires two HTTPS targets including known page content. A separate connection must retrieve a known page again. When a share URI is available it is reimported for that repeat. If only the original works, YAML and Happ counts may differ. The live and quality views exclude expired and suspect rows.
+- A separate bounded dispatcher schedules quality checks on fresh confirmed jobs. Content, stability and speed criteria remain distinct from Global. Stability and its control use the same pair of alternative HTTPS pages.
+
+Local headless tests cover stalled targets, misleading HTTP responses, concurrent WAL reads, publication quarantine, expiry cursor progression and governor recovery. Throughput and the number of recoverable nodes require a new router sample.

@@ -28,6 +28,14 @@ func TestCatalogWebGate(t *testing.T) {
 	defer s.Close()
 	c := s.Client()
 	c.Timeout = 2 * time.Second
+	for _, tc := range []struct {
+		path, kind string
+		want       bool
+	}{{"/page", "page", true}, {"/bad", "page", false}, {"/204", "204", false}} {
+		if _, ok := verifyWebMode(context.Background(), c, []webTarget{{s.URL + tc.path, tc.kind}}, true, time.Second, true); ok != tc.want {
+			t.Fatal(tc)
+		}
+	}
 	stalled := webTarget{s.URL + "/stall", "204"}
 	if _, ok := verifyWeb(context.Background(), c, []webTarget{stalled, stalled, {s.URL + "/apple", "apple"}, {s.URL + "/204", "204"}}, true, time.Second); !ok {
 		t.Fatal("blocked first pair prevented fallback")
@@ -57,7 +65,8 @@ func TestShareFailureOnlyFiltersURI(t *testing.T) {
 func TestCatalogDispatchFairness(t *testing.T) {
 	ctx := context.Background()
 	control := &LabControl{NetworkID: "dispatch", IntervalMinutes: 15, FailureRetryMinutes: 5, FailureMaxMinutes: 60, SourceRefreshMinutes: 180, Quality: &qualitySettings{QualityWindow: 1, QualityMinPasses: 1}}
-	store, err := openLabStore(t.TempDir(), control, "test")
+	base := t.TempDir()
+	store, err := openLabStore(base, control, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +83,27 @@ func TestCatalogDispatchFairness(t *testing.T) {
 	if err = c.record(ctx, "source", "ok", nodes, now); err != nil {
 		t.Fatal(err)
 	}
+	reader, err := readCatalog(base, control)
+	if err != nil || reader == nil {
+		t.Fatal(err)
+	}
+	c.reader = reader.db
+	defer c.reader.Close()
+	tx, err := c.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE catalog_jobs SET class=1"); err != nil {
+		t.Fatal(err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var count int
+	if err = c.readDB().QueryRowContext(readCtx, "SELECT count(*) FROM catalog_jobs WHERE class=0").Scan(&count); err != nil || count != 80 {
+		t.Fatal(count, err)
+	}
+	tx.Rollback()
 	r := &catalogRuntime{catalog: c}
 	jobs, err := r.claimBatch(ctx, 20, now)
 	if err != nil || len(jobs) != 20 {
@@ -85,8 +115,14 @@ func TestCatalogDispatchFairness(t *testing.T) {
 	if ok, err := c.completeProbe(ctx, jobs[1], true, time.Millisecond, now); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
+	if pool, e := c.publicationPool(ctx, now); e != nil || len(pool) != 1 {
+		t.Fatal(len(pool), e)
+	}
 	if err = c.startWebPolicy(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if pool, e := c.publicationPool(ctx, now); e != nil || len(pool) != 0 {
+		t.Fatal(len(pool), e)
 	}
 	next, err := r.claimBatch(ctx, 20, now.Add(61*time.Second))
 	if err != nil || len(next) != 20 {
@@ -104,5 +140,45 @@ func TestCatalogDispatchFairness(t *testing.T) {
 	}
 	if !seen[jobs[0].id] || !seen[jobs[1].id] {
 		t.Fatal("confirmation or recheck starved")
+	}
+}
+
+func TestDBCeiling(t *testing.T) {
+	if nextDBCeiling(0, 128, 5000, 0) != 96 || nextDBCeiling(96, 128, 100, 24) != 72 || nextDBCeiling(72, 128, 100, 0) != 76 || nextDBCeiling(4, 128, 5000, 0) != 4 || nextDBCeiling(1, 1, 5000, 0) != 1 {
+		t.Fatal("database pressure or recovery")
+	}
+}
+
+func TestExpiryWindowAdvances(t *testing.T) {
+	ctx := context.Background()
+	control := &LabControl{NetworkID: "expiry", IntervalMinutes: 15, FailureRetryMinutes: 5, FailureMaxMinutes: 60, SourceRefreshMinutes: 180, Quality: &qualitySettings{QualityWindow: 1, QualityMinPasses: 1}}
+	store, err := openLabStore(t.TempDir(), control, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	c, err := openLabCatalog(store, control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	nodes := make([]map[string]any, 513)
+	for i := range nodes {
+		nodes[i] = map[string]any{"server": fmt.Sprintf("n%d.example.org", i), "type": "ss", "port": 443}
+	}
+	if err = c.record(ctx, "source", "partial", nodes, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.db.Exec("UPDATE catalog_partial_seen SET seen=1 WHERE config_id=(SELECT max(config_id) FROM catalog_partial_seen)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{513, 512} {
+		if err = c.maintain(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err = c.db.QueryRow("SELECT count(*) FROM catalog_memberships").Scan(&n); err != nil || n != want {
+			t.Fatal(n, want, err)
+		}
 	}
 }
