@@ -18,7 +18,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 			return nil, err
 		}
 		scope := c.jobScope()
-		j := &catalogJob{token: token}
+		j := &catalogJob{token: token, claimed: now}
 		var raw []byte
 		var name string
 		var ms, hintMS int64
@@ -34,8 +34,10 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 		}
 		due, until, lease := "next_probe", "probe_until", "probe_lease"
 		extra := ""
+		hint := ""
 		if quality {
 			due, until, lease = "next_quality", "quality_until", "quality_lease"
+			hint = " INDEXED BY catalog_quality_priority"
 			extra = " AND j.probe_checked>=? AND j.eligible=? AND susp.config_id IS NULL"
 		}
 		found := false
@@ -47,7 +49,7 @@ func (c *labCatalog) claimJob(ctx context.Context, quality bool, preferred int, 
 			}
 			query := `SELECT j.config_id,j.class,j.latency_ms,k.config,j.failures,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),susp.config_id IS NOT NULL,
 			coalesce((SELECT m.name FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id WHERE m.config_id=j.config_id AND s.scope=j_scope.scope ORDER BY m.source_id LIMIT 1),'')
-			FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+			FROM catalog_jobs j` + hint + ` CROSS JOIN catalog_configs k ON k.id=j.config_id
 			LEFT JOIN catalog_probe_hints h ON h.scope=j.scope AND h.config_id=j.config_id
 			LEFT JOIN catalog_suspicions susp ON susp.scope=j.scope AND susp.config_id=j.config_id
 			CROSS JOIN (SELECT ? AS scope) j_scope

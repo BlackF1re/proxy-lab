@@ -28,6 +28,8 @@ func CatalogEngineEnabled()bool{return os.Getenv("PROXY_LAB_ENGINE")=="catalog"}
 type catalogRuntime struct{
  pending chan *catalogJob
  geoQueue chan geoTask
+ qualityQueue chan *catalogJob
+ dbLimit atomic.Int32
  healthyUntil atomic.Int64
  primaryIndex atomic.Int32
  quotaThrottled atomic.Int32
@@ -172,7 +174,7 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
         case <-time.After(time.Second):continue
         case j=<-r.pending:
         }
-        if time.Since(j.claimed)>probeLease-30*time.Second {continue}
+        if time.Since(j.claimed)>probeLease-125*time.Second {r.release(j,false);continue}
         if r.routingPause.Load()||r.diskPressure.Load()||index>=int(r.probeLimit.Load()){
             select{case r.pending<-j:default:r.release(j,false)}
             continue
@@ -196,7 +198,10 @@ func(r *catalogRuntime) probeWorker(ctx context.Context,index int){
 			r.release(j,false)
 			continue
 		}
-		// Succeed immediately, but require a healthy control path before
+		cancel()
+        r.trackProbe(index,nil)
+        taskCtx,cancel=context.WithTimeout(ctx,75*time.Second)
+        // Succeed immediately, but require a healthy control path before
 		// recording a negative observation.
 		var latency time.Duration
 		if result!=nil{latency=result.Latency}
@@ -248,35 +253,27 @@ func(r *catalogRuntime) cancelQuality(){
 }
 
 func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
-	turn:=index
 	defer r.trackQuality(index,nil)
 	for ctx.Err()==nil{
 		r.trackQuality(index,nil)
 		if r.routingPause.Load()||r.diskPressure.Load()||index>=int(r.qualityLimit.Load()){
 			if !catalogWait(ctx,time.Second){return};continue
 		}
-		if !r.qualityBudget.reserve(time.Now()){
-			if !catalogWait(ctx,5*time.Second){return};continue
-		}
-		j,err:=r.catalog.claimJob(ctx,true,turn%2,time.Now())
-		if err!=nil{r.qualityBudget.refund();if ctx.Err()==nil{r.workerFailed("claim_quality",err)};if !catalogWait(ctx,2*time.Second){return};continue}
-		if j==nil{r.qualityBudget.refund();if !catalogWait(ctx,time.Second){return};continue}
-		turn++
-		taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
+		var j *catalogJob
+        select{case <-ctx.Done():return;case j=<-r.qualityQueue:}
+        if time.Since(j.claimed)>time.Minute||index>=int(r.qualityLimit.Load())||r.diskPressure.Load()||r.routingPause.Load(){
+            r.qualityBudget.refund();r.release(j,true);continue
+        }
+        taskCtx,cancel:=context.WithTimeout(ctx,catalogLease-time.Minute)
 		r.trackQuality(index,cancel)
 		if taskCtx.Err()!=nil{cancel();r.qualityBudget.refund();r.release(j,true);continue}
 		a:=catalogAudit(taskCtx,r.catalog.control,j.node)
+        a.catalogWeb=!(proxyutils.LabTrustedNetwork()&&r.catalog.control.NetworkID=="isolated-router-bench")
 		pc:=&ProxyChecker{stats:&RoundStats{audit:a}}
 		epoch:=r.pressureEpoch.Load()
-		// Refresh latency through the actual availability test before applying
-		// the quality policy. An unavailable sample is not a quality failure.
-		alive:=pc.checkAliveWithHint(j.node,j.preferred,j.probeTimeout(),false)
-		if alive==nil || taskCtx.Err()!=nil{
-			r.qualityBudget.refundSpeed()
-			r.uncertain.Add(1);cancel();r.release(j,true);continue
-		}
-		result:=pc.checkMedia(*alive)
-		ready:=result!=nil && a.prepareQuality(result)
+		// Only fresh, confirmed probes are claimed. Reuse their measured latency.
+        result:=pc.checkMedia(aliveResult{Proxy:j.node,Latency:j.latency,qualityProbeURL:j.preferred,qualityProbeTimeout:j.probeTimeout()})
+        ready:=result!=nil && a.prepareQuality(result)
 		if ready{
 			select{
 			case r.speedGate<-struct{}{}:
@@ -297,8 +294,11 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 			r.uncertain.Add(1)
 			cancel();r.release(j,true);continue
 		}
-		ok,err:=r.catalog.completeQuality(taskCtx,j,*result,o,time.Now())
 		cancel()
+        r.trackQuality(index,nil)
+        saveCtx,saveCancel:=context.WithTimeout(ctx,75*time.Second)
+        ok,err:=r.catalog.completeQuality(saveCtx,j,*result,o,time.Now())
+        saveCancel()
 		if err!=nil{r.workerFailed("complete_quality",err);r.release(j,true)}else if ok{r.qualities.Add(1);r.dirty.Store(true)}
 	}
 }
@@ -410,6 +410,11 @@ func(r *catalogRuntime) adapt(){
  if d.critical{effectiveMemory=max(effectiveMemory,.96)}
  if r.hardCPUQuota.Load()&&effectiveCPU>=target{effectiveCPU=target}
  r.admission=nextCatalogAdmission(r.admission,c.AliveWorkers,c.ContentWorkers,effectiveCPU,effectiveHost,effectiveMemory,target)
+ if b:=r.catalog.batch;b!=nil{
+  limit:=nextDBCeiling(int(r.dbLimit.Load()),c.AliveWorkers,b.slowest.Swap(0),len(b.queue))
+  r.dbLimit.Store(int32(limit))
+  r.admission.probe=min(r.admission.probe,limit)
+ }
  probeLimit:=r.admission.probe
  if pause||d.critical{probeLimit=0}
  r.probeLimit.Store(int32(probeLimit))
@@ -452,11 +457,11 @@ func(r *catalogRuntime) status(ctx context.Context){
 		{&aliveJobs,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=1",[]any{scope}},
 		{&failedJobs,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=2",[]any{scope}},
 		{&dueQuality,"SELECT count(*) FROM catalog_jobs WHERE scope=? AND class=1 AND next_quality<=?",[]any{scope,now}},
-		{&eligible,"SELECT count(*) FROM catalog_jobs j WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=? AND "+catalogActive,[]any{scope,now-int64(r.catalog.probeFreshness()/time.Second),now-int64(r.catalog.qualityFreshness()/time.Second),r.catalog.scope,r.catalog.sourceCutoff(time.Unix(now,0))}},
+		{&eligible,"SELECT count(*) FROM catalog_jobs j WHERE j.scope=? AND j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=? AND "+catalogNoSuspicion+" AND "+catalogActive,[]any{scope,now-int64(r.catalog.probeFreshness()/time.Second),now-int64(r.catalog.qualityFreshness()/time.Second),r.catalog.scope,r.catalog.sourceCutoff(time.Unix(now,0))}},
 		{&sourceCount,"SELECT count(*) FROM catalog_sources WHERE scope=? AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=catalog_sources.id)",[]any{r.catalog.scope}},
 		{&configs,"SELECT count(*) FROM catalog_configs",nil},
 	}{
-		if err:=r.catalog.db.QueryRowContext(ctx,q.query,q.args...).Scan(q.target);err!=nil{return}
+		if err:=r.catalog.readDB().QueryRowContext(ctx,q.query,q.args...).Scan(q.target);err!=nil{return}
 	}
 	probeRate,qualityRate:=float64(0),float64(0)
 	newRate,aliveRate,failedRate:=float64(0),float64(0),float64(0)
@@ -482,7 +487,7 @@ func(r *catalogRuntime) status(ctx context.Context){
         "claim_batch_ms":r.stages.claim.meanMS(),"queue_wait_ms":r.stages.wait.meanMS(),
         "web_probe_ms":r.stages.probe.meanMS(),"write_ms":r.stages.write.meanMS(),
         "geo_ms":r.stages.geo.meanMS(),"publish_ms":r.stages.publish.meanMS(),
-        "gc_cpu_fraction":m.GCCPUFraction,"quota_throttled_percent":r.quotaThrottled.Load(),"attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
+        "gc_cpu_fraction":m.GCCPUFraction,"db_worker_limit":r.dbLimit.Load(),"quota_throttled_percent":r.quotaThrottled.Load(),"attempts":r.attempts.Load(),"confirmations":r.confirmations.Load(),"share_failures":r.shareFailures.Load(),"web_passes":r.accepted.Load(),"new_web_passes":r.newlyAccepted.Load(),
         "oldest_probe_at":r.oldestCheck.Load(),"control_healthy":r.healthyUntil.Load()>now,
         "updated":now,"started_at":r.startedAt,"uptime_seconds":max(int64(0),now-r.startedAt),"catalog_configs":configs,"sources":sourceCount,"new_jobs":newJobs,"alive_jobs":aliveJobs,"failed_jobs":failedJobs,"quality_due":dueQuality,"eligible":eligible,"probes":r.probes.Load(),"new_probes":newCurrent,"alive_probes":aliveCurrent,"failed_probes":failedCurrent,"new_probe_rate":newRate,"alive_probe_rate":aliveRate,"failed_probe_rate":failedRate,"quality_checks":r.qualities.Load(),"source_passes":r.sourcePasses.Load(),"source_error":r.sourceError.Load(),"worker_error":r.lastWorkerError.Load()>now-300,"memory_pressure":r.memoryPressure.Load(),"disk_pressure":r.diskPressure.Load(),"catalog_full":r.catalogFull.Load(),"cpu_pressure":r.cpuPressure.Load(),"cpu_percent":r.cpuPercent.Load(),"cpu_budget":catalogCPUUpperBound(r.catalog.control),"cpu_auto":r.catalog.control.CPUPercent==0,"memory_envelope_bytes":catalogMemoryEnvelope(),"cpu_hard_limit":r.hardCPUQuota.Load(),"cpu_target":r.targetCPU.Load(),"system_available_bytes":r.systemAvailable.Load(),"pressure_reason":r.pressureReason.Load(),"io_pressure":r.ioPressure.Load(),"traffic_busy":r.trafficBusy.Load(),"routing_pause":r.routingPause.Load(),"forward_pps":r.forwardPPS.Load(),"go_memory_target_bytes":r.memoryTarget.Load(),"host_cpu_percent":r.hostCPUPercent.Load(),"probe_rate":probeRate,"quality_rate":qualityRate,"uncertain":r.uncertain.Load(),"suspected":r.suspect.Load(),"cold_retry_days":float64(r.catalog.coldRetry.Load())/float64(24*time.Hour),"quality_budget_mib_per_hour":r.qualityBudget.limitMiB,"storage_mode":os.Getenv("PROXY_LAB_STORAGE_MODE"),"storage_bytes":r.storageBytes.Load(),"storage_limit_bytes":r.storageLimit,"write_batch_commits":batchCommits(r.catalog.batch),"write_batch_operations":batchOperations(r.catalog.batch),"free_bytes":r.freeBytes.Load(),"probe_workers":r.probeLimit.Load(),"quality_workers":r.qualityLimit.Load(),"memory_bytes":m.Sys-m.HeapReleased,"published":r.published.Load(),"last_publication":r.lastPublication.Load()})
 	if err==nil{_ = utils.WriteFileAtomic(CatalogStatusPath(r.base),body)}
@@ -553,6 +558,9 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	budget,err:=newCatalogQualityBudget(control.Quality)
 	if err!=nil{return err}
 	if err=c.syncExplicitSources(locked);err!=nil{return err}
+ reader,err:=readCatalog(base,control)
+ if err!=nil{return err}
+ if reader!=nil{c.reader=reader.db;defer c.reader.Close();if _,err=c.reader.Exec("PRAGMA cache_size=-512");err!=nil{return err}}
 	ctx,cancel:=context.WithCancel(locked)
 	defer cancel()
 	defer installPhaseCancel(cancel)()
@@ -567,6 +575,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
     if err:=c.startWebPolicy(ctx);err!=nil{return err}
     r.pending=make(chan *catalogJob,128)
     r.geoQueue=make(chan geoTask,32)
+    r.qualityQueue=make(chan *catalogJob,max(1,control.ContentWorkers))
 	r.observer,_=parent.Value(catalogGovernorObserverKey{}).(func(catalogGovernorSample))
 	r.forwardThreshold=catalogForwardThreshold()
 	r.memoryConfigured=softCeiling
@@ -591,6 +600,7 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
     start(func(){r.controlLoop(ctx)})
     start(func(){r.dispatch(ctx)})
     start(func(){r.geoLoop(ctx)})
+    start(func(){r.dispatchQuality(ctx)})
 	for i:=range control.AliveWorkers{start(func(){r.probeWorker(ctx,i)})}
 	for i:=range control.ContentWorkers{start(func(){r.qualityWorker(ctx,i)})}
 	defer func(){cancel();wg.Wait()}()

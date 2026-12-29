@@ -25,6 +25,7 @@ import (
 // the acquisition policy. No catalog credentials are exposed through an API.
 type labCatalog struct {
 	db *sql.DB
+ reader *sql.DB
 	batch *storageBatch
 	path string
 	scope string
@@ -112,7 +113,7 @@ func (c *labCatalog) due(ctx context.Context, url string, now time.Time) (bool, 
 		return true, nil
 	}
 	var next int64
-	err := c.db.QueryRowContext(ctx, "SELECT next_refresh FROM catalog_sources WHERE scope=? AND url=?", c.scope, url).Scan(&next)
+	err := c.readDB().QueryRowContext(ctx, "SELECT next_refresh FROM catalog_sources WHERE scope=? AND url=?", c.scope, url).Scan(&next)
 	if err == sql.ErrNoRows {
 		return true, nil
 	}
@@ -126,7 +127,7 @@ func (c *labCatalog) matchesBody(ctx context.Context, url, digest string) (bool,
 		return false, nil
 	}
 	var saved string
-	err := c.db.QueryRowContext(ctx, "SELECT v.body_hash FROM catalog_source_versions v JOIN catalog_sources s ON s.id=v.source_id WHERE s.scope=? AND s.url=?", c.scope,url).Scan(&saved)
+	err := c.readDB().QueryRowContext(ctx, "SELECT v.body_hash FROM catalog_source_versions v JOIN catalog_sources s ON s.id=v.source_id WHERE s.scope=? AND s.url=?", c.scope,url).Scan(&saved)
 	if err == sql.ErrNoRows {
 		return false,nil
 	}
@@ -136,7 +137,7 @@ func (c *labCatalog) matchesBody(ctx context.Context, url, digest string) (bool,
 func(c *labCatalog) validators(ctx context.Context,url string)(proxyutils.LabSourceVersion,error){
 	var v proxyutils.LabSourceVersion
 	if c.control.ForceFull||config.GlobalConfig.SubUrlsGetUA=="random"{return v,nil}
-	err:=c.db.QueryRowContext(ctx,`SELECT v.body_hash,coalesce(h.etag,''),coalesce(h.last_modified,'') FROM catalog_sources s JOIN catalog_source_versions v ON v.source_id=s.id LEFT JOIN catalog_http_validators h ON h.source_id=s.id WHERE s.scope=? AND s.url=?`,c.scope,url).Scan(&v.Hash,&v.ETag,&v.LastModified)
+	err:=c.readDB().QueryRowContext(ctx,`SELECT v.body_hash,coalesce(h.etag,''),coalesce(h.last_modified,'') FROM catalog_sources s JOIN catalog_source_versions v ON v.source_id=s.id LEFT JOIN catalog_http_validators h ON h.source_id=s.id WHERE s.scope=? AND s.url=?`,c.scope,url).Scan(&v.Hash,&v.ETag,&v.LastModified)
 	if err==sql.ErrNoRows{return v,nil}
 	return v,err
 }
@@ -304,25 +305,32 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_configs(hash,config) SELECT hash,config FROM catalog_stage WHERE true ON CONFLICT(hash) DO NOTHING"); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_memberships(source_id,config_id,name) SELECT ?,c.id,s.name FROM catalog_stage s CROSS JOIN catalog_configs c ON c.hash=s.hash WHERE true ON CONFLICT(source_id,config_id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",sid); err != nil {
 		return err
 	}
 	if partial{
-		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_partial_seen SELECT ?,k.id,? FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash WHERE true
+		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_partial_seen SELECT ?,k.id,? FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash WHERE true
 			ON CONFLICT(source_id,config_id) DO UPDATE SET seen=excluded.seen`,sid,now.Unix());err!=nil{return err}
 	}else{
 	if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_orphans(config_id,since)
-		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)
+		SELECT m.config_id,? FROM catalog_memberships m WHERE m.source_id=? AND m.config_id NOT IN (SELECT k.id FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash)
 		AND NOT EXISTS(SELECT 1 FROM catalog_memberships other WHERE other.config_id=m.config_id AND other.source_id<>?)`,now.Unix(),sid,sid);err!=nil{return err}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_memberships WHERE source_id=? AND config_id NOT IN (SELECT c.id FROM catalog_stage s CROSS JOIN catalog_configs c ON c.hash=s.hash)",sid); err != nil {
 		return err
 	}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_partial_seen WHERE source_id=?",sid);err!=nil{return err}
 	}
-	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_orphans WHERE config_id IN (SELECT k.id FROM catalog_stage s JOIN catalog_configs k ON k.hash=s.hash)");err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_orphans WHERE config_id IN (SELECT k.id FROM catalog_stage s CROSS JOIN catalog_configs k ON k.hash=s.hash)");err!=nil{return err}
 	// Changed membership sets invalidate the per-policy seed marker.
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_source_job_seed WHERE source_id=?",sid);err!=nil{return err}
-	if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
+ if partial{
+  scope:=c.jobScope()
+  if _,err=tx.ExecContext(ctx,`INSERT OR IGNORE INTO catalog_jobs(scope,config_id,class,next_probe,failures)
+  SELECT ?,k.id,CASE WHEN t.hash IS NOT NULL THEN 2 WHEN n.alive=1 THEN 1 ELSE 0 END,coalesce(t.next_probe,0),coalesce(t.failures,0)
+  FROM catalog_stage a CROSS JOIN catalog_configs k ON k.hash=a.hash
+  LEFT JOIN catalog_tombstones t ON t.scope=? AND t.hash=k.hash AND t.expires>?
+  LEFT JOIN nodes n ON n.scope=? AND n.id=lower(hex(k.hash))`,scope,scope,now.Unix(),labScope(c.control));err!=nil{return err}
+ }else if err:=c.seedSourceJobs(ctx,tx,sid,now);err!=nil{return err}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_stage"); err != nil {
 		return err
 	}
@@ -345,7 +353,7 @@ func (c *labCatalog) recordVersion(ctx context.Context,url,status string,nodes [
 	if partial{
 		if maxRows>0{
             gap:=15*time.Minute
-            if nextOffset>v.Offset { gap=3*time.Minute }
+            if nextOffset>v.Offset { gap=time.Minute }
             next=now.Add(min(gap,time.Duration(c.control.SourceRefreshMinutes)*time.Minute)).Unix()
         }
 		if _,err=tx.ExecContext(ctx,"UPDATE catalog_sources SET status=?,last_attempt=?,failures=0,next_refresh=? WHERE id=?",status,now.Unix(),next,sid);err!=nil{return err}
@@ -498,7 +506,7 @@ func(c *labCatalog) discover(ctx context.Context)error{
 func(c *labCatalog) refreshDue(ctx context.Context,limit int,onlyExisting ...bool)(int,error){
 	extra:=""
 	if len(onlyExisting)>0&&onlyExisting[0]{extra=" AND EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.source_id=s.id)"}
-	rows,err:=c.db.QueryContext(ctx,`SELECT url FROM catalog_sources s WHERE scope=? AND next_refresh<=?
+	rows,err:=c.readDB().QueryContext(ctx,`SELECT url FROM catalog_sources s WHERE scope=? AND next_refresh<=?
 		AND NOT EXISTS(SELECT 1 FROM catalog_retired_sources r WHERE r.source_id=s.id)
 		`+extra+` ORDER BY next_refresh,id LIMIT ?`,c.scope,time.Now().Unix(),limit)
 	if err!=nil{return 0,err}
@@ -549,7 +557,7 @@ func cleanCatalogSpools(base string){
 func catalogSnapshotBudget()(int,int){
  if os.Getenv("PROXY_LAB_STORAGE_MANAGED")!="1"{return 16384,8<<20}
  limit,e:=catalogStorageLimit();if e!=nil{return 128,64<<10}
- return int(min(int64(2048),max(int64(128),limit/(64<<10)))),int(min(int64(1<<20),max(int64(64<<10),limit/32)))
+ return int(min(int64(384),max(int64(128),limit/(64<<10)))),int(min(int64(1<<20),max(int64(64<<10),limit/32)))
 }
 
 func catalogSeedBatchLimit()int{

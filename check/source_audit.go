@@ -38,6 +38,7 @@ type auditNode struct {
 	queueIndex                      int
 }
 type sourceAudit struct {
+ catalogWeb bool
 	dir              string
 	start            time.Time
 	mu               sync.Mutex

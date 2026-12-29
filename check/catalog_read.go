@@ -43,9 +43,9 @@ func readCatalogNodes(parent context.Context,base string,control *LabControl,fil
  defer cancel()
  condition:=""
  switch filter{
- case "alive":condition=" AND j.class=1 AND j.probe_checked>0"
+ case "alive":condition=" AND j.class=1 AND j.probe_checked>0 AND j.probe_checked>=? AND "+catalogNoSuspicion
  case "failed":condition=" AND j.class=2"
- case "quality":condition=" AND j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=?"
+ case "quality":condition=" AND j.class=1 AND j.eligible=1 AND j.probe_checked>=? AND j.quality_checked>=? AND "+catalogNoSuspicion
  case "","all":
  default:return nil,fmt.Errorf("invalid node filter")
  }
@@ -61,6 +61,7 @@ func readCatalogNodes(parent context.Context,base string,control *LabControl,fil
  }
  probeCutoff:=now.Add(-c.probeFreshness()).Unix()
  qualityCutoff:=now.Add(-c.qualityFreshness()).Unix()
+ if filter=="alive"{args=append(args,probeCutoff)}
  if filter=="quality"{args=append(args,probeCutoff,qualityCutoff)}
  args=append(args,offset,probeCutoff,qualityCutoff,c.jobScope())
  sortKey,direction:="j.probe_checked"," DESC"
@@ -82,6 +83,7 @@ func readCatalogNodes(parent context.Context,base string,control *LabControl,fil
    }
   }
  }
+ if (filter=="alive"||filter=="quality")&&jobs=="catalog_jobs j"{jobs+=" INDEXED BY catalog_probe_due"}
  if needsSortConfig{sortJoin=" JOIN catalog_configs k ON k.id=j.config_id"+sortJoin}
  rows,err:=c.db.QueryContext(ctx,`WITH page AS MATERIALIZED (
  SELECT j.config_id,`+sortKey+` AS sort_value FROM `+jobs+sortJoin+`

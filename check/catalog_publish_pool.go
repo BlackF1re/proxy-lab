@@ -20,7 +20,7 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 	probeCutoff := now.Add(-probeWindow).Unix()
 	qualityCutoff := now.Add(-c.qualityFreshness()).Unix()
 	sourceCutoff := c.sourceCutoff(now)
-	rows, err := c.db.QueryContext(ctx, `SELECT k.config,j.probe_checked,j.latency_ms,
+	rows, err := c.readDB().QueryContext(ctx, `SELECT k.config,j.probe_checked,j.latency_ms,
 		(SELECT max(max(coalesce(s.last_success,0),coalesce(seen.seen,0))) FROM catalog_memberships m
 		 JOIN catalog_sources s ON s.id=m.source_id
 		 LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id
@@ -32,7 +32,7 @@ func (c *labCatalog) publicationPool(ctx context.Context, now time.Time) ([]cata
 			(SELECT o.quality FROM catalog_observations o WHERE o.scope=j.scope AND o.config_id=j.config_id
 			 AND o.kind=1 AND o.checked>=? ORDER BY o.checked DESC,o.id DESC LIMIT 1)
 		)
-		FROM catalog_jobs j JOIN catalog_configs k ON k.id=j.config_id
+		FROM catalog_jobs j INDEXED BY catalog_probe_due CROSS JOIN catalog_configs k ON k.id=j.config_id
 		WHERE j.scope=? AND j.class=1 AND j.probe_checked>=? AND `+catalogNoSuspicion+` AND `+catalogActive+
 		" ORDER BY j.probe_checked DESC,j.config_id",
 		c.scope, qualityCutoff, probeCutoff, qualityCutoff, c.jobScope(), probeCutoff, c.scope, sourceCutoff)

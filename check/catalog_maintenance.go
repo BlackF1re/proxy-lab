@@ -22,6 +22,8 @@ func initCatalogMaintenance(tx *sql.Tx)error{
 		"CREATE TABLE IF NOT EXISTS catalog_source_job_seed(scope TEXT NOT NULL,source_id INTEGER NOT NULL,PRIMARY KEY(scope,source_id)) WITHOUT ROWID",
 		"CREATE TABLE IF NOT EXISTS catalog_gc_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)",
 		"INSERT OR IGNORE INTO catalog_gc_cursor VALUES(1,0)",
+        "CREATE TABLE IF NOT EXISTS catalog_expiry_scan(singleton INTEGER PRIMARY KEY,sid INTEGER,cid INTEGER)",
+        "INSERT OR IGNORE INTO catalog_expiry_scan VALUES(1,0,0)",
 	}{
 		if _,err:=tx.Exec(q);err!=nil{return err}
 	}
@@ -51,12 +53,28 @@ func(c *labCatalog) maintain(ctx context.Context,now time.Time,compact ...bool)e
 	if _,err=tx.ExecContext(ctx,"CREATE TEMP TABLE IF NOT EXISTS catalog_gc_ids(id INTEGER PRIMARY KEY)");err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM catalog_gc_ids");err!=nil{return err}
 	// Expired/retired source snapshots are removed in small batches.
-	var sid int64
-	err=tx.QueryRowContext(ctx,`SELECT s.id FROM catalog_sources s WHERE (coalesce(s.last_success,0)<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))
-		AND EXISTS(SELECT 1 FROM catalog_memberships m LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.source_id=s.id AND (max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?))) ORDER BY s.id LIMIT 1`,stamp-30*86400,stamp-7*86400,stamp-30*86400,stamp-7*86400).Scan(&sid)
-	if err!=nil&&err!=sql.ErrNoRows{return err}
-	if err==nil{
-		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT m.config_id FROM catalog_memberships m JOIN catalog_sources s ON s.id=m.source_id LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.source_id=? AND (max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?)) ORDER BY m.config_id LIMIT 2048`,sid,stamp-30*86400,stamp-7*86400);err!=nil{return err}
+	// Partial feeds can have no last_success and hundreds of thousands of
+    // fresh memberships. Bound checks as well as deletes per transaction.
+    for _,q:=range []string{
+        "CREATE TEMP TABLE IF NOT EXISTS catalog_expiry_window(source_id INTEGER,config_id INTEGER,PRIMARY KEY(source_id,config_id)) WITHOUT ROWID",
+        "DELETE FROM catalog_expiry_window",
+        `INSERT INTO catalog_expiry_window SELECT source_id,config_id FROM catalog_memberships
+         WHERE (source_id,config_id)>(SELECT sid,cid FROM catalog_expiry_scan WHERE singleton=1)
+         ORDER BY source_id,config_id LIMIT 512`,
+    }{if _,err=tx.ExecContext(ctx,q);err!=nil{return err}}
+    var sid int64
+    err=tx.QueryRowContext(ctx,`SELECT m.source_id FROM catalog_expiry_window m CROSS JOIN catalog_sources s ON s.id=m.source_id
+        LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id
+        WHERE max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?)
+        ORDER BY m.source_id,m.config_id LIMIT 1`,stamp-30*86400,stamp-7*86400).Scan(&sid)
+    if err!=nil&&err!=sql.ErrNoRows{return err}
+    if err==sql.ErrNoRows{
+        if _,e:=tx.ExecContext(ctx,`UPDATE catalog_expiry_scan SET (sid,cid)=(
+          SELECT source_id,config_id FROM (SELECT source_id,config_id FROM catalog_expiry_window WHERE (SELECT count(*) FROM catalog_expiry_window)=512
+          UNION ALL SELECT 0,0) ORDER BY source_id DESC,config_id DESC LIMIT 1) WHERE singleton=1`);e!=nil{return e}
+    }
+    if err==nil{
+		if _,err=tx.ExecContext(ctx,`INSERT INTO catalog_gc_ids SELECT m.config_id FROM catalog_expiry_window m CROSS JOIN catalog_sources s ON s.id=m.source_id LEFT JOIN catalog_partial_seen seen ON seen.source_id=m.source_id AND seen.config_id=m.config_id WHERE m.source_id=? AND (max(coalesce(s.last_success,0),coalesce(seen.seen,0))<? OR EXISTS(SELECT 1 FROM catalog_retired_at r WHERE r.source_id=s.id AND r.retired<?)) ORDER BY m.config_id LIMIT 2048`,sid,stamp-30*86400,stamp-7*86400);err!=nil{return err}
 		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO catalog_orphans SELECT g.id,? FROM catalog_gc_ids g WHERE NOT EXISTS(SELECT 1 FROM catalog_memberships m WHERE m.config_id=g.id AND m.source_id<>?)",stamp,sid);err!=nil{return err}
 		for _,q:=range []string{
 			"DELETE FROM catalog_partial_seen WHERE source_id=? AND config_id IN (SELECT id FROM catalog_gc_ids)",

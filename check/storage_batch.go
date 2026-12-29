@@ -29,6 +29,7 @@ type storageBatch struct {
  mu sync.RWMutex
  closed bool
  commits,operations atomic.Uint64
+ slowest atomic.Int64
 }
 
 func storageBatchDelay()(time.Duration,error){
@@ -62,7 +63,7 @@ func(b *storageBatch)loop(){
   group:=[]storageBatchRequest{first}
   timer:=time.NewTimer(b.delay)
  collect:
-  for b.delay>0&&len(group)<64{
+  for b.delay>0&&len(group)<32{
    select{
    case req,ok:=<-b.queue:
     if !ok{break collect}
@@ -77,7 +78,7 @@ func(b *storageBatch)loop(){
 
 func(b *storageBatch)execute(group []storageBatchRequest){
  results:=make([]storageBatchResult,len(group))
- ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
+ ctx,cancel:=context.WithTimeout(context.Background(),75*time.Second)
  defer cancel()
  var tx *sql.Tx
  var err error
@@ -118,6 +119,7 @@ func storageWrite[T any](b *storageBatch,db *sql.DB,ctx context.Context,fn func(
   if err=tx.Commit();err!=nil{return zero,err}
   return v,nil
  }
+ start:=time.Now()
  q:=storageBatchRequest{ctx:ctx,done:make(chan storageBatchResult,1),run:func(tx *sql.Tx)(any,error){return fn(tx)}}
  b.mu.RLock()
  if b.closed{b.mu.RUnlock();return zero,sql.ErrConnDone}
@@ -129,6 +131,10 @@ func storageWrite[T any](b *storageBatch,db *sql.DB,ctx context.Context,fn func(
  // caller's context expires. This prevents a worker reusing a job while its
  // previous completion can still commit.
  result:=<-q.done
+ elapsed:=time.Since(start).Milliseconds()
+ for old:=b.slowest.Load();old<elapsed;old=b.slowest.Load(){
+  if b.slowest.CompareAndSwap(old,elapsed){break}
+ }
  if result.err!=nil{return zero,result.err}
  return result.value.(T),nil
 }

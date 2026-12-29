@@ -11,7 +11,7 @@ import (
 
 // A short lease bounds recovery after a failed release. Quality transfers
 // retain their separate, longer lease.
-const probeLease = 2 * time.Minute
+const probeLease = 4 * time.Minute
 
 type probeLane struct {
 	class  int
@@ -192,7 +192,7 @@ func (r *catalogRuntime) dispatch(ctx context.Context) {
 			continue
 		}
 		start := time.Now()
-		jobs, err := r.claimBatch(ctx, min(128, max(8, slots*2)), start)
+		jobs, err := r.claimBatch(ctx, min(48, max(8, slots)), start)
 		r.stages.claim.record(start)
 		if err != nil || len(jobs) == 0 {
 			if err != nil && ctx.Err() == nil {
