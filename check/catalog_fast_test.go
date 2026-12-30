@@ -3,12 +3,55 @@ package check
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+type discoveryStub func(*http.Request) (*http.Response, error)
+
+func (f discoveryStub) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiscoveryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		calls  int
+		reason string
+	}{
+		{"silent", 2, "web_unreachable"}, {"dns", 1, "web_unconfirmed"}, {"response", 2, "web_unconfirmed"}, {"cancel", 1, "web_unconfirmed"}, {"same", 1, "web_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			targets := catalogPages()
+			if tc.name == "same" {
+				targets[1] = targets[0]
+			}
+			calls := 0
+			c := &http.Client{Timeout: time.Second, Transport: discoveryStub(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if tc.name == "cancel" {
+					cancel()
+				}
+				if tc.name == "dns" {
+					return nil, &net.DNSError{Err: "timeout", IsTimeout: true}
+				}
+				if tc.name == "response" && calls == 2 {
+					return &http.Response{StatusCode: 403, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+				}
+				return nil, io.EOF
+			})}
+			_, ok, reason := discoverWeb(ctx, c, targets, time.Second)
+			if ok || reason != tc.reason || calls != tc.calls {
+				t.Fatal(ok, reason, calls)
+			}
+		})
+	}
+}
 
 func TestCatalogWebGate(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

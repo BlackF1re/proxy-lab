@@ -3,7 +3,10 @@ package check
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -103,8 +106,8 @@ func (r *catalogRuntime) catalogTargets() []webTarget {
 func (t webTarget) check(ctx context.Context, c *http.Client) (egressObservation, bool) {
 	switch t.kind {
 	case "ipwho":
-		v:=readEgressURL(ctx,c,"ipwho",t.address)
-		return v,v.IP!=""
+		v := readEgressURL(ctx, c, "ipwho", t.address)
+		return v, v.IP != ""
 	case "ipify":
 		v := readEgressURL(ctx, c, "ipify", t.address)
 		return v, v.IP != ""
@@ -199,12 +202,64 @@ func verifyWebMode(parent context.Context, c *http.Client, targets []webTarget, 
 			if !pageOnly && passed+len(targets)-done < 2 {
 				return geo, false
 			}
-			for launched < len(targets) && (passed > 0 || launched-done < 2) {
+			for launched < len(targets) && launched-done < 2 {
 				launch()
 			}
 		}
 	}
 	return geo, false
+}
+
+// Do not queue a minute-later confirmation for two independent silent
+// connections. Any HTTP response, established TLS session, DNS problem
+// or incomplete attempt leaves the normal deferred confirmation intact.
+type discoveryTransport struct {
+	base      http.RoundTripper
+	uncertain atomic.Bool
+	misses    atomic.Int32
+}
+
+func (d *discoveryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { d.uncertain.Store(true) }}
+	resp, err := d.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	var dns *net.DNSError
+	if resp != nil || err == nil || errors.As(err, &dns) || errors.Is(err, context.Canceled) {
+		d.uncertain.Store(true)
+	} else {
+		d.misses.Add(1)
+	}
+	return resp, err
+}
+
+func discoverWeb(ctx context.Context, c *http.Client, targets []webTarget, timeout time.Duration) (egressObservation, bool, string) {
+	client := *c
+	d := &discoveryTransport{base: c.Transport}
+	if d.base == nil {
+		d.base = http.DefaultTransport
+	}
+	client.Transport = d
+	geo, ok := verifyWeb(ctx, &client, targets, false, timeout)
+	if ok || ctx.Err() != nil || len(targets) < 2 || d.uncertain.Load() || d.misses.Load() != 1 {
+		return geo, ok, "web_unconfirmed"
+	}
+	first, err := url.Parse(targets[0].address)
+	if err != nil {
+		return geo, false, "web_unconfirmed"
+	}
+	for i := len(targets) - 1; i > 0; i-- {
+		alt := targets[i]
+		u, e := url.Parse(alt.address)
+		if e != nil || strings.EqualFold(first.Hostname(), u.Hostname()) || (alt.kind != "apple" && alt.kind != "page") {
+			continue
+		}
+		client.Timeout = 5 * time.Second
+		_, pass := alt.check(ctx, &client)
+		if !pass && ctx.Err() == nil && !d.uncertain.Load() && d.misses.Load() == 2 {
+			return geo, false, "web_unreachable"
+		}
+		break
+	}
+	return geo, false, "web_unconfirmed"
 }
 
 func (r *catalogRuntime) fastProbe(ctx context.Context, j *catalogJob) (*aliveResult, string) {
@@ -230,10 +285,17 @@ func (r *catalogRuntime) fastProbe(ctx context.Context, j *catalogJob) (*aliveRe
 	if retry && len(targets) >= 3 {
 		targets[1], targets[len(targets)-1] = targets[len(targets)-1], targets[1]
 	}
-	geo, ok := verifyWeb(ctx, client.Client, targets, retry, timeout)
+	var geo egressObservation
+	var ok bool
+	reason := "web_unconfirmed"
+	if retry {
+		geo, ok = verifyWeb(ctx, client.Client, targets, true, timeout)
+	} else {
+		geo, ok, reason = discoverWeb(ctx, client.Client, targets, timeout)
+	}
 	client.Close()
 	if !ok {
-		return nil, "web_unconfirmed"
+		return nil, reason
 	}
 	latency := time.Since(start)
 	if len(targets) > 1 {
