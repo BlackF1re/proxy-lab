@@ -47,6 +47,7 @@ type catalogSample struct {
 }
 
 func (c *labCatalog) jobScope() string {
+ if c.runtimeScope!="" {return c.runtimeScope}
 	window, passes := 0, 0
 	if c.control.Quality != nil {
 		window, passes = c.control.Quality.QualityWindow, c.control.Quality.QualityMinPasses

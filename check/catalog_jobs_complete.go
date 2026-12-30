@@ -14,6 +14,33 @@ func (c *labCatalog) completeProbe(ctx context.Context, j *catalogJob, alive boo
 			return false, err
 		}
 		scope := c.jobScope()
+		// The common first miss needs neither a read-modify-write nor a
+		// suspicion delete. Fall back on any non-pristine row or stale lease.
+		if !alive && j.class == catalogNew && !j.suspected && j.token != "" {
+			sample, _, e := appendCatalogSample(nil, catalogSample{}, c.control.Quality.QualityWindow)
+			if e != nil {
+				return false, e
+			}
+			res, e := tx.ExecContext(ctx, `UPDATE catalog_jobs SET class=2,failures=1,probe_checked=?,next_probe=?,probe_lease='',probe_until=0,samples=?
+              WHERE scope=? AND config_id=? AND probe_lease=? AND probe_until>? AND class=0 AND failures=0 AND next_probe=0 AND probe_checked=0
+              AND samples IS NULL AND NOT EXISTS (SELECT 1 FROM catalog_suspicions WHERE scope=? AND config_id=?)`,
+				now.Unix(), now.Add(c.failureDelay(1)).Unix(), sample, scope, j.id, j.token, now.Unix(), scope, j.id)
+			if e != nil {
+				return false, e
+			}
+			n, e := res.RowsAffected()
+			if e != nil {
+				return false, e
+			}
+			if n == 1 {
+				reason := "failed"
+				if len(reasons) > 0 && reasons[0] != "" {
+					reason = reasons[0]
+				}
+				e = writeCatalogObservation(ctx, tx, scope, j.id, now.Unix(), 0, false, reason, latency.Milliseconds(), nil)
+				return e == nil, e
+			}
+		}
 		var class, failures int
 		var samples []byte
 		err = tx.QueryRowContext(ctx, "SELECT class,failures,samples FROM catalog_jobs WHERE scope=? AND config_id=? AND probe_lease=? AND probe_until>?", scope, j.id, j.token, now.Unix()).Scan(&class, &failures, &samples)

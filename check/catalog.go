@@ -24,6 +24,7 @@ import (
 // configurations are global; memberships and refresh schedules are scoped to
 // the acquisition policy. No catalog credentials are exposed through an API.
 type labCatalog struct {
+ runtimeScope string // Frozen only for a running engine generation.
 	db *sql.DB
  reader *sql.DB
 	batch *storageBatch

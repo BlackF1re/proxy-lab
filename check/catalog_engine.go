@@ -556,7 +556,8 @@ func runLabCatalogOnce(parent context.Context,saveGeneration func(string,[]Resul
 	defer store.close()
 	c,err:=openLabCatalog(store,control)
 	if err!=nil{return err}
-	locked,unlock,err:=c.lock(parent)
+	c.runtimeScope=c.jobScope()
+ locked,unlock,err:=c.lock(parent)
 	if err!=nil{return err}
 	defer unlock()
 	cleanCatalogSpools(base)

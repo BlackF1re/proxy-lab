@@ -42,11 +42,16 @@ func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lan
 			due = "j.next_probe=0 AND j.next_probe<=?"
 		}
 	}
-	query := `SELECT j.config_id,j.next_probe,j.probe_checked,k.config,j.failures,j.latency_ms,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),
+	hintFields, hintJoin := "'',0", ""
+	if lane.class != catalogNew {
+		hintFields = "coalesce(h.preferred,''),coalesce(h.timeout_ms,0)"
+		hintJoin = "LEFT JOIN catalog_probe_hints h ON h.scope=j.scope AND h.config_id=j.config_id"
+	}
+	query := `SELECT j.config_id,j.next_probe,j.probe_checked,k.config,j.failures,j.latency_ms,` + hintFields + `,
  susp.config_id IS NOT NULL, coalesce(s.id,0),coalesce(s.last_success,0)
  FROM catalog_jobs j INDEXED BY catalog_probe_due
  JOIN catalog_configs k ON k.id=j.config_id
- LEFT JOIN catalog_probe_hints h ON h.scope=j.scope AND h.config_id=j.config_id
+ ` + hintJoin + `
  LEFT JOIN catalog_suspicions susp ON susp.scope=j.scope AND susp.config_id=j.config_id
  LEFT JOIN catalog_sources s ON s.id=(SELECT min(m.source_id) FROM catalog_memberships m WHERE m.config_id=j.config_id)
  WHERE j.scope=? AND j.class=? AND ` + due + ` AND j.probe_until<=? AND ` + catalogActive +

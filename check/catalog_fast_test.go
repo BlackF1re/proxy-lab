@@ -109,6 +109,15 @@ func TestCatalogDispatchFairness(t *testing.T) {
 	if err != nil || len(jobs) != 20 {
 		t.Fatal(len(jobs), err)
 	}
+	for i := 0; i < 2; i++ {
+		ok, e := c.completeProbe(ctx, jobs[2], false, 0, now, "web_unreachable")
+		if e != nil || ok != (i == 0) {
+			t.Fatal("first miss lease", ok, e)
+		}
+	}
+	if e := c.db.QueryRow("SELECT count(*) FROM catalog_observations WHERE config_id=? AND reason='web_unreachable'", jobs[2].id).Scan(&count); e != nil || count != 1 {
+		t.Fatal(count, e)
+	}
 	// A reader may see the same candidates before another writer reserves them.
 	stale := []probeCandidate{{job: jobs[0]}, {job: jobs[1]}}
 	if taken, e := c.reserveCandidates(ctx, c.jobScope(), stale, now); e != nil || len(taken) != 0 {
