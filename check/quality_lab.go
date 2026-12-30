@@ -428,8 +428,19 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	}
 	defer func() { a.recordQuality(id, o) }()
 	timeout := time.Duration(q.TimeoutSeconds) * time.Second
-	o.stage = "speed_small_failed"
-	e := qualityWithClient(r, func(c *http.Client) error { m, e := a.measureSpeed(c, q.SmallURL, int64(q.SmallMiB)<<20, timeout, &o); o.small = m.BodyMbps; return e })
+	// Only the speed stages of this one candidate share a tunnel. Other
+ // probes and the independent content checks still use fresh connections.
+ withSpeed:=func(f func(*http.Client)error)error{return qualityWithClient(r,f)}
+ o.stage = "speed_small_failed"
+ if a.catalogWeb {
+  pc:=createClientWithTimeout(r.Proxy,true,timeout)
+  if pc==nil{o.failure="invalid_configuration";return}
+  defer pc.Close()
+  speed,closeIdle:=speedSession(pc.Client)
+  defer closeIdle()
+  withSpeed=func(f func(*http.Client)error)error{return f(speed)}
+ }
+ e := withSpeed( func(c *http.Client) error { m, e := a.measureSpeed(c, q.SmallURL, int64(q.SmallMiB)<<20, timeout, &o); o.small = m.BodyMbps; return e })
 	labProgress.smallDone.Add(1)
 	if e != nil {
 		o.failure = qualityError(e)
@@ -443,7 +454,7 @@ func (a *sourceAudit) checkQuality(r *Result) {
 	o.stage = "speed_large_failed"
 	initial, confirmation, e := q.primarySpeed(func(target string, size int64) (speedDetails, error) {
 		var result speedDetails
-		err := qualityWithClient(r, func(c *http.Client) error {
+		err := withSpeed(func(c *http.Client) error {
 			var err error
 			result, err = a.measureSpeed(c, target, size, timeout, &o)
 			return err

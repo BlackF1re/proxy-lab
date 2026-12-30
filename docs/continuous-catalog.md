@@ -113,3 +113,13 @@ Slow Cloudflare headers leave at least half the initial time budget for a CacheF
 The catalog reads canonical JSON directly and retains the legacy YAML decoder. Publication files with a .yaml extension now contain JSON compatible with YAML 1.2. The database governor responds immediately to a large backlog and requires two slow windows for moderate queues. Measure throughput, write delays and fallback counts on the router after deployment.
 
 Confirmed results are due for refresh after five minutes and expire after twelve minutes. A connectivity check alone cannot extend that deadline. A changed exit IP invalidates the previous country. The dashboard shows pending and active checks, successful lookups and failure categories.
+
+## Dispatch and measurement diagnostics
+
+The dispatcher selects a read snapshot and releases it before decoding and ranking. One conditional write reserves the selected jobs. Only returned IDs may be dispatched. The writer rechecks job state, source activity and lease expiry. Single operations use transaction rollback directly. Multi-operation batches retain separate savepoints.
+
+The panel reports mean queue wait per write request and mean processing time per batch, including WAL maintenance. Probe completion latency includes waiting and is not the SQLite execution time.
+
+The speed test can reuse connections only within one candidate's primary measurements. The Cloudflare fallback timer now covers the first body byte. A partial response still fails the test. The negative control uses the same range service when the candidate used it. Size limits and pass thresholds are unchanged.
+
+Global YAML includes working original configurations. The Happ text feed excludes failed share checks and nodes without an exportable URI. Compare both responses at the same time because individual entries expire.

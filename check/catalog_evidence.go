@@ -132,27 +132,38 @@ func(h *catalogHealth) quality(ctx context.Context,q *qualitySettings,o qualityO
  case "latency_failed":
   return h.availability(ctx,exclude)
  case "speed_small_failed","slow_small":
-  return h.speed(ctx,q.SmallURL,q.SmallMiB,q.SmallMinMbps,timeout,exclude)
+  return h.speed(ctx,q.SmallURL,q.SmallMiB,q.SmallMinMbps,timeout,exclude,o.speedFallback)
  case "speed_large_failed","slow","confirmation_failed","slow_confirmation":
   target,size:=q.LargeURL,q.LargeMiB
   if o.stage=="confirmation_failed"||o.stage=="slow_confirmation"{
    if q.ConfirmMiB>q.LargeMiB&&sizedQualityURL(target,q.ConfirmMiB)!=target{size=q.ConfirmMiB;target=sizedQualityURL(target,size)}
   }
-  return h.speed(ctx,target,size,q.MinMbps,timeout,exclude)
+  return h.speed(ctx,target,size,q.MinMbps,timeout,exclude,o.speedFallback)
  case "secondary_speed_failed","slow_secondary":
-  return h.speed(ctx,q.SecondaryURL,q.LargeMiB,q.MinMbps,timeout,exclude)
+  return h.speed(ctx,q.SecondaryURL,q.LargeMiB,q.MinMbps,timeout,exclude,"")
  default:
   return false
  }
 }
 
-func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum float64,timeout time.Duration,exclude string)bool{
+func(h *catalogHealth) speed(ctx context.Context,target string,mib int,minimum float64,timeout time.Duration,exclude,fallback string)bool{
  // A configured local traffic cap can itself make the target unreachable.
  if capMiB:=config.GlobalConfig.TotalSpeedLimit;capMiB>0&&float64(capMiB)*8*1024*1024/1e6<minimum*1.15{return false}
  // This runs under the same exclusive speed slot as the proxy test.
  // A marginal direct baseline is not strong evidence of remote slowness.
- return h.check(ctx,"speed:"+target,2*time.Minute,exclude,func(c *http.Client)bool{
-  m,err:=qualitySpeedDetailed(c,target,int64(mib)<<20,timeout,ctx)
+ key:="speed:"+target
+ if fallback!=""{key="range:"+target}
+ return h.check(ctx,key,2*time.Minute,exclude,func(c *http.Client)bool{
+  session,closeIdle:=speedSession(c)
+  defer closeIdle()
+  var m speedDetails
+  var err error
+  if fallback!=""{
+   a:=sourceAudit{ctx:ctx,catalogWeb:true}
+   m,err=a.measureSpeed(session,target,int64(mib)<<20,timeout,&qualityOutcome{speedFallback:fallback})
+  }else{
+   m,err=qualitySpeedDetailed(session,target,int64(mib)<<20,timeout,ctx)
+  }
   return err==nil&&m.BodyMbps>=minimum*1.15
  })
 }

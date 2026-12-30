@@ -130,8 +130,45 @@ func speedBodyTransfer(r *http.Response, headers time.Time, headerTime time.Dura
 	return headerTime, time.Since(headers), n, nil
 }
 
-// A stalled TLS handshake must leave time for another origin. Stop the
-// short timer at headers so a valid large download keeps its full budget.
+// Reuse a connection only within the speed test of a single proxy.
+type speedSessionTransport struct{ base *http.Transport }
+
+func (t speedSessionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.Close = false
+	return t.base.RoundTrip(r)
+}
+func speedSession(c *http.Client) (*http.Client, func()) {
+	base, ok := c.Transport.(*http.Transport)
+	if !ok {
+		return c, func() {}
+	}
+	t := base.Clone()
+	t.DisableKeepAlives = false
+	t.MaxIdleConns = 2
+	t.MaxIdleConnsPerHost = 1
+	t.IdleConnTimeout = 20 * time.Second
+	cc := *c
+	cc.Transport = speedSessionTransport{t}
+	return &cc, t.CloseIdleConnections
+}
+
+// Keep a reserve for fallback until data actually starts, including
+// endpoints that send headers and then stall.
+type speedFirstByte struct {
+	io.ReadCloser
+	timer *time.Timer
+}
+
+func (b *speedFirstByte) Read(p []byte) (int, error) {
+	n, e := b.ReadCloser.Read(p)
+	if n > 0 && b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	return n, e
+}
+
 type speedHeaderGuard struct {
 	base  http.RoundTripper
 	timer *time.Timer
@@ -139,7 +176,11 @@ type speedHeaderGuard struct {
 
 func (g speedHeaderGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := g.base.RoundTrip(req)
-	g.timer.Stop()
+	if err == nil && resp != nil && resp.StatusCode == http.StatusOK && resp.Body != nil {
+		resp.Body = &speedFirstByte{resp.Body, g.timer}
+	} else {
+		g.timer.Stop()
+	}
 	return resp, err
 }
 
@@ -158,7 +199,7 @@ func (a *sourceAudit) measureSpeed(c *http.Client, target string, size int64, ti
 		if base == nil {
 			base = http.DefaultTransport
 		}
-		timer := time.AfterFunc(min(timeout/2, 6*time.Second), stop)
+		timer := time.AfterFunc(min(timeout/3, 4*time.Second), stop)
 		cc.Transport = speedHeaderGuard{base, timer}
 		m, err := qualitySpeedDetailed(&cc, target, size, timeout, primary)
 		timer.Stop()

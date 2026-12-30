@@ -283,7 +283,7 @@ func(r *catalogRuntime) qualityWorker(ctx context.Context,index int){
 			a.checkQuality(result)
 			qo:=a.qualityResults[proxyutils.ConfigID(j.node)]
 			if qo.speedFallback!=""{r.speedFallbacks.Add(1)}
-			if result.SpeedMeasured{r.speedSamples.Add(1)}else if qo.failure!=""{r.speedFailures.Add(1)}
+			if result.SpeedMeasured{r.speedSamples.Add(1)}else if taskCtx.Err()==nil && qo.failure!="" && (qo.stage=="speed_small_failed"||qo.stage=="speed_large_failed"||qo.stage=="confirmation_failed"){r.speedFailures.Add(1)}
 		}else{
 			r.qualityBudget.refundSpeed()
 		}
@@ -452,6 +452,7 @@ func(r *catalogRuntime) governorLoop(ctx context.Context){
 }
 
 func(r *catalogRuntime) status(ctx context.Context){
+ batchWait,batchDuration:=r.catalog.batch.latencyMS()
 	var newJobs,aliveJobs,failedJobs,dueQuality,sourceCount,configs,eligible int64
 	scope:=r.catalog.jobScope()
 	now:=time.Now().Unix()
@@ -488,6 +489,7 @@ func(r *catalogRuntime) status(ctx context.Context){
 	runtime.ReadMemStats(&m)
 	body,err:=json.Marshal(map[string]any{
         "claim_batch_ms":r.stages.claim.meanMS(),"queue_wait_ms":r.stages.wait.meanMS(),
+        "sqlite_wait_ms":batchWait,"sqlite_batch_ms":batchDuration,
         "web_probe_ms":r.stages.probe.meanMS(),"write_ms":r.stages.write.meanMS(),
         "geo_pending":r.geo.pending.Load(),"geo_active":r.geo.active.Load(),"geo_resolved":r.geo.resolved.Load(),
         "speed_samples":r.speedSamples.Load(),"speed_failures":r.speedFailures.Load(),"speed_fallbacks":r.speedFallbacks.Load(),
