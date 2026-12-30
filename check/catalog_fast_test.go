@@ -109,11 +109,19 @@ func TestCatalogDispatchFairness(t *testing.T) {
 	if err != nil || len(jobs) != 20 {
 		t.Fatal(len(jobs), err)
 	}
+	// A reader may see the same candidates before another writer reserves them.
+	stale := []probeCandidate{{job: jobs[0]}, {job: jobs[1]}}
+	if taken, e := c.reserveCandidates(ctx, c.jobScope(), stale, now); e != nil || len(taken) != 0 {
+		t.Fatal("stole active lease", taken, e)
+	}
 	if ok, err := c.confirmProbeFailure(ctx, jobs[0], now, "web_unconfirmed"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := c.completeProbe(ctx, jobs[1], true, time.Millisecond, now); err != nil || !ok {
 		t.Fatal(ok, err)
+	}
+	if taken, e := c.reserveCandidates(ctx, c.jobScope(), stale, now.Add(2*time.Minute)); e != nil || len(taken) != 0 {
+		t.Fatal("leased rescheduled snapshot", taken, e)
 	}
 	if pool, e := c.publicationPool(ctx, now); e != nil || len(pool) != 1 {
 		t.Fatal(len(pool), e)

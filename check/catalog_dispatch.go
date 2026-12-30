@@ -3,7 +3,7 @@ package check
 import (
 	"context"
 	"database/sql"
-	"fmt"
+
 	"sort"
 	"strings"
 	"time"
@@ -25,11 +25,12 @@ var probeLanes = []probeLane{
 }
 
 type probeCandidate struct {
-	job       *catalogJob
-	raw       []byte
-	source    int64
-	refreshed int64
-	score     float64
+	job          *catalogJob
+	raw          []byte
+	source       int64
+	refreshed    int64
+	score        float64
+	due, checked int64
 }
 
 func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lane probeLane, now time.Time, limit, offset int) ([]probeCandidate, error) {
@@ -41,7 +42,7 @@ func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lan
 			due = "j.next_probe=0 AND j.next_probe<=?"
 		}
 	}
-	query := `SELECT j.config_id,k.config,j.failures,j.latency_ms,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),
+	query := `SELECT j.config_id,j.next_probe,j.probe_checked,k.config,j.failures,j.latency_ms,coalesce(h.preferred,''),coalesce(h.timeout_ms,0),
  susp.config_id IS NOT NULL, coalesce(s.id,0),coalesce(s.last_success,0)
  FROM catalog_jobs j INDEXED BY catalog_probe_due
  JOIN catalog_configs k ON k.id=j.config_id
@@ -60,7 +61,7 @@ func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lan
 		j := &catalogJob{class: lane.class}
 		candidate := probeCandidate{job: j}
 		var ms, hint int64
-		if err := rows.Scan(&j.id, &candidate.raw, &j.failures, &ms, &j.preferred, &hint, &j.suspected, &candidate.source, &candidate.refreshed); err != nil {
+		if err := rows.Scan(&j.id, &candidate.due, &candidate.checked, &candidate.raw, &j.failures, &ms, &j.preferred, &hint, &j.suspected, &candidate.source, &candidate.refreshed); err != nil {
 			return nil, err
 		}
 		j.latency = time.Duration(ms) * time.Millisecond
@@ -73,114 +74,164 @@ func (c *labCatalog) readLane(ctx context.Context, tx *sql.Tx, scope string, lan
 func (r *catalogRuntime) claimBatch(ctx context.Context, n int, now time.Time) ([]*catalogJob, error) {
 	c := r.catalog
 	scope := c.jobScope()
-	return storageWrite(c.batch, c.db, ctx, func(tx *sql.Tx) ([]*catalogJob, error) {
-		if err := c.checkLock(ctx, tx); err != nil {
-			return nil, err
+	// Keep lane scans, decoding and ranking off the serialized writer.
+	tx, err := c.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	lanes := make([][]probeCandidate, len(probeLanes))
+	full := make([]bool, len(lanes))
+	remaining := n
+	// At high failure rates an initial attempt generates nearly one
+	// confirmation. Borrow discovery slots while confirmations lag.
+	var late bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_jobs INDEXED BY catalog_probe_due WHERE scope=? AND class=0 AND next_probe>0 AND next_probe<=? AND probe_until<=? LIMIT 1)", scope, now.Add(-time.Minute).Unix(), now.Unix()).Scan(&late); err != nil {
+		return nil, err
+	}
+	for i, lane := range probeLanes {
+		limit := min(remaining, max(1, n*lane.weight/20))
+		if i == 0 && late {
+			limit = max(1, n/3)
 		}
-		lanes := make([][]probeCandidate, len(probeLanes))
-		remaining := n
-		// At high failure rates an initial attempt generates nearly one
-		// confirmation. Borrow discovery slots while confirmations lag.
-		var late bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_jobs INDEXED BY catalog_probe_due WHERE scope=? AND class=0 AND next_probe>0 AND next_probe<=? AND probe_until<=? LIMIT 1)", scope, now.Add(-time.Minute).Unix(), now.Unix()).Scan(&late); err != nil {
-			return nil, err
+		if lane.retry {
+			// Idle live slots go to confirmations before first attempts.
+			limit = min(remaining, max(limit, remaining-max(1, n/20)))
 		}
-		for i, lane := range probeLanes {
-			limit := min(remaining, max(1, n*lane.weight/20))
-			if i == 0 && late {
-				limit = max(1, n/3)
-			}
-			if lane.retry {
-				// Idle live slots go to confirmations before first attempts.
-				limit = min(remaining, max(limit, remaining-max(1, n/20)))
-			}
-			if limit == 0 {
-				continue
-			}
-			var err error
-			lanes[i], err = c.readLane(ctx, tx, scope, lane, now, limit, 0)
-			if err != nil {
-				return nil, err
-			}
-			remaining -= len(lanes[i])
+		if limit == 0 {
+			continue
 		}
-		// Borrow idle slots. Keep both new work and confirmations moving.
-		for i, lane := range probeLanes {
-			if remaining == 0 {
-				break
-			}
-			if len(lanes[i]) == 0 {
-				continue
-			}
-			before := len(lanes[i])
-			more, err := c.readLane(ctx, tx, scope, lane, now, remaining, before)
-			if err != nil {
-				return nil, err
-			}
-			lanes[i] = append(lanes[i], more...)
-			remaining -= len(more)
-		}
-		// Completion and release always match scope, config ID and lease.
-		// Reserve the entire batch in one statement under the same write lock.
-		token, err := catalogToken()
+		var err error
+		lanes[i], err = c.readLane(ctx, tx, scope, lane, now, limit, 0)
 		if err != nil {
 			return nil, err
 		}
-		args := []any{token, now.Add(probeLease).Unix(), scope}
-		for i, lane := range lanes {
-			for k := range lane {
-				candidate := &lane[k]
-				j := candidate.job
-				if err := decodeClientNode(candidate.raw, j.id, "", &j.node); err != nil {
-					if _, err = tx.ExecContext(ctx, "UPDATE catalog_jobs SET class=2,eligible=0,probe_lease='',probe_until=0,next_probe=?,quality_lease='',quality_until=0,result=NULL WHERE scope=? AND config_id=?", now.Add(24*time.Hour).Unix(), scope, j.id); err != nil {
-						return nil, err
-					}
-					candidate.job = nil
-					continue
-				}
-				j.source = candidate.source
-				j.transport = auditField(j.node["type"]) + "/" + auditField(j.node["network"])
-				j.token = token
-				j.claimed = now
-				args = append(args, j.id)
-				if i == 0 {
-					candidate.score = r.ranking.score(j, candidate.refreshed, now)
-				}
+		full[i] = len(lanes[i]) == limit
+		remaining -= len(lanes[i])
+	}
+	// Borrow idle slots. Keep both new work and confirmations moving.
+	for i, lane := range probeLanes {
+		if remaining == 0 {
+			break
+		}
+		if !full[i] {
+			continue
+		}
+		before := len(lanes[i])
+		more, err := c.readLane(ctx, tx, scope, lane, now, remaining, before)
+		if err != nil {
+			return nil, err
+		}
+		lanes[i] = append(lanes[i], more...)
+		remaining -= len(more)
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, err
+	}
+	var candidates []probeCandidate
+	for i, lane := range lanes {
+		for k := range lane {
+			candidate := &lane[k]
+			j := candidate.job
+			if err := decodeClientNode(candidate.raw, j.id, "", &j.node); err != nil {
+				j.node = nil
+				candidates = append(candidates, *candidate)
+				candidate.job = nil
+				continue
 			}
-			// Only reorder a bounded FIFO window, so even rare transports get served.
+			candidates = append(candidates, *candidate)
+			j.source = candidate.source
+			j.transport = auditField(j.node["type"]) + "/" + auditField(j.node["network"])
+
+			j.claimed = now
+
 			if i == 0 {
-				sort.SliceStable(lane, func(a, b int) bool { return lane[a].score > lane[b].score })
+				candidate.score = r.ranking.score(j, candidate.refreshed, now)
 			}
 		}
-		if count := len(args) - 3; count > 0 {
-			marks := strings.Repeat("?,", count-1) + "?"
-			res, err := tx.ExecContext(ctx, "UPDATE catalog_jobs SET probe_lease=?,probe_until=? WHERE scope=? AND config_id IN ("+marks+")", args...)
+		// Only reorder a bounded FIFO window, so even rare transports get served.
+		if i == 0 {
+			sort.SliceStable(lane, func(a, b int) bool { return lane[a].score > lane[b].score })
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	leased, err := c.reserveCandidates(ctx, scope, candidates, now)
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]*catalogJob, 0, n)
+	for round := 0; len(jobs) < n; round++ {
+		found := false
+		for _, lane := range lanes {
+			if round < len(lane) {
+				found = true
+				if j := lane[round].job; j != nil && leased[j.id] != "" {
+					j.token = leased[j.id]
+					jobs = append(jobs, j)
+				}
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	return jobs, nil
+}
+
+// Recheck the snapshot under the writer lock. RETURNING is authoritative:
+// a concurrent lease, reschedule or retired source simply removes that job.
+func (c *labCatalog) reserveCandidates(ctx context.Context, scope string, candidates []probeCandidate, now time.Time) (map[int64]string, error) {
+	token, err := catalogToken()
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, 0, len(candidates)*4+6)
+	var bad []probeCandidate
+	for _, v := range candidates {
+		if v.job.node == nil {
+			bad = append(bad, v)
+			continue
+		}
+		args = append(args, v.job.id, v.job.class, v.due, v.checked)
+	}
+	n := len(args) / 4
+	return storageWrite(c.batch, c.db, ctx, func(tx *sql.Tx) (map[int64]string, error) {
+		if err := c.checkLock(ctx, tx); err != nil {
+			return nil, err
+		}
+		for _, v := range bad {
+			_, err := tx.ExecContext(ctx, "UPDATE catalog_jobs SET class=2,eligible=0,probe_lease='',probe_until=0,next_probe=?,quality_lease='',quality_until=0,result=NULL WHERE scope=? AND config_id=? AND class=? AND next_probe=? AND probe_checked=? AND probe_until<=?", now.Add(24*time.Hour).Unix(), scope, v.job.id, v.job.class, v.due, v.checked, now.Unix())
 			if err != nil {
 				return nil, err
 			}
-			if changed, err := res.RowsAffected(); err != nil || changed != int64(count) {
-				return nil, fmt.Errorf("incomplete probe batch lease: %d of %d", changed, count)
-			}
 		}
-		jobs := make([]*catalogJob, 0, n)
-		for round := 0; len(jobs) < n; round++ {
-			found := false
-			for _, lane := range lanes {
-				if round < len(lane) {
-					found = true
-					if j := lane[round].job; j != nil {
-						jobs = append(jobs, j)
-					}
-				}
-			}
-			if !found {
-				break
-			}
+		out := make(map[int64]string, n)
+		if n == 0 {
+			return out, nil
 		}
-		return jobs, nil
+		args = append(args, token, now.Add(probeLease).Unix(), scope, now.Unix(), c.scope, c.sourceCutoff(now))
+		query := `WITH picked(id,cls,due,stamp) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?,?,?,?),", n), ",") + `)
+ UPDATE catalog_jobs AS j SET probe_lease=?,probe_until=?
+ WHERE j.scope=? AND j.config_id IN (SELECT id FROM picked) AND j.probe_until<=?
+ AND (j.config_id,j.class,j.next_probe,j.probe_checked) IN (SELECT * FROM picked)
+ AND ` + catalogActive + ` RETURNING config_id`
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out[id] = token
+		}
+		return out, rows.Err()
 	})
 }
-
 func (r *catalogRuntime) dispatch(ctx context.Context) {
 	for ctx.Err() == nil {
 		slots := int(r.probeLimit.Load())

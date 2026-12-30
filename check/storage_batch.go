@@ -31,6 +31,12 @@ type storageBatch struct {
  closed bool
  commits,operations atomic.Uint64
  slowest atomic.Int64
+ waitMicros,txnMicros,requestCount,batchCount atomic.Uint64
+}
+
+func(b *storageBatch) latencyMS()(float64,float64){
+ if b==nil{return 0,0}
+ return float64(b.waitMicros.Load())/1000/float64(max(uint64(1),b.requestCount.Load())),float64(b.txnMicros.Load())/1000/float64(max(uint64(1),b.batchCount.Load()))
 }
 
 func storageBatchDelay()(time.Duration,error){
@@ -93,6 +99,7 @@ func(b *storageBatch)loop(){
 }
 
 func(b *storageBatch)execute(group []storageBatchRequest){
+ started:=time.Now()
  results:=make([]storageBatchResult,len(group))
  ctx,cancel:=context.WithTimeout(context.Background(),75*time.Second)
  defer cancel()
@@ -106,6 +113,13 @@ func(b *storageBatch)execute(group []storageBatchRequest){
   defer tx.Rollback()
   for i,q:=range group{
    if e:=q.ctx.Err();e!=nil{results[i].err=e;continue}
+   // A single request can use the enclosing transaction as its savepoint.
+   if len(group)==1{
+    results[i].value,err=q.run(tx)
+    if err!=nil{_ = tx.Rollback();break}
+    committed++
+    continue
+   }
    if _,err=tx.ExecContext(ctx,"SAVEPOINT proxy_lab_batch");err!=nil{break}
    v,e:=q.run(tx)
    if e!=nil{
@@ -117,7 +131,11 @@ func(b *storageBatch)execute(group []storageBatchRequest){
   if err==nil{err=tx.Commit()}
   if err==nil&&committed>0{b.commits.Add(1);b.operations.Add(committed)}
  }
+ b.txnMicros.Add(uint64(time.Since(started).Microseconds()))
+ b.batchCount.Add(1)
+ b.requestCount.Add(uint64(len(group)))
  for i,q:=range group{
+  if !q.queued.IsZero(){b.waitMicros.Add(uint64(max(int64(0),started.Sub(q.queued).Microseconds())))}
   if err!=nil{results[i]=storageBatchResult{err:err}}
   q.done<-results[i]
  }
